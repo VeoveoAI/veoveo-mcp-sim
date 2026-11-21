@@ -1,0 +1,5 @@
+[env]
+SQLX_OFFLINE = "true"
+
+[net]
+git-fetch-with-cli = true

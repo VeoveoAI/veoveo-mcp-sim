@@ -1,0 +1,139 @@
+//! Hosted run contract. Source and execution identities remain distinct.
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use veoveo_hub_sdk::{
+    calls::ProviderContract,
+    registration::{Access, PermissionDefinition, Risk},
+};
+use veoveo_mcp_artifact::contract::ArtifactId;
+use veoveo_types::{PermissionName, ResourceUri, ServerSlug, Vocabulary};
+
+macro_rules! hex_identity {
+    ($name:ident, $length:literal) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+        impl TryFrom<String> for $name {
+            type Error = &'static str;
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                if value.len() != $length
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err("expected a canonical lowercase hexadecimal identity");
+                }
+                Ok(Self(value))
+            }
+        }
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+    };
+}
+hex_identity!(RepositoryId, 32);
+hex_identity!(Revision, 64);
+hex_identity!(Digest, 64);
+hex_identity!(GitRevision, 40);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = veoveo_hub_sdk::definition::Product<RunCompleted>, name = "run", task = true)]
+pub struct RunRequest {
+    pub repository: RepositoryId,
+    /// A branch name or @ followed by its exact 64-character revision signature.
+    pub revision: String,
+    pub controller: ArtifactId,
+    /// SHA-256 of the actual controller bytes, not the Artifact ID.
+    pub controller_sha256: Digest,
+    /// Replay constraints from a retained report; any mismatch fails before physics.
+    #[serde(default)]
+    pub expected_runtime: Option<ExpectedRuntime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpectedRuntime {
+    pub server_repository: RepositoryId,
+    pub server_revision: Revision,
+    pub runtime_image: String,
+    pub worker_files_sha256: BTreeMap<String, Digest>,
+    pub python: String,
+    pub packages: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCompleted {
+    pub report: ArtifactId,
+    pub report_uri: ResourceUri,
+    pub members: Vec<ArtifactId>,
+    pub mission_outcome: String,
+}
+
+pub struct SimProvider;
+impl ProviderContract for SimProvider {
+    fn slug() -> ServerSlug {
+        crate::server()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Vocabulary)]
+#[vocabulary(scope)]
+pub enum SimScope {
+    #[vocabulary(rename = "sim")]
+    Sim,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Vocabulary)]
+pub enum SimPermission {
+    #[vocabulary(rename = "sim.runs.read")]
+    RunsRead,
+    #[vocabulary(rename = "sim.runs.run")]
+    RunsRun,
+}
+impl SimPermission {
+    pub fn name(self) -> PermissionName {
+        PermissionName::parse(self.as_str()).expect("simulation permission")
+    }
+}
+impl PermissionDefinition for SimPermission {
+    fn resource(self) -> &'static str {
+        "sim.run"
+    }
+    fn access(self) -> Access {
+        match self {
+            Self::RunsRead => Access::Read,
+            Self::RunsRun => Access::Write,
+        }
+    }
+    fn risks(self) -> &'static [Risk] {
+        &[]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_tool_arguments_and_schema_use_the_same_camel_case_contract() {
+        let value = serde_json::json!({"repository":"ab".repeat(16),"revision":"feature/warehouse",
+            "controller":"01a2005c-b278-7c13-93ff-e3a9c4394657","controllerSha256":"cd".repeat(32)});
+        let request: RunRequest = serde_json::from_value(value.clone()).unwrap();
+        let roundtrip = serde_json::to_value(request).unwrap();
+        assert_eq!(roundtrip["controllerSha256"], value["controllerSha256"]);
+        assert!(roundtrip.get("controller_sha256").is_none());
+        let schema = serde_json::to_value(schemars::schema_for!(RunRequest)).unwrap();
+        assert!(schema["properties"].get("controllerSha256").is_some());
+        assert!(schema["properties"].get("controller_sha256").is_none());
+    }
+}

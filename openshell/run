@@ -1,0 +1,9 @@
+#!/bin/sh
+# Native factory startup runs this exact checked-out server source.
+set -eu
+export CARGO_BUILD_JOBS=4
+cargo build --locked --release --features server --bin veoveo-mcp-sim
+export VEOVEO_KEY_DIRECTORY=/sandbox/state/keys
+export VEOVEO_SIM_RUNS_DIRECTORY=/sandbox/state/sim/runs
+mkdir -p "$VEOVEO_KEY_DIRECTORY" "$VEOVEO_SIM_RUNS_DIRECTORY"
+exec target/release/veoveo-mcp-sim

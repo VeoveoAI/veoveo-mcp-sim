@@ -1,0 +1,23 @@
+---
+name: run-mission
+description: Run and inspect one finite Go2 station-visitation mission.
+---
+
+Call `sim__run` with native MCP Task support. Name the caller-readable Bioma source
+repository and branch or exact revision, and the exact controller Artifact ID and
+SHA-256 digest. The server freezes the project and its native `library` link,
+reauthorizes each source and loads only the trusted runtime's native controller.
+
+Follow the returned Task using its native Task methods. Cancellation stops and
+reaps the child. Read the final report Artifact. A failed Task's error can link its
+report; a cancelled Task's authorized `tasks/get` response supplies a conditional
+report collection URI in `statusMessage`. Read that URI with native `resources/read`
+or the SDK CLI `read`; it selects Artifact's name prefix for the exact report name.
+Match the exact name and inspect the report and native Artifact producer evidence.
+An empty collection can mean queued cancellation published no report. The Hub's
+opaque Task ID differs from the server's local UUID; do not use it as Artifact
+`taskId` metadata. Report
+mission outcome separately from worker/publication failures. Review exact source
+pins, controller identity, native semantic snapshot, physical observations and
+worker diagnostics. Source availability or passing synthetic fixtures does not
+prove controller qualification. Replaying requires current grants on every input.

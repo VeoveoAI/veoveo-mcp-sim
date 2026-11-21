@@ -1,0 +1,223 @@
+use crate::{
+    api::RunRequest,
+    work::{Admitted, RUN, Work},
+};
+use rmcp::{
+    ErrorData as McpError, RoleServer,
+    model::{
+        CallToolRequestParams, CreateTaskResult, GetTaskParams, GetTaskResult, TaskStatus,
+        UpdateTaskParams,
+    },
+    service::RequestContext,
+};
+use std::sync::Arc;
+use veoveo_hub_sdk::{
+    HubInternalIdentity, LocalToolName,
+    client::HubClient,
+    durable_tasks::{
+        DurableTaskService, DurableTaskSubscription, cancel_durable_task, get_durable_task,
+        retention_pins, subscribe_durable_tasks, task_owner, task_seed, update_durable_task,
+    },
+    hosting::{ClientContext, hub_identity},
+    registration::{RequirementTarget, RouteAccess},
+};
+use veoveo_mcp_artifact::contract::{ArtifactResource, NamePrefix};
+use veoveo_task::{CreateTask, RecoveryClass, TaskRuntime};
+use veoveo_types::ResourceAddress as _;
+use veoveo_types::TaskId;
+
+#[derive(Clone)]
+pub struct Caller {
+    identity: HubInternalIdentity,
+    client: HubClient,
+}
+
+#[derive(Clone)]
+pub struct SimTasks {
+    runtime: TaskRuntime,
+    work: Arc<Work>,
+}
+impl SimTasks {
+    pub fn new(runtime: TaskRuntime, work: Arc<Work>) -> Self {
+        Self { runtime, work }
+    }
+}
+
+fn internal(error: impl std::fmt::Display) -> McpError {
+    tracing::error!(%error, "simulation request failed");
+    McpError::internal_error("simulation request could not complete", None)
+}
+
+impl DurableTaskService for SimTasks {
+    type Caller = Caller;
+    fn authenticate(&self, context: &RequestContext<RoleServer>) -> Result<Caller, McpError> {
+        Ok(Caller {
+            identity: hub_identity(context)?,
+            client: context.client()?,
+        })
+    }
+
+    async fn start_tool_task(
+        &self,
+        caller: &Caller,
+        request: CallToolRequestParams,
+    ) -> Result<Option<CreateTaskResult>, McpError> {
+        if request.name != "run" {
+            return Ok(None);
+        }
+        let route = LocalToolName::parse("run").expect("simulation run tool");
+        match super::AUTHORIZATION.access(RequirementTarget::Tool(&route)) {
+            Some(RouteAccess::Permission(permission)) if caller.identity.grants(permission) => {}
+            _ => {
+                return Err(McpError::invalid_request(
+                    "simulation run permission was not granted",
+                    None,
+                ));
+            }
+        }
+        let pins = retention_pins(request.meta.as_ref())?;
+        let run: RunRequest = serde_json::from_value(serde_json::Value::Object(
+            request.arguments.unwrap_or_default(),
+        ))
+        .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+        self.work
+            .facts
+            .admit(run.expected_runtime.as_ref())
+            .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+        let admitted: Admitted = self
+            .work
+            .admit(run, caller.client.clone(), caller.identity.profile.clone())
+            .await
+            .map_err(internal)?;
+        let created = self
+            .runtime
+            .create(CreateTask {
+                task_id: TaskId::new(),
+                owner: task_owner(&caller.identity)?,
+                server: self.runtime.server().clone(),
+                task_type: RUN,
+                request: serde_json::to_value(admitted).map_err(internal)?,
+                recovery_class: RecoveryClass::InterruptedIndeterminate,
+                idempotency_key: None,
+                ttl_ms: None,
+                poll_interval_ms: Some(1000),
+                retention_pins: pins,
+            })
+            .await
+            .map_err(internal)?;
+        Ok(Some(CreateTaskResult::new(task_seed(&created.snapshot))))
+    }
+
+    async fn get_task(
+        &self,
+        caller: &Caller,
+        request: GetTaskParams,
+    ) -> Result<GetTaskResult, McpError> {
+        cancelled_report_locator(
+            get_durable_task(
+                &self.runtime,
+                &self.runtime.for_owner(&task_owner(&caller.identity)?),
+                request,
+            )
+            .await,
+        )
+    }
+    async fn update_task(
+        &self,
+        caller: &Caller,
+        request: UpdateTaskParams,
+    ) -> Result<(), McpError> {
+        update_durable_task(
+            &self.runtime.for_owner(&task_owner(&caller.identity)?),
+            request,
+        )
+        .await
+    }
+    async fn cancel_task(&self, caller: &Caller, task_id: String) -> Result<(), McpError> {
+        cancel_durable_task(
+            &self.runtime.for_owner(&task_owner(&caller.identity)?),
+            task_id,
+        )
+        .await
+    }
+    async fn subscribe_tasks(
+        &self,
+        caller: &Caller,
+        task_ids: Vec<String>,
+    ) -> Result<DurableTaskSubscription, McpError> {
+        subscribe_durable_tasks(
+            &self.runtime,
+            &self.runtime.for_owner(&task_owner(&caller.identity)?),
+            task_ids,
+        )
+        .await
+    }
+}
+
+/// Called only on the SDK's owner-scoped result, before Hub projects the local ID.
+fn cancelled_report_locator(
+    authorized: Result<GetTaskResult, McpError>,
+) -> Result<GetTaskResult, McpError> {
+    let mut result = authorized?;
+    if result.task.status() == TaskStatus::Cancelled {
+        let local = veoveo_task::parse_task_id(&result.task.task.task_id).map_err(internal)?;
+        let name = crate::work::output_name(local, "report").map_err(internal)?;
+        let uri = ArtifactResource::Artifacts {
+            owner: None,
+            media_type: None,
+            name: Some(NamePrefix::parse(name.as_str()).map_err(internal)?),
+            release_state: None,
+        }
+        .to_uri()
+        .map_err(internal)?;
+        let locator = format!(
+            "If published, read the retained report collection {uri} (exact Artifact name: {}). A queued cancellation may have published no report.",
+            name.as_str()
+        );
+        result.task.task.status_message = Some(match result.task.task.status_message.take() {
+            Some(message) if !message.is_empty() => format!("{message} {locator}"),
+            _ => locator,
+        });
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmcp::model::{DetailedTask, Task, TaskPayload};
+
+    #[test]
+    fn owner_authorized_cancelled_locator_survives_opaque_hub_id_projection() {
+        let local = "019a5b30-0000-7000-8000-000000000001";
+        let task = Task::new(
+            local,
+            TaskStatus::Cancelled,
+            "2026-11-22T00:00:00Z",
+            "2026-11-22T00:00:01Z",
+        );
+        let mut result = cancelled_report_locator(Ok(GetTaskResult::new(DetailedTask::new(
+            task,
+            TaskPayload::Cancelled,
+        ))))
+        .unwrap();
+        // Hub rewrites this standard ID after the server's authorized projection.
+        result.task.task.task_id = "gtr_opaque-owner-handle".into();
+        let message = result.task.task.status_message.as_ref().unwrap();
+        assert!(message.contains(&format!(
+            "artifact://artifacts?name=simulation-{local}-report"
+        )));
+        assert!(!message.contains("gtr_opaque-owner-handle"));
+        assert!(message.contains("If published"));
+        assert!(message.contains("queued cancellation may have published no report"));
+    }
+
+    #[test]
+    fn denied_owner_lookup_cannot_disclose_a_report_locator() {
+        let denied = McpError::invalid_params("unknown task id", None);
+        let expected = serde_json::to_value(&denied).unwrap();
+        let error = cancelled_report_locator(Err(denied)).unwrap_err();
+        assert_eq!(serde_json::to_value(error).unwrap(), expected);
+        assert!(!expected.to_string().contains("artifact://"));
+    }
+}

@@ -1,0 +1,32 @@
+//! Native mission semantics and the private simulator's bounded wire contract.
+//! The optional `server` feature hosts the finite mission through the native SDK.
+
+pub mod contract;
+#[cfg(feature = "engine")]
+pub mod mission;
+#[cfg(feature = "engine")]
+pub mod source;
+
+#[cfg(feature = "server")]
+pub mod admission;
+#[cfg(feature = "contract")]
+pub mod api;
+#[cfg(feature = "server")]
+pub mod execution;
+#[cfg(feature = "server")]
+pub mod facts;
+#[cfg(feature = "server")]
+pub mod mcp;
+#[cfg(feature = "server")]
+pub mod server;
+#[cfg(feature = "server")]
+pub mod work;
+
+pub use contract::*;
+#[cfg(feature = "engine")]
+pub use mission::{Mission, MissionError, MissionReport, MissionStatus};
+
+#[cfg(feature = "contract")]
+pub fn server() -> veoveo_types::ServerSlug {
+    veoveo_types::ServerSlug::parse("sim").expect("simulation server slug")
+}

@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = ["crates/veoveo-mcp-sim"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/VeoveoAI/veoveo-mcp-sim"
+publish = false
+
+[workspace.dependencies]
+axionomy = { git = "https://github.com/BiomaAI/axionomy", rev = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54" }
+axionomy-engine = { git = "https://github.com/BiomaAI/axionomy", rev = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54" }
+axionomy-store = { git = "https://github.com/BiomaAI/axionomy", rev = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+thiserror = "=2.0.21"
+uuid = { version = "=1.25.0", features = ["serde", "v4"] }
+tempfile = "=3.27.0"
+anyhow = "=1.0.104"
+clap = { version = "4.6.7", features = ["derive", "env"] }
+schemars = { version = "1.2.3", features = ["uuid1"] }
+sha2 = "=0.11.0"
+hex = "=0.4.3"
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "json"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustix = { version = "=1.1.6", features = ["process"] }
+secrecy = "0.10.3"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-util = "0.7.20"
+tracing = "0.1.44"
+url = "=2.5.8"
+veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "18a6e8c5f8a69ca57a6e12f8b752203574efa231", default-features = false }
+veoveo-task = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "9be8fac678163aae5cc76b87987282f739d5c2bc" }
+veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "9be8fac678163aae5cc76b87987282f739d5c2bc" }
+veoveo-skills = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "9be8fac678163aae5cc76b87987282f739d5c2bc" }
+veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "3f264d0aad2cdde70065ec2dcb3b8b51720d9ad2", default-features = false }
+rmcp = { version = "=3.11.0", git = "https://github.com/VeoveoAI/rust-sdk", rev = "1e7caf018db7eb3bed2e81023e10fc0ce58af8a5", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

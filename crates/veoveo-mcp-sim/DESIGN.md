@@ -1,0 +1,158 @@
+# Simulation mission adapter
+
+The `veoveo-mcp-sim` component runs one finite, caller-admitted mission. Its first
+semantic contract is Go2 visiting A, B and dock in that order. Native Axionomy
+source compilation, Rhai proposals, economic application and live-ref CAS own
+mission state. The adapter keeps no second authoritative mission state machine.
+
+The `server` feature hosts the `sim` MCP service through the Hub SDK. Its `run`
+tool requires native Task support and creates an owner-scoped finite Task with
+`InterruptedIndeterminate` recovery. It uses core's Task store directly and owns
+no PostgreSQL domain tables. The semantic library remains usable
+without server hosting. External Bioma package fixtures use an explicit test feature.
+
+## Source and authority
+
+A mission is a native Axionomy source subtree. `source::build` compiles and runs its
+economic fixtures in isolation, and native package export installs it into one
+private store per invocation. The shipped initial ref remains immutable; the
+adapter creates its own live ref. Rhai chooses the next request, without filesystem,
+Python, network or physics callbacks. The engine applies each exchange before CAS
+makes it authoritative. Only a successfully committed request is dispatched.
+
+Caller-authorized, exact Lore revisions and their composed USD dependency closure
+are admission inputs. The content project reserves `library/` for a native Lore
+link. An absent link fails materialization; no Git symlink or vendored directory
+stands in for an authorized native link. Filesystem composition preserves authored
+relative paths. Scene prim names and coordinates are explicit admitted project
+inputs. USD owns static scene composition; the private worker owns the live robot.
+
+## Private worker protocol
+
+The Rust contract defines JSON Lines over a private child's stdin/stdout. Protocol
+version is an integer in the envelope. An invocation UUID identifies this
+nonresumable world generation; monotonically increasing request sequence numbers
+fence replies. The native Axionomy expected point stays in Rust, not in the worker.
+Initialization binds an absolute materialized stage path, robot prim, waypoint
+prim names, physics timing, controller input and acceptance gates. USD owns the
+waypoint positions: the worker resolves their world-space translations from the
+composed admitted stage and returns them in its fenced readiness event. Rust
+requires this readiness before dispatch and retains the resolved positions with
+their prim bindings in the report; it uses those same positions to check results.
+A navigate
+command names one bounded waypoint and physics-step budget. No policy-rate RPC
+crosses this boundary. The worker's local follower and controller run the loop.
+
+A result includes invocation, sequence, waypoint, outcome, completed physics steps,
+accumulated dwell steps, position, orientation, velocity and arrival distance. Rust
+rejects nonfinite or inconsistent values, excessive work, mismatched/stale replies
+and duplicate consumption. Arrival is accepted only inside the declared radius,
+below the stop-speed limit, upright and after the required dwell. Measurements
+are validated reports, not proofs that physics was correct. Reported adverse
+outcomes consume the pending request and remain terminal; an accident cannot be
+rejected away by a success-only ontology. Malformed current reports require the
+execution owner to interrupt the worker, not retry physical work blindly.
+
+Elapsed semantic simulation time is exact completed-physics-step count, using the
+bound physics period. It is separate from a wall-clock deadline. Cancellation and
+interruption are operational facts; they do not fabricate unreported physical
+steps. CAS commits and process messages are not one transaction and do not provide
+exactly-once physics. An uncertain dispatch or worker crash is interrupted, with
+no automatic replay or implicit recovery from latest source.
+
+## Native history and outputs
+
+The private Axionomy store holds economic history, exact quantities, definitions
+and live refs. A clean native export closes its destination before bytes are read;
+an open database is never copied as a consistent snapshot. Semantic history alone
+cannot resume physics. A resumable physical snapshot is outside this slice.
+
+The report retains native points, mission outcome, exact recorded physics steps
+and accepted physical observations. The execution owner must additionally bind
+the admitted source closure, runtime image and source identities, controller
+checkpoint/observation/action contract, seeds and output Artifact IDs. Source pins
+establish traceability, not bitwise GPU replay. Synthetic unit observations prove
+the adapter's semantic and fencing behavior only.
+
+## Admission and execution wiring
+
+The run request names a project repository/branch or exact revision and a controller
+Artifact ID plus expected digest. Admission freezes the project revision once and
+resolves its one `library` mount through the Hub's generic authenticated exact-link
+route. The target repository, revision and source subtree are independently
+authorized as the current caller. A mount is not assumed to name the target root.
+Other or nested links fail closed in this slice. Tree and byte reads use exact
+revisions. The admitted file closure carries logical paths, native source addresses
+and SHA-256 digests. Reauthorization during Task materialization prevents an old
+admission or report from granting a later read. No latest-pusher materialization
+or arbitrary Python from project content is executed.
+
+The SDK `TaskWorker` launches one process group through the existing versioned
+Thumb `confine JOB --gpu` utility. The runtime image installs trusted Python and
+its dependencies under `/usr/local`, a system read prefix admitted by that utility.
+Only the child job directory is writable; server keys, the semantic store and other
+jobs remain outside it. The environment is cleared and only explicit GPU/system
+paths and job-local HOME, temporary and compilation caches are supplied. TCP is
+denied by confinement. Input files use read-only modes and their digests are checked
+before and after execution; modes alone do not establish a same-UID security boundary.
+The runtime confinement and CUDA compilation combination requires qualification.
+
+Task cancellation stops further dispatch. For an outstanding leg it first sends
+the existing matching cancellation command and allows a short bounded grace for
+one fenced measured result. A valid arrival racing cancellation can be retained,
+but never starts another leg. The owner then shuts down and reaps the worker;
+missing or invalid replies force whole-process-group cleanup. An expected caller
+cancellation is an execution outcome, not itself an infrastructure error. Process
+shutdown or wall timeout kills and reaps the worker's whole process group before
+operational cancellation/interruption is committed.
+Wall time is independent of the simulated-step budget. A process loss is not
+resumed. This execution function belongs to the hosted Task. Separate direct
+Python worker component probes do not prove caller admission, Task behavior or
+deployed confinement through the production launcher.
+
+Public tool schemas and retained Veoveo report fields use camelCase. Native
+semantic data retains its native representation, and the separately versioned
+private Rust/Python worker wire uses its explicit snake_case contract.
+
+Artifact receives retained input identity, semantic snapshot, worker diagnostics
+and final report. Members publish first, then the report links them. The report
+includes the local Task UUID in metadata; the Hub's returned opaque Task ID is
+different. For a cancelled Task, the server adds a retained-report collection URI
+to `statusMessage` only after the native owner-authorized Task lookup succeeds.
+It uses Artifact's canonical name-prefix collection for the exact existing name
+`simulation-{local Task UUID}-report`, so Hub Task-ID projection does not lose the
+locator. The text is conditional: queued cancellation may have published no report.
+The caller reads that collection through Artifact under its current grants; no
+report lookup or network publication is put in front of stopping work.
+Publication completes before Task
+settlement, and a publication failure is distinct from a mission failure. Partial
+outputs remain explicit; services do not share an atomic publication transaction.
+After the worker group is reaped and the final report is durable, execution
+releases local source, controller, cache, log and store scratch. The empty Task
+directory remains a non-redispatch fence. Failed publication retains local
+diagnostics; a diagnostic log read failure is recorded without suppressing the
+available semantic export and final report. This is finite-run cleanup, not a
+new persistence service or sweeper.
+Source grants, Artifact grants and Task ownership remain independent. Inventory UI,
+persistent runners, general orchestration and physical resumption are outside this
+mission.
+
+## Factory source build
+
+This is one ordinary factory server. `openshell/image/Dockerfile` has one
+digest-pinned `FROM` of the trusted simulation runtime image, which contains its
+Python worker, exact native task dependencies, confinement binary and Rust
+toolchain. The factory builds only that image context; it does not receive the
+server source through a second container or launcher. Native Lore fetches the
+reviewed server tree into `/sandbox/src`, then executable `openshell/run` builds
+the server with its committed Cargo lock and `server` feature and replaces itself
+with that binary. The runtime is a private child in the same GPU sandbox.
+
+The run script keeps deployment keys under `/sandbox/state/keys` and finite-run
+scratch under `/sandbox/state/sim/runs`, outside each child's admitted subtree.
+Factory-supplied deployment, registration, Hub and port settings use the standard
+SDK contract. The runtime image opts in to the GPU through its NVIDIA environment;
+no new Kubernetes device claim, provider or credential is introduced. The branch
+uses the installation's existing base policy, including caller-bound native Lore
+mount reads and ordinary Artifact calls. A measured missing capability fails
+closed and is resolved at its owner, not through a local source or identity fallback.

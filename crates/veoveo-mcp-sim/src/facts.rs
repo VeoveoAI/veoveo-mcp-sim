@@ -1,0 +1,141 @@
+//! Executable identities from the native checkout and installed trusted image.
+use crate::{
+    admission::{SourceIdentity, digest, safe_relative},
+    api::{Digest, ExpectedRuntime, GitRevision, RepositoryId, Revision},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    rename_all(serialize = "camelCase", deserialize = "snake_case"),
+    deny_unknown_fields
+)]
+pub struct WorkerIdentity {
+    /// A source label only. Actual copied source bytes are identified below.
+    pub worker_revision_label: String,
+    pub worker_files_sha256: BTreeMap<String, Digest>,
+    pub python: String,
+    pub packages: BTreeMap<String, String>,
+    pub isaaclab_revision: GitRevision,
+    pub robot_lab_revision: GitRevision,
+    pub confine_revision: GitRevision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeFacts {
+    pub server_source: SourceIdentity,
+    /// Referent of the trusted factory source's immutable FROM instruction.
+    pub runtime_image: String,
+    pub worker: WorkerIdentity,
+    pub axionomy_revision: GitRevision,
+}
+
+impl RuntimeFacts {
+    pub async fn installed(runtime_root: &Path, identity_file: &Path) -> Result<Self> {
+        let output = tokio::process::Command::new("/opt/veoveo/lore/usr/local/bin/lore")
+            .args(["--json", "--offline", "revision", "info"])
+            .output()
+            .await
+            .context("reading native server checkout revision")?;
+        ensure!(
+            output.status.success() && output.stdout.len() <= 1024 * 1024,
+            "native server checkout identity is unavailable"
+        );
+        let mut revisions = Vec::new();
+        for line in output
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let value: serde_json::Value = serde_json::from_slice(line)?;
+            if value.get("tagName").and_then(|value| value.as_str()) != Some("revisionInfo") {
+                continue;
+            }
+            let data = value
+                .get("data")
+                .context("native revisionInfo omitted data")?;
+            let repository: RepositoryId = serde_json::from_value(
+                data.get("repository")
+                    .context("native revisionInfo omitted repository")?
+                    .clone(),
+            )?;
+            let revision: Revision = serde_json::from_value(
+                data.get("revision")
+                    .context("native revisionInfo omitted revision")?
+                    .clone(),
+            )?;
+            revisions.push(SourceIdentity {
+                repository,
+                revision,
+                path: "/".into(),
+            });
+        }
+        ensure!(
+            revisions.len() == 1,
+            "native checkout must emit exactly one revisionInfo event"
+        );
+        let dockerfile = tokio::fs::read_to_string("openshell/image/Dockerfile").await?;
+        let from: Vec<_> = dockerfile
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("FROM "))
+            .collect();
+        ensure!(
+            from.len() == 1 && from[0].split_whitespace().count() == 1,
+            "factory environment must have one immutable runtime FROM"
+        );
+        let runtime_image = from[0].to_owned();
+        let (_, sha) = runtime_image
+            .rsplit_once("@sha256:")
+            .context("runtime FROM omitted immutable digest")?;
+        let _: Digest = sha.to_owned().try_into().map_err(anyhow::Error::msg)?;
+        let bytes = tokio::fs::read(identity_file).await?;
+        ensure!(
+            bytes.len() <= 128 * 1024,
+            "installed runtime identity exceeds bound"
+        );
+        let worker: WorkerIdentity = serde_json::from_slice(&bytes)?;
+        ensure!(
+            !worker.worker_files_sha256.is_empty(),
+            "installed worker source evidence is empty"
+        );
+        for (path, expected) in &worker.worker_files_sha256 {
+            let file = runtime_root.join(safe_relative(path)?);
+            let bytes = tokio::fs::read(file).await?;
+            ensure!(
+                bytes.len() <= 1024 * 1024 && digest(&bytes) == *expected,
+                "installed worker source differs from image evidence"
+            );
+        }
+        Ok(Self {
+            server_source: revisions.remove(0),
+            runtime_image,
+            worker,
+            axionomy_revision: "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+                .to_owned()
+                .try_into()
+                .expect("pinned Axionomy revision"),
+        })
+    }
+
+    pub fn expectation(&self) -> ExpectedRuntime {
+        ExpectedRuntime {
+            server_repository: self.server_source.repository.clone(),
+            server_revision: self.server_source.revision.clone(),
+            runtime_image: self.runtime_image.clone(),
+            worker_files_sha256: self.worker.worker_files_sha256.clone(),
+            python: self.worker.python.clone(),
+            packages: self.worker.packages.clone(),
+        }
+    }
+
+    pub fn admit(&self, expected: Option<&ExpectedRuntime>) -> Result<()> {
+        ensure!(
+            expected.is_none_or(|expected| *expected == self.expectation()),
+            "replay executable tuple differs from current admitted runtime"
+        );
+        Ok(())
+    }
+}
