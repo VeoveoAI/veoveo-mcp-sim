@@ -87,6 +87,13 @@ and SHA-256 digests. Reauthorization during Task materialization prevents an old
 admission or report from granting a later read. No latest-pusher materialization
 or arbitrary Python from project content is executed.
 
+A caller-bound Lore read answering HTTP 403 or 404 rejects initial admission as
+invalid input with one non-disclosing message: an input is unavailable or not
+readable. It does not identify the repository, path, missing item or denied grant.
+Unexpected transport, upstream status and malformed-response failures remain
+internal errors. HTTP read failures log only a fixed phase (`tree`, `links` or `file`)
+and available HTTP status, without input identifiers, credentials or URLs.
+
 The SDK `TaskWorker` launches one process group through the existing versioned
 Thumb `confine JOB --gpu` utility. The runtime image installs trusted Python and
 its dependencies under `/usr/local`, a system read prefix admitted by that utility.

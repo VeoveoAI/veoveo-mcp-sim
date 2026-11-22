@@ -19,6 +19,41 @@ const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_INPUT_BYTES: usize = 512 * 1024 * 1024;
 const MAX_CHECKPOINT_BYTES: u64 = 256 * 1024 * 1024;
 
+#[derive(Debug, thiserror::Error)]
+#[error("one or more simulation inputs are unavailable or not readable by the caller")]
+pub(crate) struct SourceUnavailable;
+
+pub(crate) fn check_read_status(status: reqwest::StatusCode) -> Result<()> {
+    if matches!(
+        status,
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
+    ) {
+        return Err(SourceUnavailable.into());
+    }
+    ensure!(
+        status.is_success(),
+        "caller-bound Lore read failed with HTTP {status}"
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum ReadPhase {
+    Tree,
+    Links,
+    File,
+}
+
+impl ReadPhase {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tree => "tree",
+            Self::Links => "links",
+            Self::File => "file",
+        }
+    }
+}
+
 fn selector_pin(selector: &str) -> Result<Option<Revision>> {
     ensure!(!selector.is_empty(), "empty project revision selector");
     // A branch is passed as one normally percent-encoded URL segment; Lore owns
@@ -171,38 +206,44 @@ impl Reader {
     async fn get(
         &self,
         url: url::Url,
+        phase: ReadPhase,
         max_bytes: usize,
     ) -> Result<(reqwest::header::HeaderMap, Vec<u8>)> {
-        let bearer = self.caller.hub_bearer().await?;
-        let mut response = self
-            .http
-            .get(url)
-            .bearer_auth(bearer.expose())
-            .timeout(Duration::from_secs(120))
-            .send()
-            .await
-            .map_err(|e| e.without_url())?;
-        ensure!(
-            response.status().is_success(),
-            "caller-bound Lore read refused with {}",
-            response.status()
-        );
-        let headers = response.headers().clone();
-        ensure!(
-            response
-                .content_length()
-                .is_none_or(|size| size <= max_bytes as u64),
-            "Lore response exceeds bound"
-        );
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+        let mut status = None;
+        let result = async {
+            let bearer = self.caller.hub_bearer().await?;
+            let mut response = self
+                .http
+                .get(url)
+                .bearer_auth(bearer.expose())
+                .timeout(Duration::from_secs(120))
+                .send()
+                .await
+                .map_err(|e| e.without_url())?;
+            status = Some(response.status().as_u16());
+            check_read_status(response.status())?;
+            let headers = response.headers().clone();
             ensure!(
-                bytes.len().saturating_add(chunk.len()) <= max_bytes,
+                response
+                    .content_length()
+                    .is_none_or(|size| size <= max_bytes as u64),
                 "Lore response exceeds bound"
             );
-            bytes.extend_from_slice(&chunk);
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+                ensure!(
+                    bytes.len().saturating_add(chunk.len()) <= max_bytes,
+                    "Lore response exceeds bound"
+                );
+                bytes.extend_from_slice(&chunk);
+            }
+            anyhow::Ok((headers, bytes))
         }
-        Ok((headers, bytes))
+        .await;
+        result.map_err(|error| {
+            tracing::warn!(phase = phase.as_str(), http_status = ?status, "caller-bound Lore read failed");
+            error.context(format!("caller-bound Lore {} read failed", phase.as_str()))
+        })
     }
 
     async fn tree(&self, repository: &RepositoryId, revision: &str) -> Result<(Revision, Tree)> {
@@ -210,6 +251,7 @@ impl Reader {
         let (headers, bytes) = self
             .get(
                 self.route(repository, "tree", revision, "")?,
+                ReadPhase::Tree,
                 MAX_FILE_BYTES,
             )
             .await?;
@@ -251,6 +293,7 @@ impl Reader {
         let (_, link_bytes) = self
             .get(
                 self.route(&request.repository, "links", &pinned, "library")?,
+                ReadPhase::Links,
                 MAX_FILE_BYTES,
             )
             .await?;
@@ -346,6 +389,7 @@ impl Reader {
                         &format!("@{}", source.revision.as_str()),
                         &entry.path,
                     )?,
+                    ReadPhase::File,
                     MAX_FILE_BYTES,
                 )
                 .await?;

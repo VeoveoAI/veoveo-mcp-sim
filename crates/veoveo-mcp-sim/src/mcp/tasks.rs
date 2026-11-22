@@ -48,6 +48,14 @@ fn internal(error: impl std::fmt::Display) -> McpError {
     McpError::internal_error("simulation request could not complete", None)
 }
 
+fn admission_error(error: anyhow::Error) -> McpError {
+    if error.is::<crate::admission::SourceUnavailable>() {
+        McpError::invalid_params(crate::admission::SourceUnavailable.to_string(), None)
+    } else {
+        internal(error)
+    }
+}
+
 impl DurableTaskService for SimTasks {
     type Caller = Caller;
     fn authenticate(&self, context: &RequestContext<RoleServer>) -> Result<Caller, McpError> {
@@ -88,7 +96,7 @@ impl DurableTaskService for SimTasks {
             .work
             .admit(run, caller.client.clone(), caller.identity.profile.clone())
             .await
-            .map_err(internal)?;
+            .map_err(admission_error)?;
         let created = self
             .runtime
             .create(CreateTask {
@@ -186,6 +194,41 @@ fn cancelled_report_locator(
 mod tests {
     use super::*;
     use rmcp::model::{DetailedTask, Task, TaskPayload};
+
+    #[test]
+    fn forbidden_and_missing_source_reads_are_the_same_non_disclosing_input_error() {
+        for status in [
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::NOT_FOUND,
+        ] {
+            let failure = crate::admission::check_read_status(status)
+                .unwrap_err()
+                .context("caller-bound Lore links read failed");
+            let wire = serde_json::to_value(admission_error(failure)).unwrap();
+            assert_eq!(wire["code"], -32602);
+            assert_eq!(
+                wire["message"],
+                "one or more simulation inputs are unavailable or not readable by the caller"
+            );
+            assert!(wire.get("data").is_none_or(serde_json::Value::is_null));
+            assert!(!wire.to_string().contains(&status.as_u16().to_string()));
+        }
+    }
+
+    #[test]
+    fn upstream_and_transport_source_failures_remain_internal() {
+        let upstream =
+            crate::admission::check_read_status(reqwest::StatusCode::SERVICE_UNAVAILABLE)
+                .unwrap_err()
+                .context("caller-bound Lore tree read failed");
+        let transport = anyhow::anyhow!("caller-bound Lore file read failed");
+        for failure in [upstream, transport] {
+            let wire = serde_json::to_value(admission_error(failure)).unwrap();
+            assert_eq!(wire["code"], -32603);
+            assert_eq!(wire["message"], "simulation request could not complete");
+            assert!(wire.get("data").is_none_or(serde_json::Value::is_null));
+        }
+    }
 
     #[test]
     fn owner_authorized_cancelled_locator_survives_opaque_hub_id_projection() {
