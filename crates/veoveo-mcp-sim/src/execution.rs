@@ -4,11 +4,11 @@ use crate::{
     admission::{self, Materialized},
     contract::*,
 };
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    process::{ExitStatus, Stdio},
+    process::Stdio,
     time::Duration,
 };
 use tokio::{
@@ -50,6 +50,7 @@ pub enum ExecutionOutcome {
     Finished,
     Cancelled,
     Interrupted,
+    InfrastructureFailed,
 }
 
 #[derive(Debug, Serialize)]
@@ -58,8 +59,10 @@ pub struct Executed {
     pub mission: MissionReport,
     pub execution_outcome: ExecutionOutcome,
     pub infrastructure_error: Option<String>,
-    pub worker_exit_success: bool,
-    pub worker_cleanup: String,
+    pub worker_exit_success: Option<bool>,
+    pub worker_cleanup: WorkerCleanup,
+    /// No process scan or arbitrary-descendant termination is performed.
+    pub worker_descendants_checked: bool,
     pub semantic_snapshot_sha256: crate::api::Digest,
     #[serde(skip)]
     pub semantic_snapshot: Vec<u8>,
@@ -67,94 +70,126 @@ pub struct Executed {
     pub worker_log: PathBuf,
 }
 
-struct ProcessGroup {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerCleanup {
+    StdinClosedExited,
+    OwnedChildKilled,
+    LeaderReapUnconfirmed,
+}
+
+impl WorkerCleanup {
+    pub fn confirmed(self) -> bool {
+        self != Self::LeaderReapUnconfirmed
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ShutdownLimits {
+    write: Duration,
+    grace: Duration,
+    reap: Duration,
+}
+impl Default for ShutdownLimits {
+    fn default() -> Self {
+        Self {
+            write: Duration::from_secs(1),
+            grace: Duration::from_secs(5),
+            reap: Duration::from_secs(5),
+        }
+    }
+}
+
+struct CleanupResult {
+    outcome: WorkerCleanup,
+    exit_success: Option<bool>,
+    error: Option<String>,
+}
+
+/// Owns exactly the confine->exec Python leader, never a numeric process group.
+struct OwnedWorker {
     child: Child,
-    pid: rustix::process::Pid,
+    gpu: std::sync::Arc<tokio::sync::Semaphore>,
     reaped: bool,
 }
-impl ProcessGroup {
-    fn kill(&self) {
-        // This is the existing Thumb process-group model. A missing group means it
-        // already exited; errors still lead to waiting/reaping the owned child.
-        let _ = rustix::process::kill_process_group(self.pid, rustix::process::Signal::KILL);
+impl OwnedWorker {
+    fn unconfirmed(&self, error: String) -> CleanupResult {
+        self.gpu.close();
+        CleanupResult {
+            outcome: WorkerCleanup::LeaderReapUnconfirmed,
+            exit_success: None,
+            error: Some(error),
+        }
     }
-
-    async fn stop(&mut self) -> Result<ExitStatus> {
-        self.kill();
-        let status = self
-            .child
-            .wait()
-            .await
-            .context("reaping simulation worker")?;
-        self.reaped = true;
-        Ok(status)
-    }
-
-    async fn graceful(
+    async fn shutdown(
         &mut self,
-        input: &mut ChildStdin,
+        mut input: ChildStdin,
         invocation: InvocationId,
-        cancellation: &CancellationToken,
-    ) -> Result<(ExitStatus, String)> {
+        limits: ShutdownLimits,
+    ) -> CleanupResult {
         let shutdown = WorkerInput {
             protocol_version: PROTOCOL_VERSION,
             invocation_id: invocation,
             command: WorkerCommand::Shutdown,
         };
-        if !matches!(
-            tokio::time::timeout(Duration::from_secs(1), send(input, &shutdown)).await,
-            Ok(Ok(()))
-        ) {
-            return Ok((self.stop().await?, "killed_shutdown_write_timeout".into()));
+        // EOF also releases a worker waiting for a command after READY. Always
+        // close the pipe, including a failed or timed-out protocol write.
+        let _ = tokio::time::timeout(limits.write, send(&mut input, &shutdown)).await;
+        drop(input);
+        match tokio::time::timeout(limits.grace, self.child.wait()).await {
+            Ok(Ok(status)) => {
+                self.reaped = true;
+                return CleanupResult {
+                    outcome: WorkerCleanup::StdinClosedExited,
+                    exit_success: Some(status.success()),
+                    error: None,
+                };
+            }
+            Ok(Err(error)) => {
+                return self.unconfirmed(format!("owned worker exit wait failed: {error}"));
+            }
+            Err(_) => {}
         }
-        let until = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            // Observe exit without reaping the leader. Its PID/PGID cannot be
-            // recycled before descendants are signalled and Child::wait reaps it.
-            let exited = rustix::process::waitid(
-                rustix::process::WaitId::Pid(self.pid),
-                rustix::process::WaitIdOptions::EXITED
-                    | rustix::process::WaitIdOptions::NOHANG
-                    | rustix::process::WaitIdOptions::NOWAIT,
-            );
-            match exited {
-                Ok(Some(_)) => {
-                    self.kill();
-                    let status = self.child.wait().await?;
-                    self.reaped = true;
-                    return Ok((status, "shutdown_then_descendant_cleanup".into()));
-                }
-                Ok(None) => {}
-                Err(rustix::io::Errno::CHILD) => {
-                    // Ownership was unexpectedly lost. Do not signal a numeric
-                    // process group after another owner might have reaped it.
-                    self.reaped = true;
-                    return Err(anyhow!(
-                        "simulation process ownership was lost before cleanup"
-                    ));
-                }
-                Err(error) => return Err(error.into()),
+        if let Err(error) = self.child.start_kill() {
+            // A natural exit can race termination. Ask only our owned handle.
+            if let Ok(Some(status)) = self.child.try_wait() {
+                self.reaped = true;
+                return CleanupResult {
+                    outcome: WorkerCleanup::StdinClosedExited,
+                    exit_success: Some(status.success()),
+                    error: None,
+                };
             }
-            if cancellation.is_cancelled() || tokio::time::Instant::now() >= until {
-                return Ok((
-                    self.stop().await?,
-                    "killed_shutdown_grace_expired_or_cancelled".into(),
-                ));
+            return self.unconfirmed(format!(
+                "owned worker termination could not be established: {error}"
+            ));
+        }
+        match tokio::time::timeout(limits.reap, self.child.wait()).await {
+            Ok(Ok(status)) => {
+                self.reaped = true;
+                CleanupResult {
+                    outcome: WorkerCleanup::OwnedChildKilled,
+                    exit_success: Some(status.success()),
+                    error: None,
+                }
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            Ok(Err(error)) => self.unconfirmed(format!("owned worker reap failed: {error}")),
+            Err(_) => self.unconfirmed("owned worker reap deadline exceeded".into()),
         }
     }
 }
-impl Drop for ProcessGroup {
+impl Drop for OwnedWorker {
     fn drop(&mut self) {
         if !self.reaped {
-            self.kill();
+            // This also covers an aborted execution future. Child's configured
+            // kill_on_drop is best effort; until reap is known, no more physics.
+            self.gpu.close();
         }
     }
 }
 
-/// Returns only after process-group cleanup and the post-run input check. The
-/// caller publishes members/report before settling the core Task.
+/// Returns bounded leader-cleanup facts. Unconfirmed cleanup retains an explicit
+/// infrastructure outcome and forbids reading worker-writable inputs as final.
 pub async fn execute(
     program: &Program,
     invocation: InvocationId,
@@ -162,6 +197,7 @@ pub async fn execute(
     job_parent: &Path,
     controller_digest: &crate::api::Digest,
     stop: StopSignals,
+    gpu: std::sync::Arc<tokio::sync::Semaphore>,
 ) -> Result<Executed> {
     let source_files = crate::source::read(&materialized.mission_package)?;
     let store = axionomy_store::Store::open(job_parent.join("semantic.redb"))?;
@@ -235,34 +271,41 @@ pub async fn execute(
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log))
         .kill_on_drop(true);
-    #[cfg(unix)]
-    {
-        command.process_group(0);
-    }
-    let mut child = command
+    let child = command
         .spawn()
         .context("launching confined simulation worker")?;
-    let pid =
-        rustix::process::Pid::from_raw(i32::try_from(child.id().context("worker omitted pid")?)?)
-            .context("invalid worker pid")?;
-    let mut input = child.stdin.take().context("worker stdin unavailable")?;
-    let mut output = BufReader::new(child.stdout.take().context("worker stdout unavailable")?);
-    let mut group = ProcessGroup {
+    let mut worker = OwnedWorker {
         child,
-        pid,
+        gpu,
         reaped: false,
     };
+    let mut input = worker
+        .child
+        .stdin
+        .take()
+        .context("worker stdin unavailable")?;
+    let mut output = BufReader::new(
+        worker
+            .child
+            .stdout
+            .take()
+            .context("worker stdout unavailable")?,
+    );
     let deadline = tokio::time::Instant::now() + program.wall_timeout;
     let physical = async {
-        send(&mut input, &mission.initialize()).await?;
+        send_command(&mut input, &mission.initialize(), deadline, &stop).await?;
         let ready = receive(&mut output, deadline, &stop).await?;
         mission.ready(ready)?;
         while mission.report()?.status == MissionStatus::Ready {
             check_stop(deadline, &stop)?;
             let request = mission.request(materialized.max_physics_steps_per_request)?;
-            send(&mut input, &request).await?;
+            send_command(&mut input, &request, deadline, &stop).await?;
+            if let WorkerCommand::Navigate { sequence, waypoint, max_physics_steps } = request.command {
+                tracing::info!(invocation = %invocation.0, sequence = sequence.0, waypoint = waypoint.as_str(), max_physics_steps,
+                    "simulation navigation dispatched");
+            }
             let observed = receive(&mut output, deadline, &stop).await?;
-            mission.accept(observed)?;
+            accept_observation(&mut mission, observed)?;
         }
         Result::<()>::Ok(())
     }
@@ -273,39 +316,42 @@ pub async fn execute(
         .err()
         .filter(|error| !matches!(error.downcast_ref::<WaitStop>(), Some(WaitStop::Cancelled)))
         .map(ToString::to_string);
-    let cooperative = if caller_cancelled && infrastructure_error.is_none() {
+    if caller_cancelled && infrastructure_error.is_none() {
+        tracing::info!(invocation = %invocation.0, pending = mission.cancel_command().is_some(), "simulation cancellation observed");
         match cancel_pending(&mut mission, &mut input, &mut output, deadline, &stop).await {
-            Ok(observed) => observed,
+            Ok(_) => {}
             Err(error) => {
                 infrastructure_error = Some(error.to_string());
-                false
             }
         }
+    }
+    let cleanup = worker
+        .shutdown(input, invocation, ShutdownLimits::default())
+        .await;
+    tracing::info!(invocation = %invocation.0, cleanup = ?cleanup.outcome, exit_success = ?cleanup.exit_success,
+        descendants_checked = false, "simulation worker leader cleanup");
+    let caller_cancelled = stop.cancellation.is_cancelled() && !stop.interruption.is_cancelled();
+    let normal_shutdown_fault = if physical.is_ok() {
+        normal_cleanup_fault(caller_cancelled, &cleanup)
     } else {
-        false
+        None
     };
-    // Reap the whole owned group before inspecting any child-writable path.
-    let (status, worker_cleanup) = if physical.is_ok() || cooperative {
-        group
-            .graceful(&mut input, invocation, &stop.interruption)
-            .await?
-    } else {
-        (
-            group.stop().await?,
-            if caller_cancelled {
-                "killed_cancel_without_measured_reply"
-            } else {
-                "killed_interrupted"
-            }
-            .into(),
-        )
-    };
-    drop(input);
+    if let Some(error) = &cleanup.error {
+        infrastructure_error = Some(error.clone());
+    }
+    if let Some(error) = &normal_shutdown_fault {
+        infrastructure_error = Some(error.clone());
+    }
     let semantic_open = matches!(
         mission.report()?.status,
         MissionStatus::Ready | MissionStatus::Pending
     );
-    let execution_outcome = if caller_cancelled {
+    let execution_outcome = if !cleanup.outcome.confirmed() || normal_shutdown_fault.is_some() {
+        if semantic_open {
+            mission.interrupted()?;
+        }
+        ExecutionOutcome::InfrastructureFailed
+    } else if caller_cancelled {
         if semantic_open {
             mission.cancelled()?;
         }
@@ -318,13 +364,14 @@ pub async fn execute(
     } else {
         ExecutionOutcome::Finished
     };
-    if let Err(error) = admission::verify_files(
-        &input_root,
-        &materialized.inputs,
-        &materialized.world.controller_checkpoint_path,
-        controller_digest,
-    )
-    .await
+    if cleanup.outcome.confirmed()
+        && let Err(error) = admission::verify_files(
+            &input_root,
+            &materialized.inputs,
+            &materialized.world.controller_checkpoint_path,
+            controller_digest,
+        )
+        .await
     {
         infrastructure_error = Some(error.to_string());
         // Retain any completed semantic/physical observations, but the containing
@@ -336,12 +383,35 @@ pub async fn execute(
         mission: mission.report()?,
         execution_outcome,
         infrastructure_error,
-        worker_exit_success: status.success(),
-        worker_cleanup,
+        worker_exit_success: cleanup.exit_success,
+        worker_cleanup: cleanup.outcome,
+        worker_descendants_checked: false,
         semantic_snapshot_sha256: admission::digest(&semantic_snapshot),
         semantic_snapshot,
         worker_log,
     })
+}
+
+fn normal_cleanup_fault(caller_cancelled: bool, cleanup: &CleanupResult) -> Option<String> {
+    (!caller_cancelled
+        && (cleanup.outcome != WorkerCleanup::StdinClosedExited
+            || cleanup.exit_success != Some(true)))
+    .then(|| "worker did not complete normal shutdown successfully".into())
+}
+
+async fn send_command(
+    input: &mut (impl AsyncWrite + Unpin),
+    message: &WorkerInput,
+    deadline: tokio::time::Instant,
+    stop: &StopSignals,
+) -> Result<()> {
+    tokio::select! {
+        biased;
+        () = stop.interruption.cancelled() => Err(WaitStop::Interrupted.into()),
+        () = stop.cancellation.cancelled() => Err(WaitStop::Cancelled.into()),
+        () = tokio::time::sleep_until(deadline) => Err(WaitStop::Deadline.into()),
+        result = send(input, message) => result,
+    }
 }
 
 fn check_stop(deadline: tokio::time::Instant, stop: &StopSignals) -> Result<()> {
@@ -371,11 +441,30 @@ async fn cancel_pending(
     if let Some(observed) =
         cancellation_reply(input, output, &cancel, until, &stop.interruption).await?
     {
-        mission.accept(observed)?;
+        accept_observation(mission, observed)?;
         Ok(true)
     } else {
         Ok(false)
     }
+}
+
+fn accept_observation(mission: &mut Mission, observed: WorkerOutput) -> Result<()> {
+    let invocation = observed.invocation_id;
+    let marker = match &observed.event {
+        WorkerEvent::Observed { observation } => Some((
+            observation.sequence,
+            observation.waypoint,
+            observation.outcome,
+            observation.completed_physics_steps,
+        )),
+        _ => None,
+    };
+    mission.accept(observed)?;
+    if let Some((sequence, waypoint, outcome, completed_physics_steps)) = marker {
+        tracing::info!(invocation = %invocation.0, sequence = sequence.0, waypoint = waypoint.as_str(), outcome = outcome.as_str(), completed_physics_steps,
+            "simulation observation accepted");
+    }
+    Ok(())
 }
 
 async fn cancellation_reply(
@@ -493,6 +582,164 @@ fn readonly_inputs(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn short_shutdown() -> ShutdownLimits {
+        ShutdownLimits {
+            write: Duration::from_millis(100),
+            grace: Duration::from_millis(250),
+            reap: Duration::from_secs(1),
+        }
+    }
+
+    #[cfg(unix)]
+    fn owned_fixture(
+        mut command: Command,
+    ) -> (
+        OwnedWorker,
+        ChildStdin,
+        BufReader<ChildStdout>,
+        std::sync::Arc<tokio::sync::Semaphore>,
+    ) {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = command.spawn().unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let gpu = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        (
+            OwnedWorker {
+                child,
+                gpu: gpu.clone(),
+                reaped: false,
+            },
+            input,
+            output,
+            gpu,
+        )
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn stdin_eof_releases_and_reaps_a_real_waiting_owned_child() {
+        let (mut worker, input, _output, gpu) = owned_fixture(Command::new("/bin/cat"));
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            worker.shutdown(input, InvocationId(uuid::Uuid::new_v4()), short_shutdown()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.outcome, WorkerCleanup::StdinClosedExited);
+        assert_eq!(result.exit_success, Some(true));
+        assert!(worker.reaped && worker.child.try_wait().unwrap().is_some());
+        assert!(!gpu.is_closed());
+        assert!(normal_cleanup_fault(false, &result).is_none());
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn unresponsive_real_owned_child_is_killed_and_reaped_within_bounds() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("60");
+        let (mut worker, input, _output, gpu) = owned_fixture(command);
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            worker.shutdown(input, InvocationId(uuid::Uuid::new_v4()), short_shutdown()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.outcome, WorkerCleanup::OwnedChildKilled);
+        assert_eq!(result.exit_success, Some(false));
+        assert!(worker.reaped && worker.child.try_wait().unwrap().is_some());
+        assert!(!gpu.is_closed());
+        assert!(normal_cleanup_fault(false, &result).is_some());
+        assert!(normal_cleanup_fault(true, &result).is_none());
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_normal_nonzero_worker_exit_is_an_infrastructure_fault_not_finished() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 7"]);
+        let (mut worker, input, _output, _gpu) = owned_fixture(command);
+        let cleanup = worker
+            .shutdown(input, InvocationId(uuid::Uuid::new_v4()), short_shutdown())
+            .await;
+        assert!(cleanup.outcome.confirmed());
+        assert_eq!(cleanup.exit_success, Some(false));
+        assert!(normal_cleanup_fault(false, &cleanup).is_some());
+        assert!(normal_cleanup_fault(true, &cleanup).is_none());
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn indeterminate_cleanup_closes_the_existing_execution_gate_until_restart() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("60");
+        let (mut worker, input, _output, gpu) = owned_fixture(command);
+        // Inject only the knowledge failure; the real fixture is subsequently
+        // stopped/reaped so this regression leaves no process behind.
+        let unknown = worker.unconfirmed("synthetic reap uncertainty".into());
+        assert_eq!(unknown.outcome, WorkerCleanup::LeaderReapUnconfirmed);
+        assert_eq!(unknown.exit_success, None);
+        assert!(gpu.is_closed());
+        assert!(gpu.clone().acquire_owned().await.is_err());
+        assert!(
+            worker
+                .shutdown(input, InvocationId(uuid::Uuid::new_v4()), short_shutdown())
+                .await
+                .outcome
+                .confirmed()
+        );
+        assert!(gpu.is_closed());
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn cooperative_real_process_preserves_literal_partial_measurement_before_reap() {
+        // Synthetic protocol observation, not physics evidence. The process and
+        // stdin/JSONL/EOF/reap lifecycle are real, with no descendant processes.
+        let cancel = cancellation();
+        let reply = WorkerOutput {
+            protocol_version: PROTOCOL_VERSION,
+            invocation_id: cancel.invocation_id,
+            event: WorkerEvent::Observed {
+                observation: Observation {
+                    sequence: Sequence(7),
+                    waypoint: Waypoint::B,
+                    outcome: ObservedOutcome::Cancelled,
+                    completed_physics_steps: 17,
+                    dwell_physics_steps: 0,
+                    position_m: [0.2, 0.1, 0.32],
+                    orientation_wxyz: [1., 0., 0., 0.],
+                    linear_velocity_mps: [0.2, 0., 0.],
+                    arrival_distance_m: 2.,
+                },
+            },
+        };
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "IFS= read -r request; printf '%s\\n' \"$SIM_TEST_REPLY\"; while IFS= read -r line; do :; done"])
+            .env("SIM_TEST_REPLY", serde_json::to_string(&reply).unwrap());
+        let (mut worker, mut input, mut output, gpu) = owned_fixture(command);
+        let measured = cancellation_reply(
+            &mut input,
+            &mut output,
+            &cancel,
+            tokio::time::Instant::now() + Duration::from_secs(2),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(measured, Some(reply));
+        let cleanup = worker
+            .shutdown(input, cancel.invocation_id, short_shutdown())
+            .await;
+        assert_eq!(cleanup.outcome, WorkerCleanup::StdinClosedExited);
+        assert_eq!(cleanup.exit_success, Some(true));
+        assert!(!gpu.is_closed());
+    }
 
     fn cancellation() -> WorkerInput {
         WorkerInput {

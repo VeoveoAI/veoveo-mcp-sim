@@ -51,6 +51,8 @@ fn internal(error: impl std::fmt::Display) -> McpError {
 fn admission_error(error: anyhow::Error) -> McpError {
     if error.is::<crate::admission::SourceUnavailable>() {
         McpError::invalid_params(crate::admission::SourceUnavailable.to_string(), None)
+    } else if error.is::<crate::work::ExecutionUnavailable>() {
+        McpError::internal_error(crate::work::ExecutionUnavailable.to_string(), None)
     } else {
         internal(error)
     }

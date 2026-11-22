@@ -94,8 +94,9 @@ Unexpected transport, upstream status and malformed-response failures remain
 internal errors. HTTP read failures log only a fixed phase (`tree`, `links` or `file`)
 and available HTTP status, without input identifiers, credentials or URLs.
 
-The SDK `TaskWorker` launches one process group through the existing versioned
-Thumb `confine JOB --gpu` utility. The runtime image installs trusted Python and
+The SDK `TaskWorker` launches one owned child through the existing versioned
+Thumb `confine JOB --gpu` utility, which applies confinement and execs the trusted
+Python worker in that same PID. The runtime image installs trusted Python and
 its dependencies under `/usr/local`, a system read prefix admitted by that utility.
 Only the child job directory is writable; server keys, the semantic store and other
 jobs remain outside it. The environment is cleared and only explicit GPU/system
@@ -107,11 +108,17 @@ The runtime confinement and CUDA compilation combination requires qualification.
 Task cancellation stops further dispatch. For an outstanding leg it first sends
 the existing matching cancellation command and allows a short bounded grace for
 one fenced measured result. A valid arrival racing cancellation can be retained,
-but never starts another leg. The owner then shuts down and reaps the worker;
-missing or invalid replies force whole-process-group cleanup. An expected caller
-cancellation is an execution outcome, not itself an infrastructure error. Process
-shutdown or wall timeout kills and reaps the worker's whole process group before
-operational cancellation/interruption is committed.
+but never starts another leg. Every terminal path attempts a bounded shutdown
+write, closes stdin, and bounds the owned child's exit wait. If necessary it uses
+Tokio's normal owned-child termination and a bounded reap. It never signals a
+process group, scans processes or signals arbitrary descendants: OpenShell
+intentionally withholds broad signalling authority. An expected caller cancellation
+with confirmed leader cleanup is an execution outcome, not itself an infrastructure
+error. Reports state whether the leader was reaped and its observed exit status;
+descendants are not enumerated or claimed terminated. Unconfirmed leader cleanup
+is an infrastructure fault: preserve scratch and evidence, close the process's
+existing one-permit GPU semaphore, and reject further execution until native
+restart resets the process. No general descendant manager or policy change is added.
 Wall time is independent of the simulated-step budget. A process loss is not
 resumed. This execution function belongs to the hosted Task. Separate direct
 Python worker component probes do not prove caller admission, Task behavior or
@@ -139,7 +146,7 @@ report lookup or network publication is put in front of stopping work.
 Publication completes before Task
 settlement, and a publication failure is distinct from a mission failure. Partial
 outputs remain explicit; services do not share an atomic publication transaction.
-After the worker group is reaped and the final report is durable, execution
+After the owned worker leader is reaped and the final report is durable, execution
 releases local source, controller, cache, log and store scratch. The empty Task
 directory remains a non-redispatch fence. Failed publication retains local
 diagnostics; a diagnostic log read failure is recorded without suppressing the

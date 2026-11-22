@@ -552,8 +552,8 @@ pub async fn verify_files(
     Ok(())
 }
 
-/// Called only after the whole process group is stopped and reaped. No child may
-/// rename paths while the verifier checks every component and streams its bytes.
+/// Checks inputs before launch and after confirmed owned-leader reap. This checks
+/// current bounded files, not whether unenumerated descendants were terminated.
 async fn verify_file(root: &Path, relative: &Path, size: u64, bound: u64) -> Result<Digest> {
     ensure!(
         size <= bound,

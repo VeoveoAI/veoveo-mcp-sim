@@ -31,6 +31,12 @@ use veoveo_types::{ResourceAddress, TaskId, TaskTypeName};
 
 pub const RUN: TaskTypeName = TaskTypeName::from_static("sim.run");
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "simulation execution is unavailable after unconfirmed worker cleanup; native restart is required"
+)]
+pub(crate) struct ExecutionUnavailable;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Admitted {
@@ -55,6 +61,9 @@ impl Work {
         caller: HubClient,
         profile: HubProfileId,
     ) -> Result<Admitted> {
+        if self.gpu.is_closed() {
+            return Err(ExecutionUnavailable.into());
+        }
         self.facts.admit(request.expected_runtime.as_ref())?;
         let root = tempfile::tempdir_in(&self.root)?;
         let materialized = Reader::new(self.hub.clone(), self.http.clone(), caller, profile)
@@ -84,7 +93,7 @@ impl Work {
         let permit = loop {
             ctx.checkpoint().await?;
             tokio::select! {
-                permit = self.gpu.clone().acquire_owned() => break permit?,
+                permit = self.gpu.clone().acquire_owned() => break permit.map_err(|_| ExecutionUnavailable)?,
                 () = tokio::time::sleep(Duration::from_millis(500)) => {},
             }
         };
@@ -137,12 +146,16 @@ impl Work {
                 &parent,
                 &admitted.request.controller_sha256,
                 stop.clone(),
+                self.gpu.clone(),
             )
             .await
         }
         .await;
         monitor_stop.cancel();
         monitor.await?;
+        // Capture this invocation's cleanup state while it exclusively owns the
+        // slot. A later run may close the process-wide gate during publication.
+        let execution_gate_closed = self.gpu.is_closed();
         drop(permit);
 
         let mut members = Vec::new();
@@ -217,6 +230,7 @@ impl Work {
             "format":"https://veoveo.ai/formats/simulation-run", "taskId":task, "invocationId":invocation,
             "inputs":admitted.inputs, "controller":{"artifact":admitted.request.controller,"sha256":admitted.request.controller_sha256},
             "executables":*self.facts, "physical":physical.as_ref().ok(), "infrastructureError":infrastructure_error,
+            "executionGateClosed":execution_gate_closed,
             "outputs":published, "incompleteOutputs":incomplete_outputs,
             "replay":{"tool":"sim__run","arguments":replay,"requiresCurrentInputGrants":true,"bitwiseGpuReplayQualified":false},
         });
@@ -236,11 +250,11 @@ impl Work {
         .await
         .context("publishing final simulation report; earlier members may be retained")?;
         let report_uri = ArtifactResource::artifact(report_id).to_uri()?;
-        // The execution owner has already reaped the whole worker group. Only
-        // discard local evidence after final publication succeeds; a failed
+        // Discard local evidence only after confirmed leader reap and final
+        // publication. A failed
         // publication leaves the diagnostic tail available for inspection.
         // Retain the empty parent as the existing non-redispatch fence.
-        let cleanup_error = if incomplete_outputs.is_empty() {
+        let cleanup_error = if incomplete_outputs.is_empty() && !execution_gate_closed {
             tokio::task::spawn_blocking(move || release_scratch(&parent))
                 .await?
                 .err()
@@ -255,6 +269,14 @@ impl Work {
         }
         // Report publication precedes terminal settlement, including active-run
         // cancellation. Owner-authorized Task reads return the report-name locator.
+        if execution_gate_closed {
+            let mut failure = TaskFailure::new(
+                "simulation_cleanup_unconfirmed",
+                "Worker leader cleanup could not be established; execution is disabled until native restart",
+            );
+            failure.details = Some(json!({"report":report_uri}));
+            return Ok(TaskTransition::Failed(failure));
+        }
         if ctx.stopping() {
             return Err(TaskStop::Stopping.into());
         }
