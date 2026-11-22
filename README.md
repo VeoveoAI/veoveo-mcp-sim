@@ -5,7 +5,8 @@ for one Go2 A → B → dock mission. It compiles the actual mission source, use
 private native store and live-ref CAS, validates bounded physical reports and
 retains terminal failures. It does not emulate physics. The server source wires
 Hub SDK hosting, Tasks, private process execution and Artifact publishing. Hosted
-compilation is verified; physical and deployed qualification remain in progress. See
+qualification evidence is recorded in the
+[Go2 inspection release](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-22-go2-inspection-release.md). See
 [the owning design](crates/veoveo-mcp-sim/DESIGN.md).
 
 All Axionomy crates resolve from one immutable Git revision. Tests require the
