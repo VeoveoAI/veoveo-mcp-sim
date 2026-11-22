@@ -248,7 +248,7 @@ mod tests {
         result.task.task.task_id = "gtr_opaque-owner-handle".into();
         let message = result.task.task.status_message.as_ref().unwrap();
         assert!(message.contains(&format!(
-            "artifact://artifacts?name=simulation-{local}-report"
+            "artifact://artifacts?name=simulation-{local}-report.json"
         )));
         assert!(!message.contains("gtr_opaque-owner-handle"));
         assert!(message.contains("If published"));

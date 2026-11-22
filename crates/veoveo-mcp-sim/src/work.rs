@@ -254,7 +254,7 @@ impl Work {
             tracing::warn!(task = %task, %error, "simulation scratch cleanup failed after report publication");
         }
         // Report publication precedes terminal settlement, including active-run
-        // cancellation. Cancelled Tasks retain discovery through Artifact taskId metadata.
+        // cancellation. Owner-authorized Task reads return the report-name locator.
         if ctx.stopping() {
             return Err(TaskStop::Stopping.into());
         }
@@ -373,12 +373,37 @@ async fn upload(
 }
 
 pub(crate) fn output_name(task: TaskId, kind: &str) -> Result<ArtifactName> {
-    Ok(ArtifactName::parse(format!("simulation-{task}-{kind}"))?)
+    let extension = match kind {
+        "report" => "json",
+        "worker-log" => "txt",
+        "semantic" => "redb",
+        _ => anyhow::bail!("unknown simulation output kind"),
+    };
+    Ok(ArtifactName::parse(format!(
+        "simulation-{task}-{kind}.{extension}"
+    ))?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_outputs_have_exact_native_filename_extensions() {
+        let id = "019a5b30-0000-7000-8000-000000000001";
+        let task = veoveo_task::parse_task_id(id).unwrap();
+        for (kind, extension) in [
+            ("report", "json"),
+            ("worker-log", "txt"),
+            ("semantic", "redb"),
+        ] {
+            assert_eq!(
+                output_name(task, kind).unwrap().as_str(),
+                format!("simulation-{id}-{kind}.{extension}")
+            );
+        }
+        assert!(output_name(task, "unknown").is_err());
+    }
 
     #[test]
     #[cfg(unix)]

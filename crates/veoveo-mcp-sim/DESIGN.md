@@ -122,12 +122,17 @@ semantic data retains its native representation, and the separately versioned
 private Rust/Python worker wire uses its explicit snake_case contract.
 
 Artifact receives retained input identity, semantic snapshot, worker diagnostics
-and final report. Members publish first, then the report links them. The report
+and final report. Their names retain native extensions: `-semantic.redb`,
+`-worker-log.txt` and `-report.json` after the `simulation-{local Task UUID}`
+prefix. The producer and cancelled locator share one naming function; metadata
+`product` remains `semantic`, `worker-log` or `report`. These extensions let native
+viewers select the JSON and plain-text previews without changing Artifact or Hub.
+Members publish first, then the report links them. The report
 includes the local Task UUID in metadata; the Hub's returned opaque Task ID is
 different. For a cancelled Task, the server adds a retained-report collection URI
 to `statusMessage` only after the native owner-authorized Task lookup succeeds.
 It uses Artifact's canonical name-prefix collection for the exact existing name
-`simulation-{local Task UUID}-report`, so Hub Task-ID projection does not lose the
+`simulation-{local Task UUID}-report.json`, so Hub Task-ID projection does not lose the
 locator. The text is conditional: queued cancellation may have published no report.
 The caller reads that collection through Artifact under its current grants; no
 report lookup or network publication is put in front of stopping work.
