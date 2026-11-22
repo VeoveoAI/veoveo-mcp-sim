@@ -65,8 +65,6 @@ pub struct Executed {
     pub worker_descendants_checked: bool,
     pub semantic_snapshot_sha256: crate::api::Digest,
     #[serde(skip)]
-    pub semantic_snapshot: Vec<u8>,
-    #[serde(skip)]
     pub worker_log: PathBuf,
 }
 
@@ -387,7 +385,6 @@ pub async fn execute(
         worker_cleanup: cleanup.outcome,
         worker_descendants_checked: false,
         semantic_snapshot_sha256: admission::digest(&semantic_snapshot),
-        semantic_snapshot,
         worker_log,
     })
 }

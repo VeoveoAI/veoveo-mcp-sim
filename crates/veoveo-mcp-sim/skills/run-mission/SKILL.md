@@ -14,7 +14,12 @@ report; a cancelled Task's authorized `tasks/get` response supplies a conditiona
 report collection URI in `statusMessage`. Read that URI with native `resources/read`
 or the SDK CLI `read`; it selects Artifact's name prefix for the exact report name.
 Match the exact name and inspect the report and native Artifact producer evidence.
-An empty collection can mean queued cancellation published no report. The Hub's
+An active cancellation publishes its stopped evidence with the authenticated cancel
+call's current Artifact authority. If that call disconnects or says retention is
+pending/unavailable, inspect Task status and repeat `tasks/cancel` for the same Task
+with current authority. Retention retries never start physics. A queued cancellation
+may have no stopped report; an empty collection alone does not prove no execution.
+The Hub's
 opaque Task ID differs from the server's local UUID; do not use it as Artifact
 `taskId` metadata. Report
 mission outcome separately from worker/publication failures. Review exact source

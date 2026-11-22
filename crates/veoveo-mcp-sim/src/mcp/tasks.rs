@@ -15,8 +15,9 @@ use veoveo_hub_sdk::{
     HubInternalIdentity, LocalToolName,
     client::HubClient,
     durable_tasks::{
-        DurableTaskService, DurableTaskSubscription, cancel_durable_task, get_durable_task,
-        retention_pins, subscribe_durable_tasks, task_owner, task_seed, update_durable_task,
+        DurableTaskService, DurableTaskSubscription, authorized_snapshot, cancel_durable_task,
+        get_durable_task, retention_pins, subscribe_durable_tasks, task_owner, task_seed,
+        update_durable_task,
     },
     hosting::{ClientContext, hub_identity},
     registration::{RequirementTarget, RouteAccess},
@@ -144,11 +145,20 @@ impl DurableTaskService for SimTasks {
         .await
     }
     async fn cancel_task(&self, caller: &Caller, task_id: String) -> Result<(), McpError> {
-        cancel_durable_task(
-            &self.runtime.for_owner(&task_owner(&caller.identity)?),
-            task_id,
-        )
-        .await
+        let query = self
+            .runtime
+            .for_owner(&task_owner(&caller.identity)?)
+            .of_type(RUN);
+        let original = authorized_snapshot(&query, &task_id).await?;
+        // Stop first. Publication never delays issuing native cancellation.
+        cancel_durable_task(&query, task_id).await?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(35),
+            self.work.retain_cancelled(query, original.task_id, caller.client.clone()),
+        ).await.map_err(anyhow::Error::from).and_then(|result| result).map_err(|error| {
+            tracing::warn!(phase = "cancelled-evidence-retention", failure_class = crate::retention::failure_class(&error), "current-authority publication remains pending or unavailable");
+            McpError::internal_error("cancellation requested; evidence retention remains pending or unavailable; inspect Task status and retry tasks/cancel with current authority", None)
+        })
     }
     async fn subscribe_tasks(
         &self,

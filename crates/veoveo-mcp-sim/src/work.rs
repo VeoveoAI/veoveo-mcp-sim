@@ -2,14 +2,15 @@
 use crate::{
     InvocationId, MissionStatus,
     admission::{Inputs, Reader},
-    api::{RunCompleted, RunRequest},
+    api::RunRequest,
     execution::{self, Program, StopSignals},
     facts::RuntimeFacts,
+    retention::{self, Access, ArtifactUpload},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use veoveo_hub_sdk::{
@@ -20,14 +21,13 @@ use veoveo_hub_sdk::{
     hosting::task_result,
 };
 use veoveo_mcp_artifact::{
-    client::{ArtifactClient, UploadBody},
-    contract::{
-        ArtifactId, ArtifactLabels, ArtifactMetadataMap, ArtifactName, ArtifactResource,
-        DerivedFrom, IdempotencyKey, MediaType, ObjectSize,
-    },
+    client::ArtifactClient,
+    contract::{ArtifactName, ArtifactResource},
 };
-use veoveo_task::{TaskFailure, TaskTransition};
-use veoveo_types::{ResourceAddress, TaskId, TaskTypeName};
+use veoveo_task::{
+    OwnerTaskQuery, TaskFailure, TaskSnapshot, TaskStatus as CoreStatus, TaskTransition,
+};
+use veoveo_types::{TaskId, TaskTypeName};
 
 pub const RUN: TaskTypeName = TaskTypeName::from_static("sim.run");
 
@@ -105,7 +105,7 @@ impl Work {
             .context("creating a fresh nonresumable simulation invocation")?;
         let source_root = parent.join("worker/inputs/project");
         tokio::fs::create_dir_all(&source_root).await?;
-        let artifacts = ArtifactClient::new(caller.clone(), self.http.clone());
+        let artifacts = ArtifactUpload(ArtifactClient::new(caller.clone(), self.http.clone()));
         let invocation = InvocationId(task.as_uuid());
         let stop = StopSignals::default();
         let monitor_stop = CancellationToken::new();
@@ -158,67 +158,28 @@ impl Work {
         let execution_gate_closed = self.gpu.is_closed();
         drop(permit);
 
-        let mut members = Vec::new();
         let mut incomplete_outputs = Vec::new();
         let mut published = Map::new();
-        let mut infrastructure_error = physical.as_ref().err().map(ToString::to_string);
+        let infrastructure_error = physical.as_ref().map_or_else(
+            |error| Some(error.to_string()),
+            |executed| executed.infrastructure_error.clone(),
+        );
         if let Ok(executed) = &physical {
-            infrastructure_error = executed.infrastructure_error.clone();
-            let sources = [admitted.request.controller].into_iter().collect();
-            match upload(
-                &artifacts,
-                &ctx,
-                "semantic",
-                "application/octet-stream",
-                executed.semantic_snapshot.clone(),
-                sources,
-            )
-            .await
-            {
-                Ok(id) => {
-                    members.push(id);
-                    published.insert(
-                        "semanticSnapshot".into(),
-                        json!({"artifact":id,"sha256":executed.semantic_snapshot_sha256}),
-                    );
-                }
-                Err(error) => incomplete_outputs
-                    .push(format!("semantic snapshot publication failed: {error}")),
-            }
-            // Diagnostics are optional evidence: an unreadable log must not hide
-            // the available semantic export and typed execution report.
             match read_log(&executed.worker_log).await {
-                Ok((log_bytes, truncated)) => match upload(
-                    &artifacts,
-                    &ctx,
-                    "worker-log",
-                    "text/plain",
-                    log_bytes,
-                    BTreeSet::new(),
-                )
-                .await
-                {
-                    Ok(id) => {
-                        members.push(id);
-                        published.insert(
-                            "workerLog".into(),
-                            json!({"artifact":id,"truncated":truncated}),
-                        );
+                Ok((bytes, truncated)) => {
+                    match retention::atomic(&parent.join(retention::LOG), &bytes).await {
+                        Ok(()) => {
+                            published.insert("workerLog".into(), json!({"truncated":truncated}));
+                        }
+                        Err(error) => incomplete_outputs
+                            .push(format!("worker diagnostic capture unavailable: {error}")),
                     }
-                    Err(error) => {
-                        incomplete_outputs.push(format!("worker log publication failed: {error}"))
-                    }
-                },
+                }
                 Err(error) => incomplete_outputs.push(format!("worker log unavailable: {error}")),
             }
         }
         // Controller identity and exact source pins remain explicit in the typed
         // report, not overloaded into Artifact's Artifact-ID-only lineage field.
-        let mission_outcome = physical
-            .as_ref()
-            .map_or("unavailable".to_owned(), |executed| {
-                format!("{:?}", executed.mission.status).to_lowercase()
-            });
         let replay = RunRequest {
             repository: admitted.inputs.project.repository.clone(),
             revision: format!("@{}", admitted.inputs.project.revision.as_str()),
@@ -234,41 +195,49 @@ impl Work {
             "outputs":published, "incompleteOutputs":incomplete_outputs,
             "replay":{"tool":"sim__run","arguments":replay,"requiresCurrentInputGrants":true,"bitwiseGpuReplayQualified":false},
         });
-        let derived = members
-            .iter()
-            .copied()
-            .chain([admitted.request.controller])
-            .collect();
-        let report_id = upload(
-            &artifacts,
-            &ctx,
-            "report",
-            "application/json",
-            serde_json::to_vec_pretty(&report)?,
-            derived,
+        // Protected, atomic actual report bytes exist before any network
+        // publication. A stopped Task's revoked grant is never kept for retries.
+        retention::atomic(
+            &parent.join(retention::READY),
+            &serde_json::to_vec_pretty(&report)?,
         )
-        .await
-        .context("publishing final simulation report; earlier members may be retained")?;
-        let report_uri = ArtifactResource::artifact(report_id).to_uri()?;
-        // Discard local evidence only after confirmed leader reap and final
-        // publication. A failed
-        // publication leaves the diagnostic tail available for inspection.
-        // Retain the empty parent as the existing non-redispatch fence.
-        let cleanup_error = if incomplete_outputs.is_empty() && !execution_gate_closed {
-            tokio::task::spawn_blocking(move || release_scratch(&parent))
-                .await?
-                .err()
-                .map(|error| error.to_string())
-        } else {
-            // Retain any unpublished member for diagnosis rather than discard
-            // the only local semantic snapshot or diagnostic evidence.
-            None
-        };
-        if let Some(error) = &cleanup_error {
-            tracing::warn!(task = %task, %error, "simulation scratch cleanup failed after report publication");
+        .await?;
+        if ctx.stopping() {
+            return Err(TaskStop::Stopping.into());
         }
-        // Report publication precedes terminal settlement, including active-run
-        // cancellation. Owner-authorized Task reads return the report-name locator.
+        match ctx.checkpoint().await {
+            Err(TaskStop::Cancelled) => return Ok(TaskTransition::Cancelled),
+            Err(error) => return Err(error.into()),
+            Ok(()) => {}
+        }
+        let access = Access {
+            task,
+            labels: ctx.task().owner.data_labels.clone(),
+        };
+        let retained = retention::publish(
+            &parent,
+            &access,
+            &artifacts,
+            || async {
+                ctx.checkpoint().await?;
+                Ok(access.clone())
+            },
+            tokio::time::Instant::now() + Duration::from_secs(120),
+        )
+        .await;
+        let retained = match retained {
+            Ok(retained) => retained,
+            Err(error) => {
+                if matches!(ctx.checkpoint().await, Err(TaskStop::Cancelled)) {
+                    return Ok(TaskTransition::Cancelled);
+                }
+                return Err(error.context(
+                    "evidence publication remains pending in protected invocation scratch",
+                ));
+            }
+        };
+        let report_uri = retained.product.report_uri.clone();
+        let cleanup_error = retained.cleanup_error.clone();
         if execution_gate_closed {
             let mut failure = TaskFailure::new(
                 "simulation_cleanup_unconfirmed",
@@ -277,6 +246,8 @@ impl Work {
             failure.details = Some(json!({"report":report_uri}));
             return Ok(TaskTransition::Failed(failure));
         }
+        // Normal publication precedes settlement. Cancelled evidence instead uses
+        // the authenticated cancel call, never the revoked originating Task grant.
         if ctx.stopping() {
             return Err(TaskStop::Stopping.into());
         }
@@ -288,10 +259,7 @@ impl Work {
             Err(TaskStop::Cancelled) => return Ok(TaskTransition::Cancelled),
             Err(error) => return Err(error.into()),
         }
-        if infrastructure_error.is_some()
-            || !incomplete_outputs.is_empty()
-            || cleanup_error.is_some()
-        {
+        if infrastructure_error.is_some() || retained.incomplete || cleanup_error.is_some() {
             let mut failure = TaskFailure::new(
                 "simulation_infrastructure_failed",
                 "Simulation could not finish with complete retained evidence",
@@ -309,13 +277,8 @@ impl Work {
             return Ok(TaskTransition::Failed(failure));
         }
         let product = Product::new(
-            &ArtifactResource::artifact(report_id),
-            RunCompleted {
-                report: report_id,
-                report_uri,
-                members,
-                mission_outcome,
-            },
+            &ArtifactResource::artifact(retained.product.report),
+            retained.product,
         )?;
         Ok(mcp_task_completion(
             "Simulation report retained",
@@ -323,6 +286,103 @@ impl Work {
                 .map_err(|error| anyhow::anyhow!(error.message.to_string()))?,
         )?)
     }
+
+    /// No physics, source read, control or saved credential participates here.
+    pub(crate) async fn retain_cancelled(
+        &self,
+        query: OwnerTaskQuery,
+        task: TaskId,
+        caller: HubClient,
+    ) -> Result<()> {
+        let first = query
+            .get(task)
+            .await?
+            .ok_or(retention::AuthorityUnavailable)?;
+        if !cancelled_candidate(&first) {
+            return Ok(());
+        }
+        let parent = self.root.join(task.to_string());
+        // A queued or GPU-waiting Task has no invocation directory. Do not wait.
+        if !parent.try_exists()? {
+            return Ok(());
+        }
+        let access = Access {
+            task,
+            labels: first.owner.data_labels.clone(),
+        };
+        let until = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let current = query
+                .get(task)
+                .await?
+                .ok_or(retention::AuthorityUnavailable)?;
+            if !cancelled_candidate(&current) {
+                return Ok(());
+            }
+            if let Some(report) = retention::ready(&parent, task).await? {
+                if !retention::stopped(&report) {
+                    return Ok(());
+                }
+                let uploader = ArtifactUpload(ArtifactClient::new(caller, self.http.clone()));
+                let retained = retention::publish(
+                    &parent,
+                    &access,
+                    &uploader,
+                    || async {
+                        let current = query
+                            .get(task)
+                            .await?
+                            .ok_or(retention::AuthorityUnavailable)?;
+                        if !cancelled_candidate(&current) {
+                            return Err(retention::AuthorityUnavailable.into());
+                        }
+                        Ok(Access {
+                            task,
+                            labels: current.owner.data_labels.clone(),
+                        })
+                    },
+                    until,
+                )
+                .await?;
+                if retained.cleanup_error.is_some() {
+                    tracing::warn!(
+                        phase = "cancelled-evidence-cleanup",
+                        "retained output scratch cleanup is incomplete"
+                    );
+                }
+                tracing::info!(%task, report = %retained.product.report, "cancelled simulation evidence retained with current request authority");
+                return Ok(());
+            }
+            // Work writes READY before settling. No READY on a terminal Task
+            // means no captured stopped invocation (including queued cancellation).
+            if current.is_terminal() {
+                return Ok(());
+            }
+            ensure!(
+                tokio::time::Instant::now() < until,
+                "cancellation requested; stopped evidence is not yet ready; retry tasks/cancel"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+fn cancelled_candidate(task: &TaskSnapshot) -> bool {
+    cancelled_invocation(
+        task.task_type.clone(),
+        task.started_at.is_some(),
+        task.cancel_requested_at.is_some(),
+        task.status,
+    )
+}
+
+fn cancelled_invocation(
+    kind: TaskTypeName,
+    started: bool,
+    cancellation_requested: bool,
+    status: CoreStatus,
+) -> bool {
+    kind == RUN && started && (cancellation_requested || status == CoreStatus::Cancelled)
 }
 
 async fn read_log(path: &std::path::Path) -> Result<(Vec<u8>, bool)> {
@@ -339,7 +399,7 @@ async fn read_log(path: &std::path::Path) -> Result<(Vec<u8>, bool)> {
     Ok((bytes, truncated))
 }
 
-fn release_scratch(parent: &std::path::Path) -> Result<()> {
+pub(crate) fn release_scratch(parent: &std::path::Path) -> Result<()> {
     fn writable_directories(path: &std::path::Path) -> Result<()> {
         let metadata = std::fs::symlink_metadata(path)?;
         if metadata.is_dir() && !metadata.file_type().is_symlink() {
@@ -356,6 +416,9 @@ fn release_scratch(parent: &std::path::Path) -> Result<()> {
     }
     for entry in std::fs::read_dir(parent)? {
         let entry = entry?;
+        if retention::keep(&entry.file_name()) {
+            continue;
+        }
         let path = entry.path();
         writable_directories(&path)?;
         if entry.file_type()?.is_dir() {
@@ -365,33 +428,6 @@ fn release_scratch(parent: &std::path::Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-async fn upload(
-    artifacts: &ArtifactClient,
-    ctx: &TaskContext,
-    kind: &str,
-    media_type: &str,
-    bytes: Vec<u8>,
-    derived: BTreeSet<ArtifactId>,
-) -> Result<ArtifactId> {
-    let task: TaskId = ctx.task_id();
-    let metadata = ArtifactMetadataMap::new(serde_json::from_value(
-        json!({"kind":"simulation","product":kind,"robot":"go2","mission":"visit-stations","taskId":task.to_string()}),
-    )?)?;
-    let record = artifacts
-        .upload(
-            output_name(task, kind)?,
-            MediaType::parse(media_type)?,
-            UploadBody::bytes(bytes),
-        )
-        .max_size(ObjectSize::new(128 * 1024 * 1024)?)
-        .labels(ArtifactLabels::new(ctx.task().owner.data_labels.clone())?)
-        .metadata(metadata)
-        .derived_from(DerivedFrom::new(derived)?)
-        .idempotency_key(IdempotencyKey::parse(format!("sim:{task}:{kind}"))?)
-        .await?;
-    Ok(record.artifact_id)
 }
 
 pub(crate) fn output_name(task: TaskId, kind: &str) -> Result<ArtifactName> {
@@ -409,6 +445,39 @@ pub(crate) fn output_name(task: TaskId, kind: &str) -> Result<ArtifactName> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_and_unrelated_terminal_tasks_do_not_wait_or_publish() {
+        assert!(!cancelled_invocation(
+            RUN,
+            false,
+            true,
+            CoreStatus::Cancelled
+        ));
+        assert!(!cancelled_invocation(
+            RUN,
+            true,
+            false,
+            CoreStatus::Succeeded
+        ));
+        assert!(!cancelled_invocation(RUN, true, false, CoreStatus::Failed));
+        assert!(!cancelled_invocation(
+            TaskTypeName::from_static("another.task"),
+            true,
+            true,
+            CoreStatus::Cancelled
+        ));
+        assert!(cancelled_invocation(RUN, true, true, CoreStatus::Running));
+        assert!(cancelled_invocation(
+            RUN,
+            true,
+            false,
+            CoreStatus::Cancelled
+        ));
+        // A completed report racing an already requested cancel remains eligible
+        // for immutable receipt retrieval; the report is never rewritten.
+        assert!(cancelled_invocation(RUN, true, true, CoreStatus::Succeeded));
+    }
 
     #[test]
     fn retained_outputs_have_exact_native_filename_extensions() {

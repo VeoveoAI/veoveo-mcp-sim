@@ -143,12 +143,43 @@ It uses Artifact's canonical name-prefix collection for the exact existing name
 locator. The text is conditional: queued cancellation may have published no report.
 The caller reads that collection through Artifact under its current grants; no
 report lookup or network publication is put in front of stopping work.
-Publication completes before Task
-settlement, and a publication failure is distinct from a mission failure. Partial
-outputs remain explicit; services do not share an atomic publication transaction.
+The original Task's delegated authority ends when cancellation is requested. It
+is never reused to publish cancellation evidence. After stopping, execution
+atomically saves actual report bytes and the native semantic export in the
+existing protected invocation scratch. Authenticated `tasks/cancel` first calls
+native owner-scoped cancellation, then may publish only that owner's stopped
+invocation using the incoming call's current Artifact authority and the original
+Task's labels. It performs no source read, control or further physics. Queued
+Tasks and unrelated terminal Tasks return without waiting or publishing.
+
+The stopped report can remain pending if the request disconnects, current grants
+deny publication or the bounded wait expires. Repeating owner-authorized
+`tasks/cancel` retries retention without redispatching work. Every wait and
+publication phase rechecks native Task ownership; Artifact checks the incoming
+caller's current grants. No credential is saved. A kernel file lock in the
+protected invocation directory serializes publication and releases on process or
+request loss. Final report bytes are atomically frozen before the idempotent
+report upload, so a later cancellation cannot rewrite an already finalized
+successful or failed report. A native Artifact-ID receipt makes completed retries
+side-effect free. These are pending/output bytes of one invocation, not another
+Task registry or persistence service. Factory scratch is disposable; only
+published Artifacts survive its recreation.
+
+A live noncancelled Task can retain a report that explicitly records unconfirmed
+worker cleanup, then fails with `simulation_cleanup_unconfirmed` and its report
+URI. It keeps scratch and the execution gate closed. Such a report is never
+treated as stopped evidence by the authenticated cancellation finalizer.
+
+Normal success and failure publish while the Task is live. Cancellation settles
+after local stopped evidence is ready; its authenticated cancellation request
+finishes retention. Publication failures keep retryable local bytes and any
+already uploaded members. Local missing diagnostics remain explicit in a partial
+report; services do not share an atomic publication transaction.
 After the owned worker leader is reaped and the final report is durable, execution
-releases local source, controller, cache, log and store scratch. The empty Task
-directory remains a non-redispatch fence. Failed publication retains local
+releases local source, controller, cache, log and store scratch under the same
+publication lock. Small ready/final report bytes, the native Artifact-ID receipt
+and lock file remain for retries and as the non-redispatch fence. A disconnect
+during blocking cleanup retains the lock until cleanup finishes. Failed publication retains local
 diagnostics; a diagnostic log read failure is recorded without suppressing the
 available semantic export and final report. This is finite-run cleanup, not a
 new persistence service or sweeper.
