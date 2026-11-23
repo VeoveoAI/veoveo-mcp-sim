@@ -2,7 +2,7 @@
 use crate::api::{InspectRunRequest, ListRunsRequest, RunCandidate, RunInspection, RunListing};
 use rmcp::{RoleServer, service::RequestContext};
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 use tokio::io::AsyncReadExt as _;
 use veoveo_hub_sdk::{
     definition::ReadCollection,
@@ -10,7 +10,10 @@ use veoveo_hub_sdk::{
 };
 use veoveo_mcp_artifact::{
     client::ArtifactClient,
-    contract::{ArtifactFilter, ArtifactRecord, MediaType, ReadArtifacts},
+    contract::{
+        ArtifactFilter, ArtifactId, ArtifactRecord, ArtifactState, MediaType, ReadArtifact,
+        ReadArtifacts,
+    },
 };
 use veoveo_types::PageSize;
 
@@ -72,6 +75,7 @@ fn candidate(record: &ArtifactRecord) -> Option<RunCandidate> {
             .and_then(Value::as_str)
             .map(str::to_owned),
         details_unavailable: false,
+        recording_available: false,
     })
 }
 
@@ -112,21 +116,35 @@ pub async fn list(
     let slots = Arc::new(tokio::sync::Semaphore::new(4));
     let mut reads = tokio::task::JoinSet::new();
     for (index, report) in reports.iter_mut().enumerate() {
-        if report.outcome.is_some() {
-            continue;
-        }
         report.details_unavailable = true;
         let artifacts = artifacts.clone();
         let slots = slots.clone();
         let id = report.report;
         reads.spawn(async move {
             let _permit = slots.acquire_owned().await.expect("local read semaphore");
-            (index, inspect_report(id, &artifacts).await)
+            let inspected = inspect_report(id, &artifacts).await;
+            let recording = if let Ok(report) = &inspected {
+                recording_access(&report.document, |id| {
+                    let artifacts = artifacts.clone();
+                    async move {
+                        artifacts
+                            .calls()
+                            .read(ReadArtifact { artifact: id })
+                            .timeout(Duration::from_secs(5))
+                            .await
+                            .is_ok_and(|entry| entry.artifact.state == ArtifactState::Available)
+                    }
+                })
+                .await
+            } else {
+                false
+            };
+            (index, inspected, recording)
         });
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while !reads.is_empty() {
-        let Ok(Some(Ok((index, Ok(inspection))))) =
+        let Ok(Some(Ok((index, Ok(inspection), recording)))) =
             tokio::time::timeout_at(deadline, reads.join_next()).await
         else {
             if tokio::time::Instant::now() >= deadline {
@@ -149,6 +167,7 @@ pub async fn list(
             report.scenario = path.to_owned();
         }
         report.details_unavailable = false;
+        report.recording_available = recording;
     }
     // Dropping JoinSet cancels pending HTTP reads; it never carries authority beyond this request.
     drop(reads);
@@ -156,6 +175,31 @@ pub async fn list(
         reports,
         next_cursor: page.next_cursor().map(|cursor| cursor.as_str().to_owned()),
     })
+}
+
+/// Report references do not grant their members. Re-run this on every listing.
+async fn recording_access<F, Fut>(document: &Value, mut readable: F) -> bool
+where
+    F: FnMut(ArtifactId) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let parse = |field| {
+        document
+            .pointer(field)
+            .cloned()
+            .and_then(|value| serde_json::from_value::<ArtifactId>(value).ok())
+    };
+    let (Some(video), Some(map)) = (
+        parse("/outputs/video/artifact"),
+        parse("/outputs/frameTimeMap/artifact"),
+    ) else {
+        return false;
+    };
+    if video == map {
+        return false;
+    }
+    let (video, map) = tokio::join!(readable(video), readable(map));
+    video && map
 }
 
 /// No byte cache carries authority. Every inspection starts a fresh authorized download.
@@ -262,6 +306,19 @@ pub(crate) fn browser_exact(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn list_recording_marker_requires_both_current_member_grants() {
+        let video = veoveo_mcp_artifact::contract::ArtifactId::new();
+        let map = veoveo_mcp_artifact::contract::ArtifactId::new();
+        let report = serde_json::json!({"outputs":{"video":{"artifact":video},"frameTimeMap":{"artifact":map}}});
+        assert!(super::recording_access(&report, |_| async { true }).await);
+        assert!(!super::recording_access(&report, |id| async move { id != map }).await);
+        assert!(!super::recording_access(&report, |_| async { false }).await);
+        assert!(
+            !super::recording_access(&serde_json::json!({"outputs":{}}), |_| async { true }).await
+        );
+    }
+
     use super::*;
     use serde_json::json;
 

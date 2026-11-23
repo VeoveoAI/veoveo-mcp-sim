@@ -368,3 +368,15 @@ native initial state and begins at the first frame. An explicit native-point lin
 selects that point and its retained frame-map cue. Normal Task completion reads
 `Product.metadata.report`, while report-inspection results retain their direct
 `report` field. Neither shape requires a hardcoded run identity.
+
+Mission outcome and retained recording are separate observations in the reviewer.
+A completed semantic route can have a failed recording publication. The first
+screen states that evidence failure plainly, while a historical report without
+capture remains distinct from an existing recording the current caller cannot
+read. No inaccessible Task state is inferred from the mission or report.
+
+Run-list recording markers come only from a bounded authorized report read and
+fresh native Artifact reads for both its video and frame map. Metadata is a
+search hint, never a grant. A denied, revoked or unavailable member removes the
+marker on refresh. Opening the recording continues to authorize the report and
+both media members through the existing own-origin player and range routes.

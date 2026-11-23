@@ -113,6 +113,8 @@ pub struct RunCandidate {
     pub outcome: Option<String>,
     pub participant: Option<String>,
     pub details_unavailable: bool,
+    /// Fresh current-caller reads admitted both retained video and frame map.
+    pub recording_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
