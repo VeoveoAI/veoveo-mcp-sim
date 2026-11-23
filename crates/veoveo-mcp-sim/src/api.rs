@@ -154,6 +154,57 @@ pub struct RunHistory {
     pub ancestors: Vec<String>,
 }
 
+/// Establish the run's selected model and scene through independently authorized exact source reads.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = RunAssets, name = "inspect_assets")]
+pub struct InspectAssetsRequest {
+    pub report: ArtifactId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedAsset {
+    pub name: String,
+    pub repository: RepositoryId,
+    pub revision: Revision,
+    pub path: String,
+    pub sha256: Digest,
+    pub view_uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetViewLink {
+    pub artifact: ArtifactId,
+    pub name: String,
+    pub view_uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedRunSelection {
+    pub scenario: VerifiedAsset,
+    pub mission_name: String,
+    pub robot: VerifiedAsset,
+    pub scene: VerifiedAsset,
+    pub arrival_radius_m: Option<f64>,
+    pub spawn_position_m: Option<[f64; 3]>,
+    pub thumbnail_data_uri: Option<String>,
+    pub model: Option<AssetViewLink>,
+    pub presentation_revision: Option<Revision>,
+    pub scene_thumbnail_data_uri: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAssets {
+    pub selection: Option<VerifiedRunSelection>,
+    pub unavailable: Option<String>,
+    pub controller: Option<AssetViewLink>,
+    pub video: Option<AssetViewLink>,
+}
+
 pub struct SimProvider;
 impl ProviderContract for SimProvider {
     fn slug() -> ServerSlug {

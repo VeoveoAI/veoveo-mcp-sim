@@ -271,6 +271,75 @@ impl Reader {
         Ok((pinned, tree))
     }
 
+    /// Read one retained input at its recorded native address, with current caller authority.
+    pub(crate) async fn verified_input(&self, input: &InputFile) -> Result<Vec<u8>> {
+        safe_relative(&input.source_path)?;
+        let (headers, bytes) = self
+            .get(
+                self.route(
+                    &input.source.repository,
+                    "files",
+                    &format!("@{}", input.source.revision.as_str()),
+                    &input.source_path,
+                )?,
+                ReadPhase::File,
+                MAX_FILE_BYTES,
+            )
+            .await?;
+        ensure!(
+            headers
+                .get("lore-revision")
+                .and_then(|value| value.to_str().ok())
+                == Some(input.source.revision.as_str()),
+            "input revision mismatch"
+        );
+        ensure!(
+            bytes.len() as u64 == input.size && digest(&bytes) == input.sha256,
+            "retained source bytes differ from their recorded digest"
+        );
+        Ok(bytes)
+    }
+
+    pub(crate) async fn presentation_file(
+        &self,
+        source: &SourceIdentity,
+        path: &str,
+    ) -> Result<Vec<u8>> {
+        safe_relative(path)?;
+        let (headers, bytes) = self
+            .get(
+                self.route(
+                    &source.repository,
+                    "files",
+                    &format!("@{}", source.revision.as_str()),
+                    path,
+                )?,
+                ReadPhase::File,
+                128 * 1024,
+            )
+            .await?;
+        ensure!(
+            headers
+                .get("lore-revision")
+                .and_then(|value| value.to_str().ok())
+                == Some(source.revision.as_str()),
+            "presentation revision mismatch"
+        );
+        Ok(bytes)
+    }
+
+    pub(crate) async fn presentation_head(
+        &self,
+        source: &SourceIdentity,
+    ) -> Result<SourceIdentity> {
+        let (revision, _) = self.tree(&source.repository, "main").await?;
+        Ok(SourceIdentity {
+            repository: source.repository.clone(),
+            revision,
+            path: source.path.clone(),
+        })
+    }
+
     /// Resolve aliases only here. All subsequent reads use exact revisions.
     pub async fn materialize(
         &self,

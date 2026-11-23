@@ -2,8 +2,8 @@
 mod app;
 mod tasks;
 use crate::api::{
-    InspectHistoryRequest, InspectRunRequest, ListRunsRequest, RunCompleted, RunRequest,
-    SimPermission, SimProvider, SimScope,
+    InspectAssetsRequest, InspectHistoryRequest, InspectRunRequest, ListRunsRequest, RunCompleted,
+    RunRequest, SimPermission, SimProvider, SimScope,
 };
 use rmcp::{
     ErrorData, RoleServer,
@@ -41,13 +41,36 @@ static SETUP: LazyLock<McpServerSetup<SimContract>> =
     LazyLock::new(|| McpServerSetup::new().expect("simulation MCP setup"));
 
 #[derive(Clone)]
-pub struct SimMcp;
+pub struct SimMcp {
+    hub: url::Url,
+    http: reqwest::Client,
+}
+impl SimMcp {
+    pub fn new(hub: url::Url, http: reqwest::Client) -> Self {
+        Self { hub, http }
+    }
+    fn reader(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<crate::admission::Reader, ErrorData> {
+        use veoveo_hub_sdk::hosting::ClientContext as _;
+        let identity = veoveo_hub_sdk::hosting::hub_identity(context)?;
+        Ok(crate::admission::Reader::new(
+            self.hub.clone(),
+            self.http.clone(),
+            context.client()?,
+            identity.profile,
+        ))
+    }
+}
 pub struct SimContract;
 
 static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
     use veoveo_mcp_artifact::contract::ArtifactPermission;
     let routes = Routes::<SimMcp>::builder(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"))
         .calls_hub()
+        .uses(veoveo_mcp_thumb::contract::ThumbPermission::ThumbnailsRead.name())
+        .uses(veoveo_mcp_usd::contract::UsdPermission::StagesRead.name())
         .uses(ArtifactPermission::ArtifactsRead.name())
         .uses(ArtifactPermission::ArtifactsWrite.name())
         .tool::<ListRunsRequest, _, _>(
@@ -59,6 +82,11 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             "Open a caller-readable retained Sim report, validate its producer and pinned replay contract, and inspect actual accepted observations and outcomes. Referenced outputs require their own access.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |_, request, context| async move { crate::runs::inspect(request, context).await },
+        )
+        .tool::<InspectAssetsRequest, _, _>(
+            "Establish this report's selected robot and scene through exact caller-authorized source/digest checks, and independently authorize their source-owned previews. A report alone grants none of its source or preview members.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
+            |domain, request, context| async move { let reader = domain.reader(&context)?; crate::assets::inspect(request, context, reader).await },
         )
         .tool::<InspectHistoryRequest, _, _>(
             "Inspect the actual native Axionomy history tree, exchanges and account changes from a report's independently caller-authorized semantic snapshot, verified against its recorded digest and point.",
@@ -80,6 +108,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 ListRunsRequest::TOOL,
                 InspectRunRequest::TOOL,
                 InspectHistoryRequest::TOOL,
+                InspectAssetsRequest::TOOL,
                 RunRequest::TOOL,
             ],
             &[UiVisibility::Model, UiVisibility::App],

@@ -11,6 +11,35 @@ tool requires native Task support and creates an owner-scoped finite Task with
 no PostgreSQL domain tables. The semantic library remains usable
 without server hosting. External Bioma package fixtures use an explicit test feature.
 
+## Run review presentation
+
+The selected run opens with a human-readable outcome sentence derived from its
+accepted observations and recorded physics period. Its robot and scene selection
+is a typed, read-only projection of the exact scenario bytes, independently read
+as the current caller at the report's recorded native source address and checked
+against its digest. The explicitly selected URDF and stage must also be read and
+verified against their recorded digests. A mounted-library inventory or
+caller-supplied Artifact labels alone cannot establish a selected chassis. A
+report whose source is denied remains inspectable with generic robot/scene wording.
+There is no latest-source substitution or source permission inherited from a report. Completed station missions
+name A, B and dock and show elapsed simulation seconds. Failure and cancellation
+name the actual last accepted outcome and partial progress. Missing accepted observations are described as unknown physical work, never as
+proof that the world stayed unchanged.
+Actual source-owned previews are independently authorized Artifact reads. Native
+Thumb provides the small encoded image bytes after current Artifact admission;
+the App never downloads a large source PNG as its inline thumbnail. Native USD
+inspection identifies declared layers. Each contributing recorded layer is read
+with current source authority before admitting a composed thumbnail, including a
+thumbnail cache hit. Incomplete composition remains a measured map. Robot
+thumbnail, orbitable model, selected URDF and scene links use native authenticated
+view pages through the existing App bridge. A preview never grants source access,
+and a missing preview is not replaced with a guessed drawing. Historical runs
+without video show discrete measured stop/target geometry in metres, with any
+connections explicitly schematic. Native Axionomy events stay in the primary
+review flow. Task/invocation IDs, cleanup and raw provenance stay in collapsed
+technical details.
+This presentation changes no run semantics, source pins or retained evidence.
+
 ## Source and authority
 
 A mission is a native Axionomy source subtree. `source::build` compiles and runs its

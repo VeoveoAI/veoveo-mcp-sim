@@ -4809,6 +4809,7 @@ dependencies = [
  "axionomy-engine",
  "axionomy-store",
  "axionomy-studio-api",
+ "base64 0.22.1",
  "clap",
  "hex",
  "reqwest",
@@ -4829,8 +4830,36 @@ dependencies = [
  "uuid",
  "veoveo-hub-sdk",
  "veoveo-mcp-artifact",
+ "veoveo-mcp-thumb",
+ "veoveo-mcp-usd",
  "veoveo-skills",
  "veoveo-task",
+ "veoveo-types",
+]
+
+[[package]]
+name = "veoveo-mcp-thumb"
+version = "0.1.0"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-thumb?rev=ff3753ef3a29c16e62275da192e453149c6a7b2e#ff3753ef3a29c16e62275da192e453149c6a7b2e"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "thiserror",
+ "veoveo-hub-sdk",
+ "veoveo-skills",
+ "veoveo-types",
+]
+
+[[package]]
+name = "veoveo-mcp-usd"
+version = "0.1.0"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-usd?rev=ccffe9af115f46922d90ccfe343ecb77ee4d428a#ccffe9af115f46922d90ccfe343ecb77ee4d428a"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "thiserror",
+ "veoveo-hub-sdk",
+ "veoveo-skills",
  "veoveo-types",
 ]
 

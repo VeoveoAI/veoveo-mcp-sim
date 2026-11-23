@@ -113,11 +113,17 @@ async fn serve(
         )
     };
     let ready_instance = instance.clone();
+    let domain = SimMcp::new(
+        args.hub_issuer.clone().context("Hub issuer is required")?,
+        http.clone(),
+    );
     let hosted = HostedServer::for_domain::<SimMcp>()
         .deployment(deployment, args.allow_loopback_hosts)?
         .allowed_hosts(args.allowed_hosts.iter().cloned())
         .internal_trust(registration.access_tokens(), http)?
-        .handler(move || Hosted::new(SimMcp).with_tasks(DurableTasks::tasks_only(tasks.clone())))
+        .handler(move || {
+            Hosted::new(domain.clone()).with_tasks(DurableTasks::tasks_only(tasks.clone()))
+        })
         .calls(calls)
         .readiness(move || {
             let instance = ready_instance.clone();

@@ -12,6 +12,8 @@ pub mod admission;
 #[cfg(feature = "contract")]
 pub mod api;
 #[cfg(feature = "server")]
+pub mod assets;
+#[cfg(feature = "server")]
 pub mod execution;
 #[cfg(feature = "server")]
 pub mod facts;

@@ -59,11 +59,20 @@ function Viewer({ evidence, choosePoint }: { evidence: Evidence; choosePoint: (p
     if(subject.kind==='step')return <p>Native semantic step {subject.step}.</p>;
     return <code>{'path' in subject?subject.path:''}</code>;
   };
+  const label=(value:string)=>value==='dock'?'dock':value.length===1?value.toUpperCase():value.replaceAll('-',' ');
+  const event=(frame:ViewDocument['frames'][number])=>{
+    const rate=frame.exchange.rate.key.replace(`${doc.source.key}/rate/`,'').split('/');
+    if(rate[0]==='request')return {name:`Request ${label(rate.slice(1).join('/'))}`,kind:'Rhai decision'};
+    if(rate[0]==='observe')return {name:`${label(rate[1]||'result')} · ${rate.at(-1)}`,kind:'Accepted observation'};
+    if(rate[0]==='cancel'||rate[0]==='interrupt'||rate[0]==='halt')return {name:rate.at(-1)||rate[0],kind:'Run lifecycle'};
+    return {name:frame.exchange.rate.label,kind:'Native exchange'};
+  };
   return <QuantityFormats.Provider value={doc.formats??{}}><InspectionProvider value={{inspect,pin}}><div className="native-history">
-    <h3>Native Axionomy history</h3><p className="muted">Select a request to see what Rhai chose. Select an observation to see the accepted result and account changes.</p>
-    <HistoryTree branches={tree.branches} selection={{id:head.run,end:head.step,cursor:step}} onSelect={pick} label="Retained native semantic history" height={Math.max(130,Math.min(330,50+tree.branches.length*30))} describe={(branch,at)=><><strong>{branch.title}</strong><p>Step {at}</p><code>{branch.id}</code></>}/>
+    <div className="decision-strip" aria-label="Actual committed decisions and observations">{doc.frames.map((frame,index)=>{
+      const item=event(frame);return <button key={index} aria-pressed={step===index+1} onClick={()=>setStep(index+1)}><small>{item.kind}</small><strong>{item.name}</strong><span>Step {index+1}</span></button>;
+    })}</div>
+    <details className="native-tree-detail"><summary>Native history tree</summary><HistoryTree branches={tree.branches} selection={{id:head.run,end:head.step,cursor:step}} onSelect={pick} label="Retained native semantic history" height={Math.max(130,Math.min(330,50+tree.branches.length*30))} describe={(branch,at)=><><strong>{branch.title}</strong><p>Step {at}</p><code>{branch.id}</code></>}/></details>
     <nav className="history-controls" aria-label="Native semantic steps"><button onClick={()=>setStep(0)} disabled={step===0}>Start</button><button onClick={()=>setStep(step-1)} disabled={step===0}>Previous</button><label>Step <select value={step} onChange={event=>setStep(Number(event.target.value))}>{Array.from({length:head.step+1},(_,i)=><option key={i} value={i}>{i} · {i===0?'initial state':doc.frames[i-1].exchange.rate.label}</option>)}</select></label><button onClick={()=>setStep(step+1)} disabled={step===head.step}>Next</button><button onClick={()=>setStep(head.step)} disabled={step===head.step}>Head</button></nav>
-    <p className="history-point"><code>{evidence.ancestors[step]}</code></p>
     <div className="history-columns"><div><h3>Applied exchange</h3>{frame?<><code className="literal-rate">{frame.exchange.rate.key.replace(`${doc.source.key}/rate/`,'')}</code><ExchangeView exchange={frame.exchange} assessment={frame.assessment} deltas={frame.receipt.deltas} form="full" recorded/><details><summary>Native exchange and receipt JSON</summary><pre>{JSON.stringify({exchange:frame.exchange,receipt:frame.receipt},null,2)}</pre></details></>:<p>Initial semantic state.</p>}</div><div><h3>Account changes</h3><StateList accounts={current.accounts} before={before?.accounts}/><details open><summary>All balances at this step</summary>{current.accounts.map(account=><div className="history-account" key={account.account.key}><h4>{account.account.label}</h4><AccountView account={account} before={before?.accounts.find(prior=>prior.account.key===account.account.key)}/></div>)}</details></div></div>
     <details><summary>Native snapshot provenance</summary><dl><dt>Snapshot Artifact</dt><dd>{evidence.snapshot}</dd><dt>SHA-256</dt><dd>{evidence.snapshotSha256}</dd><dt>Bytes</dt><dd>{evidence.snapshotBytes}</dd><dt>Engine revision</dt><dd>{evidence.engineRevision}</dd><dt>Selected semantic point</dt><dd>{evidence.point}</dd><dt>Report’s recorded physical/semantic boundary</dt><dd>{evidence.recordedPoint}</dd></dl></details>
     <InspectorDock pinned={pinned} inspect={inspect} onClose={subject=>setPinned(values=>values.filter(value=>subjectKey(value)!==subjectKey(subject)))}/>

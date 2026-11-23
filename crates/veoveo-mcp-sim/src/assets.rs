@@ -1,0 +1,577 @@
+//! Run assets are established from exact recorded source bytes, not inventory heuristics.
+use crate::{
+    admission::{InputFile, Reader, SourceIdentity, safe_relative},
+    api::{
+        AssetViewLink, InspectAssetsRequest, InspectRunRequest, RunAssets, VerifiedAsset,
+        VerifiedRunSelection,
+    },
+};
+use anyhow::{Context, Result, ensure};
+use base64::Engine as _;
+use rmcp::{RoleServer, service::RequestContext};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{collections::BTreeMap, time::Duration};
+use veoveo_hub_sdk::hosting::{ClientContext, ToolError};
+use veoveo_mcp_artifact::{
+    client::ArtifactClient,
+    contract::{ArtifactId, ArtifactState, ReadArtifact},
+};
+
+#[derive(Deserialize)]
+struct Scenario {
+    scene: String,
+    robot_asset: String,
+    mission_package: String,
+    #[serde(default, alias = "displayName")]
+    display_name: Option<String>,
+    #[serde(default)]
+    acceptance: Option<Acceptance>,
+    #[serde(default)]
+    spawn_position_m: Option<[f64; 3]>,
+}
+#[derive(Deserialize)]
+struct Acceptance {
+    arrival_radius_m: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Presentation {
+    entry: String,
+    files: BTreeMap<String, SourceFile>,
+    display_name: String,
+    #[serde(default)]
+    preview: Option<Previews>,
+}
+#[derive(Deserialize)]
+struct SourceFile {
+    sha256: crate::api::Digest,
+}
+#[derive(Deserialize)]
+struct Previews {
+    thumbnail: Option<Preview>,
+    model: Option<Preview>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Preview {
+    artifact_id: ArtifactId,
+    name: String,
+}
+
+pub async fn inspect(
+    request: InspectAssetsRequest,
+    context: RequestContext<RoleServer>,
+    reader: Reader,
+) -> Result<RunAssets, ToolError> {
+    let artifacts = ArtifactClient::new(context.client()?, reqwest::Client::new());
+    let report = crate::runs::inspect(
+        InspectRunRequest {
+            report: request.report,
+        },
+        context,
+    )
+    .await?;
+    let controller =
+        serde_json::from_value::<ArtifactId>(report.document["controller"]["artifact"].clone())
+            .ok();
+    let video = report
+        .document
+        .pointer("/outputs/video/artifact")
+        .cloned()
+        .and_then(|id| serde_json::from_value::<ArtifactId>(id).ok());
+    let (selection, controller, video) = tokio::join!(
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            selected(&report.document, &reader, &artifacts)
+        ),
+        async {
+            if let Some(id) = controller {
+                artifact_link(&artifacts, id, None).await.ok()
+            } else {
+                None
+            }
+        },
+        async {
+            if let Some(id) = video {
+                artifact_link(&artifacts, id, None).await.ok()
+            } else {
+                None
+            }
+        },
+    );
+    let selection = selection.ok().and_then(Result::ok);
+    Ok(RunAssets {
+        unavailable: selection.is_none().then(|| "Selected source assets are unavailable, changed or not readable by the caller. Physical observations remain inspectable.".into()),
+        selection,
+        controller,
+        video,
+    })
+}
+
+fn file<'a>(files: &'a [InputFile], logical: &str) -> Result<&'a InputFile> {
+    safe_relative(logical)?;
+    let mut found = files.iter().filter(|file| file.logical_path == logical);
+    let file = found.next().context("selected input is not recorded")?;
+    ensure!(found.next().is_none(), "selected input is ambiguous");
+    Ok(file)
+}
+
+async fn selected(
+    report: &Value,
+    reader: &Reader,
+    artifacts: &ArtifactClient,
+) -> Result<VerifiedRunSelection> {
+    let files: Vec<InputFile> = serde_json::from_value(report["inputs"]["files"].clone())?;
+    ensure!(
+        files.len() <= 4096,
+        "recorded input inventory exceeds bound"
+    );
+    let path = match report
+        .pointer("/replay/arguments/scenario")
+        .and_then(Value::as_str)
+    {
+        Some(path) => path,
+        None => {
+            // The original adapter admitted this one fixed scenario. Do not guess
+            // a robot from a newer ambiguous library/project inventory.
+            let scenarios: Vec<_> = files
+                .iter()
+                .filter(|file| {
+                    file.logical_path.starts_with("scenarios/")
+                        && file.logical_path.ends_with(".json")
+                })
+                .collect();
+            ensure!(
+                scenarios.len() == 1
+                    && scenarios[0].logical_path == "scenarios/go2-inspection.json"
+                    && files
+                        .iter()
+                        .filter(|file| file.logical_path.ends_with(".urdf"))
+                        .count()
+                        == 1,
+                "historical selection is not unambiguous"
+            );
+            "scenarios/go2-inspection.json"
+        }
+    };
+    let scenario_input = file(&files, path)?;
+    let project: SourceIdentity = serde_json::from_value(report["inputs"]["project"].clone())?;
+    ensure!(
+        scenario_input.source.repository == project.repository
+            && scenario_input.source.revision == project.revision
+            && scenario_input.source_path == path,
+        "scenario is not the recorded project input"
+    );
+    let bytes = reader.verified_input(scenario_input).await?;
+    ensure!(
+        bytes.len() <= 128 * 1024,
+        "scenario exceeds read-only projection bound"
+    );
+    let scenario: Scenario = serde_json::from_slice(&bytes)?;
+    safe_relative(&scenario.mission_package)?;
+    let robot = file(&files, &scenario.robot_asset)?;
+    let scene = file(&files, &scenario.scene)?;
+    // A report grants neither source. Check each selected input independently.
+    let (robot_bytes, scene_bytes) =
+        tokio::try_join!(reader.verified_input(robot), reader.verified_input(scene))?;
+    ensure!(
+        robot_bytes.len() <= 2 * 1024 * 1024 && !scene_bytes.is_empty(),
+        "invalid selected source sizes"
+    );
+    let mut robot_asset = reference(robot)?;
+    let mut scene_asset = reference(scene)?;
+    let scene_picture = scene_presentation(reader, artifacts, scene, &files, &mut scene_asset)
+        .await
+        .ok()
+        .flatten();
+    let mission_name = scenario
+        .display_name
+        .filter(|name| !name.trim().is_empty() && name.len() <= 128)
+        .unwrap_or_else(|| {
+            human_name(
+                scenario
+                    .mission_package
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("Simulation"),
+            )
+        });
+    let mut selection = VerifiedRunSelection {
+        scenario: reference(scenario_input)?,
+        mission_name,
+        robot: robot_asset.clone(),
+        scene: scene_asset,
+        arrival_radius_m: scenario.acceptance.and_then(|value| {
+            (value.arrival_radius_m.is_finite()
+                && value.arrival_radius_m > 0.0
+                && value.arrival_radius_m <= 100.0)
+                .then_some(value.arrival_radius_m)
+        }),
+        spawn_position_m: scenario
+            .spawn_position_m
+            .filter(|position| position.iter().all(|value| value.is_finite())),
+        thumbnail_data_uri: None,
+        model: None,
+        presentation_revision: None,
+        scene_thumbnail_data_uri: scene_picture,
+    };
+    if let Ok((presentation, revision)) = presentation(reader, robot, &files).await {
+        robot_asset.name = presentation.display_name;
+        selection.robot = robot_asset;
+        selection.presentation_revision = Some(revision);
+        if let Some(preview) = presentation.preview {
+            let (thumbnail, model) = tokio::join!(
+                async {
+                    if let Some(image) = preview.thumbnail {
+                        thumbnail(artifacts, image).await.ok()
+                    } else {
+                        None
+                    }
+                },
+                async {
+                    if let Some(model) = preview.model {
+                        artifact_link(artifacts, model.artifact_id, Some(&model.name))
+                            .await
+                            .ok()
+                    } else {
+                        None
+                    }
+                },
+            );
+            selection.thumbnail_data_uri = thumbnail;
+            selection.model = model;
+        }
+    }
+    Ok(selection)
+}
+
+fn reference(input: &InputFile) -> Result<VerifiedAsset> {
+    safe_relative(&input.source_path)?;
+    Ok(VerifiedAsset {
+        name: human_name(
+            input
+                .source_path
+                .rsplit('/')
+                .next()
+                .context("source has no filename")?,
+        ),
+        repository: input.source.repository.clone(),
+        revision: input.source.revision.clone(),
+        path: input.source_path.clone(),
+        sha256: input.sha256.clone(),
+        view_uri: view_uri(
+            "lore",
+            input.source.repository.as_str(),
+            Some(&format!("@{}", input.source.revision.as_str())),
+            &input.source_path,
+        )?,
+    })
+}
+
+fn human_name(value: &str) -> String {
+    let stem = value
+        .rsplit_once('.')
+        .map_or(value, |(stem, _)| stem)
+        .trim_end_matches("_description");
+    stem.replace(['_', '-'], " ")
+        .split_whitespace()
+        .map(|word| {
+            let mut letters = word.chars();
+            letters.next().map_or_else(String::new, |first| {
+                first.to_uppercase().to_string() + letters.as_str()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn view_uri(kind: &str, id: &str, revision: Option<&str>, path: &str) -> Result<String> {
+    let mut url = url::Url::parse("https://view.invalid/")?;
+    let mut segments = url
+        .path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("invalid view URL"))?;
+    segments.clear().extend(["view", kind, id]);
+    if let Some(revision) = revision {
+        segments.push(revision);
+    }
+    segments.extend(path.split('/'));
+    drop(segments);
+    Ok(url.path().to_owned())
+}
+
+fn package_root(robot: &InputFile) -> Result<&str> {
+    let (directory, _) = robot
+        .source_path
+        .rsplit_once('/')
+        .context("model has no native directory")?;
+    let (package, leaf) = directory
+        .rsplit_once('/')
+        .context("model has no package directory")?;
+    ensure!(
+        leaf == "urdf",
+        "model presentation requires its native URDF package layout"
+    );
+    Ok(package)
+}
+
+async fn presentation(
+    reader: &Reader,
+    robot: &InputFile,
+    files: &[InputFile],
+) -> Result<(Presentation, crate::api::Revision)> {
+    let path = format!("{}/SOURCE.json", package_root(robot)?);
+    let original = reader.presentation_file(&robot.source, &path).await;
+    let (bytes, source) = match original {
+        Ok(bytes) => (bytes, robot.source.clone()),
+        Err(_) => {
+            // Historical preview only. The execution source and replay pins never move.
+            let source = reader.presentation_head(&robot.source).await?;
+            let bytes = reader.presentation_file(&source, &path).await?;
+            (bytes, source)
+        }
+    };
+    let presentation: Presentation = serde_json::from_slice(&bytes)?;
+    ensure!(
+        !presentation.display_name.trim().is_empty() && presentation.display_name.len() <= 128,
+        "invalid model display name"
+    );
+    matches_run(&presentation, robot, files)?;
+    Ok((presentation, source.revision))
+}
+
+fn geometry(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, suffix)| {
+        matches!(
+            suffix.to_ascii_lowercase().as_str(),
+            "urdf"
+                | "dae"
+                | "stl"
+                | "obj"
+                | "mtl"
+                | "ply"
+                | "gltf"
+                | "glb"
+                | "bin"
+                | "usd"
+                | "usda"
+                | "usdc"
+                | "usdz"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "exr"
+        )
+    })
+}
+
+fn matches_run(presentation: &Presentation, robot: &InputFile, files: &[InputFile]) -> Result<()> {
+    let prefix = format!("{}/", package_root(robot)?);
+    safe_relative(&presentation.entry)?;
+    ensure!(
+        format!("{prefix}{}", presentation.entry) == robot.source_path,
+        "presentation names another model"
+    );
+    ensure!(
+        presentation
+            .files
+            .get(&presentation.entry)
+            .is_some_and(|file| file.sha256 == robot.sha256),
+        "presentation model digest differs"
+    );
+    let recorded: BTreeMap<_, _> = files
+        .iter()
+        .filter(|file| {
+            file.source.repository == robot.source.repository
+                && file.source.revision == robot.source.revision
+        })
+        .filter_map(|file| {
+            file.source_path
+                .strip_prefix(&prefix)
+                .map(|relative| (relative, &file.sha256))
+        })
+        .collect();
+    for (path, source) in &presentation.files {
+        safe_relative(path)?;
+        if geometry(path) {
+            ensure!(
+                recorded
+                    .get(path.as_str())
+                    .is_some_and(|sha| **sha == source.sha256),
+                "presentation geometry differs from the run"
+            );
+        }
+    }
+    for (path, digest) in recorded {
+        if geometry(path) {
+            ensure!(
+                presentation
+                    .files
+                    .get(path)
+                    .is_some_and(|source| &source.sha256 == digest),
+                "presentation omits recorded geometry"
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn artifact_link(
+    artifacts: &ArtifactClient,
+    id: ArtifactId,
+    expected_name: Option<&str>,
+) -> Result<AssetViewLink> {
+    let entry = artifacts
+        .calls()
+        .read(ReadArtifact { artifact: id })
+        .timeout(Duration::from_secs(10))
+        .await?;
+    ensure!(
+        entry.artifact.state == ArtifactState::Available,
+        "preview is not available"
+    );
+    let name = entry.artifact.name.as_str();
+    ensure!(
+        expected_name.is_none_or(|expected| expected == name),
+        "preview name differs from the source binding"
+    );
+    Ok(AssetViewLink {
+        artifact: id,
+        name: name.to_owned(),
+        view_uri: view_uri("artifact", &id.to_string(), None, name)?,
+    })
+}
+
+async fn thumbnail(artifacts: &ArtifactClient, preview: Preview) -> Result<String> {
+    use veoveo_mcp_thumb::contract::{ArtifactRef, FileSource, ThumbnailRequest, ThumbnailSize};
+    artifact_link(artifacts, preview.artifact_id, Some(&preview.name)).await?;
+    let picture = artifacts
+        .calls()
+        .call(ThumbnailRequest {
+            source: FileSource::Artifact {
+                artifact: ArtifactRef::parse(preview.artifact_id.to_string())?,
+            },
+            size: ThumbnailSize::Small,
+        })
+        .timeout(Duration::from_secs(20))
+        .await?;
+    picture_uri(picture.media_type.as_deref(), picture.data.as_deref())
+}
+
+fn picture_uri(mime: Option<&str>, data: Option<&str>) -> Result<String> {
+    let mime = mime.context("thumbnail has no media type")?;
+    let data = data.context("thumbnail has no encoded bytes")?;
+    ensure!(
+        data.len() <= 128 * 1024,
+        "thumbnail exceeds inline picture bound"
+    );
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
+    let valid = match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        _ => false,
+    };
+    ensure!(valid, "thumbnail is not a supported encoded image");
+    Ok(format!("data:{mime};base64,{data}"))
+}
+
+async fn scene_presentation(
+    reader: &Reader,
+    artifacts: &ArtifactClient,
+    scene: &InputFile,
+    files: &[InputFile],
+    asset: &mut VerifiedAsset,
+) -> Result<Option<String>> {
+    use veoveo_mcp_usd::contract::{
+        BranchName, InspectStageRequest, RepositoryId, StagePath, ThumbnailRequest,
+    };
+    let inspected = artifacts
+        .calls()
+        .call(InspectStageRequest {
+            repository: RepositoryId::parse(scene.source.repository.as_str())?,
+            branch: BranchName::parse(format!("@{}", scene.source.revision.as_str()))?,
+            path: StagePath::parse(&scene.source_path)?,
+        })
+        .timeout(Duration::from_secs(10))
+        .await?;
+    // Names come from native USD dependency discovery and exact independently
+    // authorized recorded layer bytes, never an unrelated library file.
+    for path in inspected.layers.iter().chain(inspected.missing.iter()) {
+        if !path.starts_with("library/") {
+            continue;
+        }
+        if let Ok(layer) = file(files, path) {
+            reader.verified_input(layer).await?;
+            let leaf = path.rsplit('/').next().context("layer has no filename")?;
+            let name = if leaf.starts_with("base.") {
+                path.rsplit_once('/')
+                    .and_then(|(parent, _)| parent.rsplit('/').next())
+                    .unwrap_or(leaf)
+            } else {
+                leaf
+            };
+            asset.name = human_name(name);
+            break;
+        }
+    }
+    if !inspected.missing.is_empty() {
+        return Ok(None);
+    }
+    // Even a native thumbnail cache hit follows current reads of every recorded
+    // contributing layer. Missing/unknown dependencies do not admit a preview.
+    for path in &inspected.layers {
+        reader.verified_input(file(files, path)?).await?;
+    }
+    let request: ThumbnailRequest = serde_json::from_value(serde_json::json!({
+        "repository":scene.source.repository.as_str(),"branch":format!("@{}",scene.source.revision.as_str()),"path":scene.source_path,"size":"small"
+    }))?;
+    let picture = artifacts
+        .calls()
+        .call(request)
+        .timeout(Duration::from_secs(20))
+        .await?;
+    Ok(Some(picture_uri(
+        picture.media_type.as_deref(),
+        picture.data.as_deref(),
+    )?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn input(model: &str, file: &str, digest: &str) -> InputFile {
+        serde_json::from_value(json!({"logicalPath":format!("library/robots/vendor/{model}/{file}"),"source":{"repository":"ab".repeat(16),"revision":"cd".repeat(32),"path":"/"},"sourcePath":format!("robots/vendor/{model}/{file}"),"address":"recorded-address","sha256":digest.repeat(32),"size":1})).unwrap()
+    }
+    #[test]
+    fn selected_model_is_explicit_and_names_are_not_universally_go2() {
+        assert_eq!(human_name("a1.urdf"), "A1");
+        assert_eq!(human_name("lite3.urdf"), "Lite3");
+        assert_eq!(human_name("go2_description.urdf"), "Go2");
+        assert!(
+            file(
+                &[input("a1", "urdf/a1.urdf", "ab")],
+                "library/robots/vendor/go2/urdf/go2.urdf"
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn newer_presentation_must_match_the_original_complete_model_geometry() {
+        let robot = input("a1", "urdf/a1.urdf", "ab");
+        let mesh = input("a1", "meshes/base.dae", "ef");
+        let mut presentation: Presentation = serde_json::from_value(json!({"entry":"urdf/a1.urdf","displayName":"A1","files":{"urdf/a1.urdf":{"sha256":"ab".repeat(32)},"meshes/base.dae":{"sha256":"ef".repeat(32)}}})).unwrap();
+        assert!(matches_run(&presentation, &robot, &[robot.clone(), mesh.clone()]).is_ok());
+        presentation.files.remove("meshes/base.dae");
+        assert!(matches_run(&presentation, &robot, &[robot.clone(), mesh]).is_err());
+        presentation.entry = "urdf/another.urdf".into();
+        assert!(matches_run(&presentation, &robot, std::slice::from_ref(&robot)).is_err());
+    }
+    #[test]
+    fn native_view_links_keep_exact_pins_and_encode_each_path_segment() {
+        let value = view_uri("lore", "repository", Some("@revision"), "folder/a b.usda").unwrap();
+        assert_eq!(value, "/view/lore/repository/@revision/folder/a%20b.usda");
+    }
+}
