@@ -38,7 +38,12 @@ without video show discrete measured stop/target geometry in metres, with any
 connections explicitly schematic. Native Axionomy events stay in the primary
 review flow. Task/invocation IDs, cleanup and raw provenance stay in collapsed
 technical details.
-This presentation changes no run semantics, source pins or retained evidence.
+The App's scene containers use names distinct from native Studio CSS, keeping
+the environment heading above a full-width map. Selecting a run brings its own
+heading into view. A canonical Open this run action uses the existing native
+`ui/open-link` App-page route with a report query, without modifying the parent
+window directly. This presentation changes no run semantics, source pins or
+retained evidence.
 
 ## Source and authority
 
