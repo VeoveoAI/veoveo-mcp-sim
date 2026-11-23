@@ -45,28 +45,39 @@ addEventListener('message',event=>{
  }
  const p=pending.get(m.id);if(!p)return;clearTimeout(p.timer);pending.delete(m.id);m.error?p.reject(Error(m.error.message||'Request failed')):p.resolve(m.result);
 });
+/* review-transport:start */
 async function fullRequest(method,params){
+ const structured=value=>({structuredContent:value,content:[]});
  if(method==='ui/initialize')return {};
  if(method==='ui/open-link'){window.open(new URL(params.url,fullReview.hubOrigin).href,'_blank','noopener');return {}};
  if(method!=='tools/call')throw Error('Return to Simulation to run or cancel a Task.');
- if(params.name==='list_runs')return {reports:[],nextCursor:null};
+ if(params.name==='list_runs')return structured({reports:[],nextCursor:null});
  if(params.arguments?.report!==fullReview.report.report){location.assign('/review/'+encodeURIComponent(params.arguments.report));throw Error('Opening the selected report…')}
- if(params.name==='inspect_run')return fullReview.report;
- if(params.name==='inspect_assets'){if(!fullReview.assets)throw Error('Selected source assets are not currently accessible.');return fullReview.assets}
+ if(params.name==='inspect_run')return structured(fullReview.report);
+ if(params.name==='inspect_assets'){if(!fullReview.assets)throw Error('Selected source assets are not currently accessible.');return structured(fullReview.assets)}
  if(params.name==='inspect_history'){
   if(!fullReview.history)throw Error('The semantic snapshot is not currently readable.');
   if(params.arguments.point&&params.arguments.point!==fullReview.history.point){location.assign('/review/'+encodeURIComponent(fullReview.report.report)+'?point='+encodeURIComponent(params.arguments.point));throw Error('Opening the selected native point…')}
-  return {...fullReview.history,focusStep:fullReview.focusNativeStep??undefined};
+  return structured({...fullReview.history,focusStep:fullReview.focusNativeStep??0});
  }
  throw Error('This read-only review does not start work. Return to Simulation.');
 }
+function resultReport(result){
+ if(result?.isError)return null;
+ const content=result?.structuredContent;
+ const report=content?.metadata?.report??content?.report;
+ return typeof report==='string'?report:null;
+}
+/* review-transport:end */
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n}
 function error(e){$('error').textContent=e?.message||String(e)}
 function openLink(url){request('ui/open-link',{url}).catch(error)}
 function link(text,url){const b=node('button',text,'link');b.onclick=()=>openLink(url);return b}
+/* tool-envelope:start */
 async function tool(name,args){const answer=await request('tools/call',{name,arguments:args});if(answer.isError)throw Error(answer.content?.find(x=>x.text)?.text||'The request was refused');if(!answer.structuredContent)throw Error('The server returned no structured result');return answer.structuredContent}
+/* tool-envelope:end */
 function selectReport(report){pushedReport=report;if(initialized)open(report)}
-function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const value=result?.structuredContent;if(!result?.isError&&typeof value?.report==='string')selectReport(value.report)}
+function selectToolResult(params){const report=resultReport(params?.structuredContent?params:params?.result);if(report)selectReport(report)}
 function human(value){return String(value||'Simulation').replace(/^scenarios\//,'').replace(/\.json$/,'').replaceAll('-',' ').replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}
 function when(value){const date=new Date(value);if(!Number.isFinite(date.getTime()))return '';return new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(date)}
 /* run-narrative:start */
@@ -187,7 +198,7 @@ function nativeSelection(history,event){
 function taskView(t){$('task').hidden=false;$('task-status').textContent=human(t.status);$('task-detail').textContent=JSON.stringify(t,null,2);$('cancel').hidden=!currentTask}
 async function runAgain(args){if(currentTask)return;$('error').textContent='';try{const value=await request('tools/call',{name:'run',arguments:args});if(value.resultType!=='task')throw Error(value.content?.find(x=>x.text)?.text||'The simulation did not start as a Task');currentTask={id:value.taskId};taskView(value);render();schedule(value.pollIntervalMs)}catch(e){error(e)}}
 function schedule(ms){clearTimeout(pollTimer);if(currentTask&&!closed)pollTimer=setTimeout(poll,Math.min(10000,Math.max(500,Number(ms)||1000)))}
-async function poll(){const task=currentTask;if(!task||closed)return;try{const value=await request('tasks/get',{taskId:task.id});if(currentTask!==task)return;taskView(value);if(['working','input_required'].includes(value.status)){schedule(value.pollIntervalMs);return}currentTask=null;$('cancel').hidden=true;render();await listing();const output=value.result?.structuredContent;if(output?.report)await open(output.report)}catch(e){error(e)}}
+async function poll(){const task=currentTask;if(!task||closed)return;try{const value=await request('tasks/get',{taskId:task.id});if(currentTask!==task)return;taskView(value);if(['working','input_required'].includes(value.status)){schedule(value.pollIntervalMs);return}currentTask=null;$('cancel').hidden=true;render();await listing();const report=resultReport(value.result);if(report)await open(report)}catch(e){error(e)}}
 $('cancel').onclick=async()=>{if(!currentTask)return;$('cancel').disabled=true;try{await request('tasks/cancel',{taskId:currentTask.id});schedule(500)}catch(e){error(e);schedule(500)}finally{$('cancel').disabled=false}};
 $('refresh').onclick=()=>listing(false,!selected);$('more').onclick=()=>listing(true,!selected);$('open').onclick=()=>open($('report-id').value.trim());$('report-id').onkeydown=e=>{if(e.key==='Enter')open($('report-id').value.trim())};$('library').onclick=()=>openLink('/apps/artifact/library');
 if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to Simulation');back.onclick=()=>location.assign(new URL('/apps/sim/runs?report='+encodeURIComponent(fullReview.report.report),fullReview.hubOrigin));document.querySelector('.app-nav').append(back)}

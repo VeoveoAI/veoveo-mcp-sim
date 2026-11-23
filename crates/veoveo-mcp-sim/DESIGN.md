@@ -361,3 +361,10 @@ exchange and account inspection stays alongside the player. Deep links identify
 the original report and selected native point; Back to Simulation returns to that
 same report in the discoverable App. Old and unsuccessful runs remain readable
 through the original review when media is absent or not currently authorized.
+
+The own-origin page returns the same MCP structured-result envelope to the shared
+review controller as the opaque App bridge. A default recording review selects the
+native initial state and begins at the first frame. An explicit native-point link
+selects that point and its retained frame-map cue. Normal Task completion reads
+`Product.metadata.report`, while report-inspection results retain their direct
+`report` field. Neither shape requires a hardcoded run identity.
