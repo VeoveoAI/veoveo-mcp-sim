@@ -2,7 +2,14 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlMode {
+    #[default]
+    WaypointNavigation,
+}
 
 /// One nonresumable worker world. Reusing this identity for another world is forbidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +94,8 @@ pub struct Acceptance {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldSpec {
+    #[serde(default)]
+    pub control_mode: ControlMode,
     pub stage_path: PathBuf,
     /// Absolute prim path at which the Isaac task spawns its one robot.
     pub robot_prim: String,
@@ -344,20 +353,20 @@ mod tests {
 
     #[test]
     fn real_json_decimal_frames_do_not_pass_through_tagged_enum_number_maps() {
-        let ready = r#"{"protocol_version":1,"invocation_id":"019a5b30-0000-7000-8000-000000000001","event":{"waypoints":{"a":[2.125,-0.375,0.0],"b":[2.0,2.0,0.0],"dock":[0.0,0.0,0.0]},"type":"ready"}}"#;
+        let ready = r#"{"protocol_version":2,"invocation_id":"019a5b30-0000-7000-8000-000000000001","event":{"waypoints":{"a":[2.125,-0.375,0.0],"b":[2.0,2.0,0.0],"dock":[0.0,0.0,0.0]},"type":"ready"}}"#;
         let decoded: WorkerOutput = serde_json::from_str(ready).unwrap();
         let WorkerEvent::Ready { waypoints } = decoded.event else {
             panic!("not readiness")
         };
         assert_eq!(waypoints.a, [2.125, -0.375, 0.0]);
-        let observed = r#"{"protocol_version":1,"invocation_id":"019a5b30-0000-7000-8000-000000000001","event":{"observation":{"sequence":7,"waypoint":"b","outcome":"cancelled","completed_physics_steps":17,"dwell_physics_steps":0,"position_m":[0.2,0.1,0.32],"orientation_wxyz":[1.0,0.0,0.0,0.0],"linear_velocity_mps":[2.0e-1,-0.001,0.0],"arrival_distance_m":2.317},"type":"observed"}}"#;
+        let observed = r#"{"protocol_version":2,"invocation_id":"019a5b30-0000-7000-8000-000000000001","event":{"observation":{"sequence":7,"waypoint":"b","outcome":"cancelled","completed_physics_steps":17,"dwell_physics_steps":0,"position_m":[0.2,0.1,0.32],"orientation_wxyz":[1.0,0.0,0.0,0.0],"linear_velocity_mps":[2.0e-1,-0.001,0.0],"arrival_distance_m":2.317},"type":"observed"}}"#;
         let decoded: WorkerOutput = serde_json::from_str(observed).unwrap();
         let WorkerEvent::Observed { observation } = decoded.event else {
             panic!("not observation")
         };
         assert_eq!(observation.position_m, [0.2, 0.1, 0.32]);
         assert_eq!(observation.linear_velocity_mps, [0.2, -0.001, 0.0]);
-        let initialize = r#"{"protocol_version":1,"invocation_id":"019a5b30-0000-7000-8000-000000000001","command":{"world":{"stage_path":"/private/run/scene.usda","robot_prim":"/World/Robot","robot_asset_path":"/private/run/robot.urdf","spawn_position_m":[0.0,0.0,0.42],"spawn_orientation_wxyz":[1.0,0.0,0.0,0.0],"waypoints":{"a":{"prim":"/World/Waypoints/A"},"b":{"prim":"/World/Waypoints/B"},"dock":{"prim":"/World/Waypoints/Dock"}},"physics_dt_ns":5000000,"policy_decimation":4,"seed":17,"controller_checkpoint_path":"/private/run/controller.pt","acceptance":{"arrival_radius_m":0.3,"stopped_speed_mps":0.1,"dwell_physics_steps":200,"minimum_body_up_z":0.7}},"type":"initialize"}}"#;
+        let initialize = r#"{"protocol_version":2,"invocation_id":"019a5b30-0000-7000-8000-000000000001","command":{"world":{"stage_path":"/private/run/scene.usda","robot_prim":"/World/Robot","robot_asset_path":"/private/run/robot.urdf","spawn_position_m":[0.0,0.0,0.42],"spawn_orientation_wxyz":[1.0,0.0,0.0,0.0],"waypoints":{"a":{"prim":"/World/Waypoints/A"},"b":{"prim":"/World/Waypoints/B"},"dock":{"prim":"/World/Waypoints/Dock"}},"physics_dt_ns":5000000,"policy_decimation":4,"seed":17,"controller_checkpoint_path":"/private/run/controller.pt","acceptance":{"arrival_radius_m":0.3,"stopped_speed_mps":0.1,"dwell_physics_steps":200,"minimum_body_up_z":0.7}},"type":"initialize"}}"#;
         let decoded: WorkerInput = serde_json::from_str(initialize).unwrap();
         let WorkerCommand::Initialize { world } = decoded.command else {
             panic!("not initialization")

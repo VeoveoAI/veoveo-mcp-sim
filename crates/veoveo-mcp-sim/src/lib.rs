@@ -22,6 +22,8 @@ pub mod history;
 #[cfg(feature = "server")]
 pub mod mcp;
 #[cfg(feature = "server")]
+mod recording;
+#[cfg(feature = "server")]
 mod retention;
 #[cfg(feature = "server")]
 pub mod runs;

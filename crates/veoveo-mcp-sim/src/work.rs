@@ -165,6 +165,15 @@ impl Work {
             |executed| executed.infrastructure_error.clone(),
         );
         if let Ok(executed) = &physical {
+            if let (Some(video), Some(frames)) = (
+                executed.recording.get("videoSha256"),
+                executed.recording.get("frameTimeMapSha256"),
+            ) {
+                published.insert("video".into(), json!({"sha256":video}));
+                published.insert("frameTimeMap".into(), json!({"sha256":frames}));
+            } else {
+                incomplete_outputs.push("same-invocation recording unavailable".into());
+            }
             match read_log(&executed.worker_log).await {
                 Ok((bytes, truncated)) => {
                     match retention::atomic(&parent.join(retention::LOG), &bytes).await {
@@ -435,6 +444,8 @@ pub(crate) fn output_name(task: TaskId, kind: &str) -> Result<ArtifactName> {
         "report" => "json",
         "worker-log" => "txt",
         "semantic" => "redb",
+        "video" => "mp4",
+        "frame-map" => "jsonl",
         _ => anyhow::bail!("unknown simulation output kind"),
     };
     Ok(ArtifactName::parse(format!(
@@ -487,6 +498,8 @@ mod tests {
             ("report", "json"),
             ("worker-log", "txt"),
             ("semantic", "redb"),
+            ("video", "mp4"),
+            ("frame-map", "jsonl"),
         ] {
             assert_eq!(
                 output_name(task, kind).unwrap().as_str(),

@@ -549,6 +549,7 @@ impl Reader {
             mission_package,
             max_physics_steps_per_request: scenario.max_physics_steps_per_request,
             world: WorldSpec {
+                control_mode: ControlMode::WaypointNavigation,
                 stage_path,
                 robot_prim: scenario.robot_prim,
                 robot_asset_path,

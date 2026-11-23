@@ -421,6 +421,65 @@ where
                 }
             }
         }
+        // These bounded bytes were frozen outside the worker subtree after
+        // confirmed leader cleanup and before READY. Reuse native caller checks
+        // and idempotency on every retry, publishing the containing report last.
+        for (field, kind, media, file, limit) in [
+            (
+                "video",
+                "video",
+                "video/mp4",
+                crate::recording::VIDEO,
+                crate::recording::VIDEO_LIMIT,
+            ),
+            (
+                "frameTimeMap",
+                "frame-map",
+                "application/x-ndjson",
+                crate::recording::FRAMES,
+                crate::recording::FRAME_LIMIT,
+            ),
+        ] {
+            if report["outputs"].get(field).is_none() {
+                continue;
+            }
+            match read(&parent.join(file), limit).await {
+                Ok(bytes) => {
+                    ensure!(
+                        serde_json::to_value(digest(&bytes))? == report["outputs"][field]["sha256"],
+                        "frozen recording differs from stopped report"
+                    );
+                    let current = authorized(check, access).await?;
+                    match tokio::time::timeout_at(
+                        until,
+                        uploader.upload(&current, kind, media, bytes, BTreeSet::from([controller])),
+                    )
+                    .await
+                    .context("evidence publication deadline expired")?
+                    {
+                        Ok(id) => report["outputs"][field]["artifact"] = serde_json::to_value(id)?,
+                        Err(error) => {
+                            authorized(check, access).await?;
+                            if !terminal_member_failure(&error) {
+                                return Err(error);
+                            }
+                            report["outputs"]
+                                .as_object_mut()
+                                .context("report outputs missing")?
+                                .remove(field);
+                            incomplete(&mut report, "recording member publication failed")?;
+                        }
+                    }
+                }
+                Err(_) => {
+                    report["outputs"]
+                        .as_object_mut()
+                        .context("report outputs missing")?
+                        .remove(field);
+                    incomplete(&mut report, "frozen recording member unavailable")?;
+                }
+            }
+        }
         let bytes = serde_json::to_vec_pretty(&report)?;
         ensure!(
             bytes.len() <= REPORT_LIMIT,
@@ -481,7 +540,7 @@ async fn finish(
 
 fn completed(id: ArtifactId, report: &Value) -> Result<Published> {
     let mut members = Vec::new();
-    for name in ["semanticSnapshot", "workerLog"] {
+    for name in ["semanticSnapshot", "workerLog", "video", "frameTimeMap"] {
         if let Some(id) = report["outputs"]
             .get(name)
             .and_then(|member| member.get("artifact"))
@@ -712,6 +771,119 @@ mod tests {
         );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
         assert!(!dir.path().join("worker").exists());
+    }
+
+    async fn recording_fixture() -> (tempfile::TempDir, Access, ArtifactId) {
+        let (dir, access, controller) = fixture().await;
+        // Deliberately synthetic publication bytes, not a camera or encoded video.
+        let video = b"synthetic compressed-video publication fixture";
+        let frames = b"synthetic frame-map publication fixture";
+        atomic(&dir.path().join(crate::recording::VIDEO), video)
+            .await
+            .unwrap();
+        atomic(&dir.path().join(crate::recording::FRAMES), frames)
+            .await
+            .unwrap();
+        let mut report = ready(dir.path(), access.task).await.unwrap().unwrap();
+        report["outputs"]["video"] = json!({"sha256":digest(video)});
+        report["outputs"]["frameTimeMap"] = json!({"sha256":digest(frames)});
+        atomic(
+            &dir.path().join(READY),
+            &serde_json::to_vec(&report).unwrap(),
+        )
+        .await
+        .unwrap();
+        (dir, access, controller)
+    }
+
+    #[tokio::test]
+    async fn cancelled_recording_retries_lost_upload_with_current_authority_and_report_last() {
+        let (dir, access, controller) = recording_fixture().await;
+        let provider = Arc::new(Provider::default());
+        let first = Fake::new(provider.clone(), "first-current-cancel-request");
+        *first.fail.lock().unwrap() = Some(("video", true));
+        assert!(
+            publish(
+                dir.path(),
+                &access,
+                &first,
+                || std::future::ready(Ok(access.clone())),
+                deadline()
+            )
+            .await
+            .is_err()
+        );
+        assert!(!dir.path().join(FINAL).exists());
+        assert!(dir.path().join(crate::recording::VIDEO).exists());
+        let retry = Fake::new(provider.clone(), "retry-current-cancel-request");
+        let result = publish(
+            dir.path(),
+            &access,
+            &retry,
+            || std::future::ready(Ok(access.clone())),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        assert!(!result.incomplete);
+        assert_eq!(result.product.members.len(), 4);
+        let calls = provider.calls.lock().unwrap();
+        assert_eq!(
+            calls.iter().map(|call| call.kind).collect::<Vec<_>>(),
+            [
+                "semantic",
+                "worker-log",
+                "video",
+                "semantic",
+                "worker-log",
+                "video",
+                "frame-map",
+                "report"
+            ]
+        );
+        assert!(calls.iter().all(|call| call.access == access));
+        assert_eq!(calls[5].authority, "retry-current-cancel-request");
+        assert_eq!(calls[5].derived, BTreeSet::from([controller]));
+        assert_eq!(calls.last().unwrap().derived.len(), 5);
+        assert!(!dir.path().join(crate::recording::VIDEO).exists());
+        assert!(!dir.path().join(crate::recording::FRAMES).exists());
+        let records = provider.records.lock().unwrap();
+        let report: Value = serde_json::from_slice(&records["report"].1).unwrap();
+        assert_eq!(
+            report["outputs"]["video"]["artifact"],
+            json!(records["video"].0)
+        );
+        assert_eq!(
+            report["outputs"]["frameTimeMap"]["artifact"],
+            json!(records["frame-map"].0)
+        );
+    }
+
+    #[tokio::test]
+    async fn unavailable_recording_member_is_explicit_and_does_not_invent_media() {
+        let (dir, access, _) = recording_fixture().await;
+        tokio::fs::remove_file(dir.path().join(crate::recording::VIDEO))
+            .await
+            .unwrap();
+        let provider = Arc::new(Provider::default());
+        let uploader = Fake::new(provider.clone(), "current-owner-request");
+        let result = publish(
+            dir.path(),
+            &access,
+            &uploader,
+            || std::future::ready(Ok(access.clone())),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        assert!(result.incomplete);
+        let records = provider.records.lock().unwrap();
+        assert!(!records.contains_key("video"));
+        let report: Value = serde_json::from_slice(&records["report"].1).unwrap();
+        assert!(report["outputs"].get("video").is_none());
+        assert!(!report["incompleteOutputs"].as_array().unwrap().is_empty());
+        // Missing output preserves diagnosable invocation scratch.
+        assert!(dir.path().join("worker").exists());
     }
 
     #[tokio::test]

@@ -15,6 +15,7 @@ fn files() -> native_source::SourceFiles {
 
 fn world() -> WorldSpec {
     WorldSpec {
+        control_mode: ControlMode::WaypointNavigation,
         stage_path: PathBuf::from("/private/run/scene.usda"),
         robot_prim: "/World/Robot".into(),
         robot_asset_path: PathBuf::from(

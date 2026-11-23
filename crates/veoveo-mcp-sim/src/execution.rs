@@ -64,6 +64,7 @@ pub struct Executed {
     /// No process scan or arbitrary-descendant termination is performed.
     pub worker_descendants_checked: bool,
     pub semantic_snapshot_sha256: crate::api::Digest,
+    pub recording: serde_json::Value,
     #[serde(skip)]
     pub worker_log: PathBuf,
 }
@@ -375,10 +376,13 @@ pub async fn execute(
         // Retain any completed semantic/physical observations, but the containing
         // report marks infrastructure invalid; it cannot qualify these inputs.
     }
+    let report = mission.report()?;
+    let recording =
+        crate::recording::freeze(job_parent, &report, cleanup.outcome.confirmed()).await;
     let semantic_snapshot =
         mission.export_semantic_snapshot(&job_parent.join("semantic-export.redb"))?;
     Ok(Executed {
-        mission: mission.report()?,
+        mission: report,
         execution_outcome,
         infrastructure_error,
         worker_exit_success: cleanup.exit_success,
@@ -386,6 +390,7 @@ pub async fn execute(
         worker_descendants_checked: false,
         semantic_snapshot_sha256: admission::digest(&semantic_snapshot),
         worker_log,
+        recording,
     })
 }
 

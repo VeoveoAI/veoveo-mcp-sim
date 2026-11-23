@@ -94,6 +94,30 @@ steps. CAS commits and process messages are not one transaction and do not provi
 exactly-once physics. An uncertain dispatch or worker crash is interrupted, with
 no automatic replay or implicit recovery from latest source.
 
+## Same-invocation native recording
+
+The pinned worker records its actual live Newton model/state on CUDA and encodes
+H.264 with NVENC. The ordinary navigation loop is unchanged. Private protocol 2
+names its admitted navigation capability. The child closes and bounds its owned
+compressed-only MP4 mux before normal exit. The server never manufactures a clip
+from report poses and never transfers raw pixels for CPU video processing.
+
+After confirmed owned-worker cleanup, before releasing scratch, Rust reads only
+known recording files through directory-relative, no-symlink file descriptors.
+Each file is regular, bounded, and copied atomically into the protected invocation
+parent. Capture/frame-map clocks and counts are checked against the invocation's
+physics period and accepted work. A recording can be finalized while the mission
+failed or was cancelled. Unknown cleanup yields no claimed stopped recording.
+Unavailable, partial or inconsistent capture remains explicit in the report.
+
+The existing current-authority retention transaction publishes video and its
+frame-time map before freezing and publishing the final report, under the same
+original Task owner/labels and per-kind native Artifact idempotency keys. The
+report references Artifact IDs and measured SHA-256 values. An ended delegated
+Task grant is never reused: authenticated cancellation uses its current request
+authority and can retry the same protected bytes. Sharing the report grants none
+of the video, map or source members. The native App reauthorizes playback members.
+
 ## Native history and outputs
 
 The private Axionomy store holds economic history, exact quantities, definitions
