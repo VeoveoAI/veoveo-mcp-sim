@@ -28,11 +28,12 @@
 <script>
 (()=>{
 'use strict';
+const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.getElementById('sim-review-data').textContent):null;
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
-let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=null,activeHistory=null;
-function post(message){parent.postMessage({jsonrpc:'2.0',...message},'*')}
+let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null;
+function post(message){if(fullReview)return;parent.postMessage({jsonrpc:'2.0',...message},'*')}
 function notify(method,params){if(!closed)post({method,params})}
-function request(method,params){return new Promise((resolve,reject)=>{if(closed)return reject(Error('The view has closed'));const id=next++;const timer=setTimeout(()=>{pending.delete(id);reject(Error('The host did not answer '+method))},45000);pending.set(id,{resolve,reject,timer});post({id,method,params})})}
+function request(method,params){if(fullReview)return fullRequest(method,params);return new Promise((resolve,reject)=>{if(closed)return reject(Error('The view has closed'));const id=next++;const timer=setTimeout(()=>{pending.delete(id);reject(Error('The host did not answer '+method))},45000);pending.set(id,{resolve,reject,timer});post({id,method,params})})}
 addEventListener('message',event=>{
  if(event.source!==parent)return;const m=event.data;if(!m||m.jsonrpc!=='2.0')return;
  if(m.method){
@@ -44,6 +45,21 @@ addEventListener('message',event=>{
  }
  const p=pending.get(m.id);if(!p)return;clearTimeout(p.timer);pending.delete(m.id);m.error?p.reject(Error(m.error.message||'Request failed')):p.resolve(m.result);
 });
+async function fullRequest(method,params){
+ if(method==='ui/initialize')return {};
+ if(method==='ui/open-link'){window.open(new URL(params.url,fullReview.hubOrigin).href,'_blank','noopener');return {}};
+ if(method!=='tools/call')throw Error('Return to Simulation to run or cancel a Task.');
+ if(params.name==='list_runs')return {reports:[],nextCursor:null};
+ if(params.arguments?.report!==fullReview.report.report){location.assign('/review/'+encodeURIComponent(params.arguments.report));throw Error('Opening the selected report…')}
+ if(params.name==='inspect_run')return fullReview.report;
+ if(params.name==='inspect_assets'){if(!fullReview.assets)throw Error('Selected source assets are not currently accessible.');return fullReview.assets}
+ if(params.name==='inspect_history'){
+  if(!fullReview.history)throw Error('The semantic snapshot is not currently readable.');
+  if(params.arguments.point&&params.arguments.point!==fullReview.history.point){location.assign('/review/'+encodeURIComponent(fullReview.report.report)+'?point='+encodeURIComponent(params.arguments.point));throw Error('Opening the selected native point…')}
+  return {...fullReview.history,focusStep:fullReview.focusNativeStep??undefined};
+ }
+ throw Error('This read-only review does not start work. Return to Simulation.');
+}
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n}
 function error(e){$('error').textContent=e?.message||String(e)}
 function openLink(url){request('ui/open-link',{url}).catch(error)}
@@ -95,18 +111,19 @@ async function open(id){
  catch(e){if(generation===openGeneration)error(e)}finally{if(generation===openGeneration)$('open').disabled=false}
 }
 function markSelection(){for(const b of document.querySelectorAll('.run-item'))b.setAttribute('aria-pressed',String(b.dataset.report===selected?.report))}
-async function loadAssets(value,generation){try{const result=await tool('inspect_assets',{report:value.report});if(generation!==openGeneration)return;assets=result;render()}catch(e){if(generation===openGeneration){assets={selection:null,unavailable:'Selected source assets are not currently accessible.'};render()}}}
+async function loadAssets(value,generation){try{const result=await tool('inspect_assets',{report:value.report});if(generation!==openGeneration||value.report!==selected?.report)return;assets=result;render()}catch(e){if(generation===openGeneration&&value.report===selected?.report){assets={selection:null,unavailable:'Selected source assets are not currently accessible.'};render()}}}
 function detail(title,value){const d=node('details');d.append(node('summary',title),node('pre',JSON.stringify(value,null,2)));return d}
 function render(){
  if(!selected)return;
  const value=selected,r=value.document,p=r.physical,m=p?.mission,selection=assets?.selection,root=$('inspection'),row=rows.get(value.report),seconds=simulationSeconds(m);
- root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',selection?.missionName||'Recorded simulation'));const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(value.report)));hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,selection),'narrative'));
+ root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',selection?.missionName||'Recorded simulation'));const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(value.report)));if(assets?.video&&!fullReview){const play=node('button',assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,selection),'narrative'));
  const meta=node('div',undefined,'run-meta');for(const [number,label]of [[seconds===null?'—':seconds.toFixed(1),'simulated seconds'],[m?.completedPhysicsSteps??'—','physics steps'],[m?.physicsDtNs?(1e9/m.physicsDtNs).toFixed(0)+' Hz':'—','physics clock']]){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
+ const player=playbackFor(value);if(player)root.append(player);
  const visuals=node('div',undefined,'visuals');visuals.append(robotContext(selection),sceneContext(m,selection));root.append(visuals);
- const observations=node('div',undefined,'observations');let cumulative=0;for(const o of m?.observations||[]){const n=node('div',undefined,'observation');n.append(node('div','LEG '+o.sequence,'step'),node('strong',`${destination(o.waypoint||o.action)} · ${o.outcome}`));const time=Number(o.completedPhysicsSteps??o.elapsedSteps)*Number(m.physicsDtNs)/1e9;cumulative+=time;n.append(node('p',`${Number.isFinite(cumulative)?cumulative.toFixed(2)+' s mission time':'Time not retained'}`));n.append(node('p',`${Number.isFinite(time)?time.toFixed(2)+' s leg duration':''}${Number.isFinite(o.arrivalDistanceM)?' · '+o.arrivalDistanceM.toFixed(3)+' m from target':''}`));observations.append(n)}if(observations.childNodes.length)root.append(observations);
- if(assets?.unavailable)root.append(node('p',assets.unavailable,'source-note'));
+ const observations=node('div',undefined,'observations');let cumulative=0;for(const o of m?.observations||[]){const n=node('div',undefined,'observation');if(fullReview)n.onclick=()=>chooseObservation(o.sequence);n.append(node('div','LEG '+o.sequence,'step'),node('strong',`${destination(o.waypoint||o.action)} · ${o.outcome}`));const time=Number(o.completedPhysicsSteps??o.elapsedSteps)*Number(m.physicsDtNs)/1e9;cumulative+=time;n.append(node('p',`${Number.isFinite(cumulative)?cumulative.toFixed(2)+' s mission time':'Time not retained'}`));n.append(node('p',`${Number.isFinite(time)?time.toFixed(2)+' s leg duration':''}${Number.isFinite(o.arrivalDistanceM)?' · '+o.arrivalDistanceM.toFixed(3)+' m from target':''}`));observations.append(n)}if(observations.childNodes.length)root.append(observations);
+ if(assets?.unavailable){root.append(node('p',assets.unavailable,'source-note'));const retry=node('button','Retry assets');retry.onclick=()=>{retry.disabled=true;if(fullReview)location.reload();else loadAssets(value,openGeneration)};root.append(retry)}
  const heading=node('div',undefined,'section-heading');heading.append(node('h2','Decisions and observations'),node('p','Native Axionomy exchanges and exact account changes'));root.append(heading);const history=historyFor(value);root.append(history.status,history.element);
- const actions=node('div',undefined,'actions'),again=node('button','Run the pinned simulation again','primary');again.disabled=!!currentTask;again.onclick=()=>runAgain(value.replayArguments);actions.append(again);if(assets?.controller)actions.append(link('Controller weights',assets.controller.viewUri));if(assets?.video)actions.append(link('Open recorded playback',assets.video.viewUri));root.append(actions);
+ const actions=node('div',undefined,'actions'),again=node('button','Run the pinned simulation again','primary');again.disabled=!!currentTask;again.onclick=()=>fullReview?openLink('/apps/sim/runs?report='+encodeURIComponent(value.report)):runAgain(value.replayArguments);if(fullReview)again.textContent='Return to Simulation to run again';actions.append(again);if(assets?.controller)actions.append(link('Controller weights',assets.controller.viewUri));root.append(actions);
  const related=node('div',undefined,'related');related.append(node('h3','Other accessible runs'));const other=node('div',undefined,'related-list');for(const item of [...rows.values()].filter(item=>item.report!==value.report).slice(0,4)){const b=node('button',`${human(item.scenario)} · ${item.outcome||'retained'}`);b.onclick=()=>open(item.report);other.append(b)}related.append(other);if(other.childNodes.length)root.append(related);
  const technical=node('details',undefined,'technical');technical.append(node('summary','Source pins and technical details'));technical.append(node('p',row?when(row.createdAt):'Retained run report'));technical.append(detail('Verified selected assets',selection),detail('Execution and cleanup',{execution:p?.executionOutcome,infrastructureError:r.infrastructureError||p?.infrastructureError,workerCleanup:p?.workerCleanup,workerExitSuccess:p?.workerExitSuccess,executionGateClosed:r.executionGateClosed}),detail('Replay inputs',{arguments:value.replayArguments,requiresCurrentInputGrants:true,bitwiseGpuReplayQualified:false}),detail('Output members',r.outputs),detail('Original report and SHA-256 '+value.sha256,r));root.append(technical);
 }
@@ -138,8 +155,33 @@ function historyFor(value){
 }
 async function loadHistory(value,history,point=null){
  const query=++history.query;
- try{const data=await tool('inspect_history',{report:value.report,point});if(activeHistory!==history||history.query!==query)return;window.SimNativeHistory.show(history.element,data,next=>loadHistory(value,history,next));history.status.hidden=true}
+ try{const data=await tool('inspect_history',{report:value.report,point});if(activeHistory!==history||history.query!==query)return;history.data=data;window.SimNativeHistory.show(history.element,data,next=>loadHistory(value,history,next),event=>nativeSelection(history,event));history.status.hidden=true}
  catch(e){if(activeHistory!==history||history.query!==query)return;history.status.hidden=false;history.status.textContent='Native history unavailable: '+e.message}
+}
+
+function playbackFor(value){
+ if(!fullReview)return null;
+ if(activePlayer?.report===value.report)return activePlayer.element;
+ const element=node('section'),title=node('h2','Recorded simulation'),status=node('p',undefined,'source-note');element.style.marginBottom='24px';element.append(title);
+ const media=fullReview.media;
+ if(!media){element.append(node('p','The recording or frame map is not currently readable. Other retained evidence remains below.','muted'));return element}
+ const video=node('video');video.controls=true;video.preload='metadata';video.src=media.video;video.style.cssText='display:block;width:100%;max-height:540px;background:#090d13;border-radius:8px;margin-top:12px';video.setAttribute('aria-label','Same-invocation native simulation recording');video.onerror=()=>{status.textContent='Playback is unavailable. Access to the report and media is checked on each request.'};element.append(video,status);activePlayer={report:value.report,element,video,status};return element;
+}
+function observationStep(history,sequence){
+ const frames=history.data?.document?.frames||[],source=history.data?.document?.source?.key,observations=selected?.document?.physical?.mission?.observations||[];let at=0;
+ for(let index=0;index<frames.length;index++){const rate=frames[index].exchange.rate.key.replace(source+'/rate/','').split('/');if(rate[0]!=='observe')continue;const observation=observations[at++];if(!observation||rate[1]!==observation.waypoint||rate.at(-1)!==observation.outcome)return null;if(observation.sequence===sequence)return index+1}return null;
+}
+function chooseObservation(sequence){if(!activeHistory?.data)return;const step=observationStep(activeHistory,sequence);if(step!==null)window.SimNativeHistory.choose(activeHistory.element,step)}
+function nativeSelection(history,event){
+ if(!fullReview||!activePlayer||!history.data)return;
+ const observations=selected.document.physical?.mission?.observations||[];
+ const observation=observations.find(o=>observationStep(history,o.sequence)===event.step);
+ const url=new URL(location.href);url.searchParams.set('point',event.point);window.history.replaceState(null,'',url);
+ if(!observation){activePlayer.status.textContent='Select an accepted observation to align its measured physics time with a recorded frame.';return}
+ const cue=fullReview.media?.cues?.find(c=>c.sequence===observation.sequence);
+ if(!cue||cue.videoTimeSeconds===null){activePlayer.status.textContent='This observation is outside the retained partial recording.';return}
+ const seek=()=>{activePlayer.video.currentTime=cue.videoTimeSeconds};if(activePlayer.video.readyState>=1)seek();else activePlayer.video.addEventListener('loadedmetadata',seek,{once:true});
+ activePlayer.status.textContent=`Observed at ${cue.observedTimeSeconds.toFixed(3)} simulated seconds (step ${cue.observedPhysicsStep}). Showing captured step ${cue.capturedPhysicsStep} at ${cue.capturedTimeSeconds.toFixed(3)} simulated seconds; video ${cue.videoTimeSeconds.toFixed(3)} s.`;
 }
 
 function taskView(t){$('task').hidden=false;$('task-status').textContent=human(t.status);$('task-detail').textContent=JSON.stringify(t,null,2);$('cancel').hidden=!currentTask}
@@ -148,6 +190,7 @@ function schedule(ms){clearTimeout(pollTimer);if(currentTask&&!closed)pollTimer=
 async function poll(){const task=currentTask;if(!task||closed)return;try{const value=await request('tasks/get',{taskId:task.id});if(currentTask!==task)return;taskView(value);if(['working','input_required'].includes(value.status)){schedule(value.pollIntervalMs);return}currentTask=null;$('cancel').hidden=true;render();await listing();const output=value.result?.structuredContent;if(output?.report)await open(output.report)}catch(e){error(e)}}
 $('cancel').onclick=async()=>{if(!currentTask)return;$('cancel').disabled=true;try{await request('tasks/cancel',{taskId:currentTask.id});schedule(500)}catch(e){error(e);schedule(500)}finally{$('cancel').disabled=false}};
 $('refresh').onclick=()=>listing(false,!selected);$('more').onclick=()=>listing(true,!selected);$('open').onclick=()=>open($('report-id').value.trim());$('report-id').onkeydown=e=>{if(e.key==='Enter')open($('report-id').value.trim())};$('library').onclick=()=>openLink('/apps/artifact/library');
+if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to Simulation');back.onclick=()=>location.assign(new URL('/apps/sim/runs?report='+encodeURIComponent(fullReview.report.report),fullReview.hubOrigin));document.querySelector('.app-nav').append(back)}
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.body.scrollHeight})).observe(document.body);
 (async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;await listing(false,true);if(pushedReport)await open(pushedReport)}catch(e){error(e)}})();
 })();

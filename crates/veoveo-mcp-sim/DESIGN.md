@@ -21,7 +21,12 @@ against its digest. The explicitly selected URDF and stage must also be read and
 verified against their recorded digests. A mounted-library inventory or
 caller-supplied Artifact labels alone cannot establish a selected chassis. A
 report whose source is denied remains inspectable with generic robot/scene wording.
-There is no latest-source substitution or source permission inherited from a report. Completed station missions
+There is no latest-source substitution or source permission inherited from a report. A failed source projection names its sanitized component phase
+(scenario, robot, scene or binding), and the view offers Retry assets under fresh
+caller authority at the same recorded pins. A failed optional preview never
+invalidates already verified source links. Optional work is bounded separately
+and partial preview availability is explicit, rather than replacing the selection
+with a generic missing-data result. Completed station missions
 name A, B and dock and show elapsed simulation seconds. Failure and cancellation
 name the actual last accepted outcome and partial progress. Missing accepted observations are described as unknown physical work, never as
 proof that the world stayed unchanged.
@@ -329,3 +334,30 @@ no new Kubernetes device claim, provider or credential is introduced. The branch
 uses the installation's existing base policy, including caller-bound native Lore
 mount reads and ordinary Artifact calls. A measured missing capability fails
 closed and is resolved at its owner, not through a local source or identity fallback.
+
+## Reviewing a recording with native events
+
+The discoverable `ui://sim/runs` and `/apps/sim/runs` remain the review entry for
+all retained runs. When the report's video is independently readable, Review
+recording opens the same run's full review on Sim's SDK-declared authenticated app
+origin. This uses the SDK's top-level full-web-application exception: an opaque
+sandboxed App cannot hold that origin's session, and neither private attachment
+URLs nor whole video bytes are sent through its MCP bridge.
+
+The full review reuses the existing caller-authorized report, source-asset and
+native Axionomy projections and the same review/Studio components. It adds only
+read-only HTML and media GET/HEAD/range routes. There is no administrative API,
+media store, public grant or durable signed URL. The Hub verifies the app-origin
+session and forwards the current caller on each request. Each media range also
+reads the report and independently admits its linked video and frame-map Artifact.
+The native Artifact client obtains a fresh authorized download and streams only
+compressed bytes. Revoked member access fails closed even when a page stays open.
+
+The bounded retained frame map is hash-checked against the report. A selected
+observation seeks to the first captured physics step at or after its exact
+observed step, using that frame's recorded media time. The UI shows both times.
+An observation beyond a partial capture is explicitly unrecorded. Native event,
+exchange and account inspection stays alongside the player. Deep links identify
+the original report and selected native point; Back to Simulation returns to that
+same report in the discoverable App. Old and unsuccessful runs remain readable
+through the original review when media is absent or not currently authorized.

@@ -203,6 +203,8 @@ pub struct RunAssets {
     pub unavailable: Option<String>,
     pub controller: Option<AssetViewLink>,
     pub video: Option<AssetViewLink>,
+    #[serde(default)]
+    pub review_uri: Option<String>,
 }
 
 pub struct SimProvider;

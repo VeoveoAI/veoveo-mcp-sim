@@ -1,5 +1,5 @@
 //! One native SDK task route, declared once for dispatch and authorization.
-mod app;
+pub(crate) mod app;
 mod tasks;
 use crate::api::{
     InspectAssetsRequest, InspectHistoryRequest, InspectRunRequest, ListRunsRequest, RunCompleted,
@@ -44,10 +44,19 @@ static SETUP: LazyLock<McpServerSetup<SimContract>> =
 pub struct SimMcp {
     hub: url::Url,
     http: reqwest::Client,
+    app_origin: Option<String>,
 }
 impl SimMcp {
     pub fn new(hub: url::Url, http: reqwest::Client) -> Self {
-        Self { hub, http }
+        Self {
+            hub,
+            http,
+            app_origin: None,
+        }
+    }
+    pub fn with_app_origin(mut self, origin: Option<String>) -> Self {
+        self.app_origin = origin;
+        self
     }
     fn reader(
         &self,
@@ -68,6 +77,7 @@ pub struct SimContract;
 static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
     use veoveo_mcp_artifact::contract::ArtifactPermission;
     let routes = Routes::<SimMcp>::builder(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"))
+        .app_origin(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"))
         .calls_hub()
         .uses(veoveo_mcp_thumb::contract::ThumbPermission::ThumbnailsRead.name())
         .uses(veoveo_mcp_usd::contract::UsdPermission::StagesRead.name())
@@ -86,7 +96,13 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
         .tool::<InspectAssetsRequest, _, _>(
             "Establish this report's selected robot and scene through exact caller-authorized source/digest checks, and independently authorize their source-owned previews. A report alone grants none of its source or preview members.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
-            |domain, request, context| async move { let reader = domain.reader(&context)?; crate::assets::inspect(request, context, reader).await },
+            |domain, request, context| async move {
+                let reader = domain.reader(&context)?;
+                let report = request.report;
+                let mut result = crate::assets::inspect(request, context, reader).await?;
+                if result.video.is_some() { result.review_uri=domain.app_origin.map(|origin| format!("{origin}/review/{report}")); }
+                Ok::<_,veoveo_hub_sdk::hosting::ToolError>(result)
+            },
         )
         .tool::<InspectHistoryRequest, _, _>(
             "Inspect the actual native Axionomy history tree, exchanges and account changes from a report's independently caller-authorized semantic snapshot, verified against its recorded digest and point.",

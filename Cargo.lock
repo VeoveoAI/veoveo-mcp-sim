@@ -4809,6 +4809,7 @@ dependencies = [
  "axionomy-engine",
  "axionomy-store",
  "axionomy-studio-api",
+ "axum",
  "base64 0.22.1",
  "clap",
  "hex",

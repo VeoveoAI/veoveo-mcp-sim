@@ -1,5 +1,5 @@
 // Sim's read-only adapter. All tree, exchange, quantity and ledger components are native Studio.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { HistoryTree } from './native/HistoryTree';
 import { branchesOf, parsePoint } from './native/packageTree';
@@ -14,25 +14,30 @@ import type { PackageView, HistoriesView } from './native/packageEngine';
 type Evidence = {
   report: string; snapshot: string; snapshotSha256: string; snapshotBytes: number;
   engineRevision: string; document: ViewDocument; package: PackageView;
-  histories: HistoriesView; point: string; recordedPoint: string; ancestors: string[];
+  histories: HistoriesView; point: string; recordedPoint: string; ancestors: string[]; focusStep?: number;
 };
 const roots = new WeakMap<HTMLElement, Root>();
+const selectors = new WeakMap<HTMLElement, (step:number)=>void>();
+type SelectedStep = {step:number;point:string;rate?:string};
+export function choose(container:HTMLElement,step:number){selectors.get(container)?.(step)}
 
-export function show(container: HTMLElement, data: Evidence, choosePoint: (point: string) => void) {
+export function show(container: HTMLElement, data: Evidence, choosePoint: (point: string) => void, onStep?: (step:SelectedStep)=>void) {
   const head = parsePoint(data.point);
   if (!Number.isSafeInteger(head.step) || data.document.frames.length !== head.step || data.ancestors.length !== head.step + 1) throw Error('Native document does not reach the recorded point');
   let root=roots.get(container);
   if(!root){root=createRoot(container);roots.set(container,root)}
-  root.render(<Viewer key={`${data.report}:${data.point}`} evidence={data} choosePoint={choosePoint} />);
+  root.render(<Viewer key={`${data.report}:${data.point}`} evidence={data} choosePoint={choosePoint} onStep={onStep} register={select=>selectors.set(container,select)} />);
 }
 export function close(container: HTMLElement) {
-  roots.get(container)?.unmount(); roots.delete(container);
+  roots.get(container)?.unmount(); roots.delete(container); selectors.delete(container);
 }
 
-function Viewer({ evidence, choosePoint }: { evidence: Evidence; choosePoint: (point: string) => void }) {
+function Viewer({ evidence, choosePoint, onStep, register }: { evidence: Evidence; choosePoint: (point: string) => void; onStep?:(step:SelectedStep)=>void; register:(select:(step:number)=>void)=>void }) {
   const doc=evidence.document, head=parsePoint(evidence.point);
-  const [step,setStep]=useState(Math.min(2,head.step));
+  const [step,setStep]=useState(evidence.focusStep??Math.min(2,head.step));
   const [pinned,setPinned]=useState<Subject[]>([]);
+  useEffect(()=>{register(at=>{if(Number.isSafeInteger(at)&&at>=0&&at<=head.step)setStep(at)})},[register,head.step]);
+  useEffect(()=>{onStep?.({step,point:evidence.ancestors[step],rate:step?doc.frames[step-1].exchange.rate.key:undefined})},[step,evidence,onStep,doc]);
   const current=step===0?doc.initial:doc.frames[step-1].after;
   const before=step>0?(step===1?doc.initial:doc.frames[step-2].after):undefined;
   const frame=step>0?doc.frames[step-1]:undefined;

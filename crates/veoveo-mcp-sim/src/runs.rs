@@ -167,7 +167,7 @@ pub async fn inspect(
     inspect_report(request.report, &artifacts).await
 }
 
-async fn inspect_report(
+pub(crate) async fn inspect_report(
     report: veoveo_mcp_artifact::contract::ArtifactId,
     artifacts: &ArtifactClient,
 ) -> Result<RunInspection, ToolError> {

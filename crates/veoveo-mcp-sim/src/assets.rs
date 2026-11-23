@@ -12,6 +12,27 @@ use rmcp::{RoleServer, service::RequestContext};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
+
+#[derive(Debug, thiserror::Error)]
+#[error("asset source phase failed")]
+struct SelectionPhase(&'static str);
+fn failure_phase(error: &anyhow::Error) -> &'static str {
+    error
+        .downcast_ref::<SelectionPhase>()
+        .map(|phase| phase.0)
+        .unwrap_or("binding")
+}
+fn source_message(phase: &str) -> String {
+    let component = match phase {
+        "scenario" => "The scenario source",
+        "robot" => "The robot source",
+        "scene" => "The scene source",
+        _ => "The recorded source binding",
+    };
+    format!(
+        "{component} could not be read and verified for this request. Retry assets to check current access at the same recorded revision."
+    )
+}
 use veoveo_hub_sdk::hosting::{ClientContext, ToolError};
 use veoveo_mcp_artifact::{
     client::ArtifactClient,
@@ -73,6 +94,14 @@ pub async fn inspect(
         context,
     )
     .await?;
+    inspect_report(report, reader, &artifacts).await
+}
+
+pub(crate) async fn inspect_report(
+    report: crate::api::RunInspection,
+    reader: Reader,
+    artifacts: &ArtifactClient,
+) -> Result<RunAssets, ToolError> {
     let controller =
         serde_json::from_value::<ArtifactId>(report.document["controller"]["artifact"].clone())
             .ok();
@@ -84,29 +113,47 @@ pub async fn inspect(
     let (selection, controller, video) = tokio::join!(
         tokio::time::timeout(
             Duration::from_secs(30),
-            selected(&report.document, &reader, &artifacts)
+            selected(&report.document, &reader, artifacts)
         ),
         async {
             if let Some(id) = controller {
-                artifact_link(&artifacts, id, None).await.ok()
+                artifact_link(artifacts, id, None).await.ok()
             } else {
                 None
             }
         },
         async {
             if let Some(id) = video {
-                artifact_link(&artifacts, id, None).await.ok()
+                artifact_link(artifacts, id, None).await.ok()
             } else {
                 None
             }
         },
     );
-    let selection = selection.ok().and_then(Result::ok);
+    let (selection, unavailable) = match selection {
+        Ok(Ok((selection, issues))) => (
+            Some(selection),
+            (!issues.is_empty()).then(|| issues.join(" ")),
+        ),
+        Ok(Err(error)) => {
+            let phase = failure_phase(&error);
+            tracing::warn!(phase, "run asset source projection failed");
+            (None, Some(source_message(phase)))
+        }
+        Err(_) => {
+            tracing::warn!(
+                phase = "source-projection",
+                "run asset read exceeded its request bound"
+            );
+            (None,Some("Asset reads did not finish for this request. Retry assets at the same recorded revision.".into()))
+        }
+    };
     Ok(RunAssets {
-        unavailable: selection.is_none().then(|| "Selected source assets are unavailable, changed or not readable by the caller. Physical observations remain inspectable.".into()),
+        unavailable,
         selection,
         controller,
         video,
+        review_uri: None,
     })
 }
 
@@ -122,7 +169,7 @@ async fn selected(
     report: &Value,
     reader: &Reader,
     artifacts: &ArtifactClient,
-) -> Result<VerifiedRunSelection> {
+) -> Result<(VerifiedRunSelection, Vec<String>)> {
     let files: Vec<InputFile> = serde_json::from_value(report["inputs"]["files"].clone())?;
     ensure!(
         files.len() <= 4096,
@@ -164,28 +211,56 @@ async fn selected(
             && scenario_input.source_path == path,
         "scenario is not the recorded project input"
     );
-    let bytes = reader.verified_input(scenario_input).await?;
+    let bytes = reader
+        .verified_input(scenario_input)
+        .await
+        .context(SelectionPhase("scenario"))?;
     ensure!(
         bytes.len() <= 128 * 1024,
         "scenario exceeds read-only projection bound"
     );
-    let scenario: Scenario = serde_json::from_slice(&bytes)?;
+    let scenario: Scenario = serde_json::from_slice(&bytes).context(SelectionPhase("scenario"))?;
     safe_relative(&scenario.mission_package)?;
     let robot = file(&files, &scenario.robot_asset)?;
     let scene = file(&files, &scenario.scene)?;
     // A report grants neither source. Check each selected input independently.
-    let (robot_bytes, scene_bytes) =
-        tokio::try_join!(reader.verified_input(robot), reader.verified_input(scene))?;
+    let (robot_bytes, scene_bytes) = tokio::try_join!(
+        async {
+            reader
+                .verified_input(robot)
+                .await
+                .context(SelectionPhase("robot"))
+        },
+        async {
+            reader
+                .verified_input(scene)
+                .await
+                .context(SelectionPhase("scene"))
+        },
+    )?;
     ensure!(
         robot_bytes.len() <= 2 * 1024 * 1024 && !scene_bytes.is_empty(),
         "invalid selected source sizes"
     );
     let mut robot_asset = reference(robot)?;
     let mut scene_asset = reference(scene)?;
-    let scene_picture = scene_presentation(reader, artifacts, scene, &files, &mut scene_asset)
-        .await
-        .ok()
-        .flatten();
+    let mut issues = Vec::new();
+    let scene_picture = match tokio::time::timeout(
+        Duration::from_secs(8),
+        scene_presentation(reader, artifacts, scene, &files, &mut scene_asset),
+    )
+    .await
+    {
+        Ok(Ok(picture)) => picture,
+        _ => {
+            tracing::info!(
+                phase = "scene-preview",
+                "optional scene preview unavailable"
+            );
+            issues.push("The native stage preview is unavailable for this request. Verified source links remain usable.".into());
+            None
+        }
+    };
     let mission_name = scenario
         .display_name
         .filter(|name| !name.trim().is_empty() && name.len() <= 128)
@@ -217,34 +292,55 @@ async fn selected(
         presentation_revision: None,
         scene_thumbnail_data_uri: scene_picture,
     };
-    if let Ok((presentation, revision)) = presentation(reader, robot, &files).await {
-        robot_asset.name = presentation.display_name;
-        selection.robot = robot_asset;
-        selection.presentation_revision = Some(revision);
-        if let Some(preview) = presentation.preview {
-            let (thumbnail, model) = tokio::join!(
-                async {
-                    if let Some(image) = preview.thumbnail {
-                        thumbnail(artifacts, image).await.ok()
-                    } else {
-                        None
-                    }
-                },
-                async {
-                    if let Some(model) = preview.model {
-                        artifact_link(artifacts, model.artifact_id, Some(&model.name))
-                            .await
-                            .ok()
-                    } else {
-                        None
-                    }
-                },
-            );
-            selection.thumbnail_data_uri = thumbnail;
-            selection.model = model;
+    let optional_robot = async {
+        if let Ok((presentation, revision)) = presentation(reader, robot, &files).await {
+            robot_asset.name = presentation.display_name;
+            selection.robot = robot_asset;
+            selection.presentation_revision = Some(revision);
+            if let Some(preview) = presentation.preview {
+                let wanted_thumbnail = preview.thumbnail.is_some();
+                let wanted_model = preview.model.is_some();
+                let (thumbnail, model) = tokio::join!(
+                    async {
+                        if let Some(image) = preview.thumbnail {
+                            thumbnail(artifacts, image).await.ok()
+                        } else {
+                            None
+                        }
+                    },
+                    async {
+                        if let Some(model) = preview.model {
+                            artifact_link(artifacts, model.artifact_id, Some(&model.name))
+                                .await
+                                .ok()
+                        } else {
+                            None
+                        }
+                    },
+                );
+                if wanted_thumbnail && thumbnail.is_none() {
+                    issues.push("The robot thumbnail is unavailable for this request.".into());
+                }
+                if wanted_model && model.is_none() {
+                    issues.push("The model preview is unavailable for this request.".into());
+                }
+                selection.thumbnail_data_uri = thumbnail;
+                selection.model = model;
+            }
         }
+    };
+    if tokio::time::timeout(Duration::from_secs(8), optional_robot)
+        .await
+        .is_err()
+    {
+        tracing::info!(
+            phase = "robot-preview",
+            "optional robot preview unavailable"
+        );
+        issues.push("The robot preview did not finish for this request. Verified source links remain usable.".into());
     }
-    Ok(selection)
+
+    Ok((selection, issues))
 }
 
 fn reference(input: &InputFile) -> Result<VerifiedAsset> {
@@ -545,6 +641,21 @@ mod tests {
     fn input(model: &str, file: &str, digest: &str) -> InputFile {
         serde_json::from_value(json!({"logicalPath":format!("library/robots/vendor/{model}/{file}"),"source":{"repository":"ab".repeat(16),"revision":"cd".repeat(32),"path":"/"},"sourcePath":format!("robots/vendor/{model}/{file}"),"address":"recorded-address","sha256":digest.repeat(32),"size":1})).unwrap()
     }
+    #[test]
+    fn source_failures_name_a_safe_component_without_leaking_provider_text() {
+        let error =
+            anyhow::anyhow!("private URL and opaque identifiers").context(SelectionPhase("robot"));
+        assert_eq!(failure_phase(&error), "robot");
+        let message = source_message(failure_phase(&error));
+        assert!(message.contains("robot source"));
+        assert!(!message.contains("private URL"));
+        assert!(!message.contains("opaque identifiers"));
+        assert_eq!(
+            failure_phase(&anyhow::anyhow!("invalid binding")),
+            "binding"
+        );
+    }
+
     #[test]
     fn selected_model_is_explicit_and_names_are_not_universally_go2() {
         assert_eq!(human_name("a1.urdf"), "A1");

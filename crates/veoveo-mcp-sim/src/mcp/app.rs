@@ -12,24 +12,25 @@ pub fn uri() -> AppUri {
     AppUri::parse(URI).expect("Simulation App URI")
 }
 
-fn document() -> std::io::Result<AppHtml> {
-    AppHtml::new(
-        DOCUMENT
-            .replace(
-                "<!--SIM_HISTORY_STYLE-->",
-                &format!(
-                    "<style>{}</style>",
-                    include_str!("../../assets/history.css")
-                ),
-            )
-            .replace(
-                "<!--SIM_HISTORY_SCRIPT-->",
-                &format!(
-                    "<script>{}</script>",
-                    include_str!("../../assets/history.js")
-                ),
+pub(crate) fn source_document() -> String {
+    DOCUMENT
+        .replace(
+            "<!--SIM_HISTORY_STYLE-->",
+            &format!(
+                "<style>{}</style>",
+                include_str!("../../assets/history.css")
             ),
-    )
+        )
+        .replace(
+            "<!--SIM_HISTORY_SCRIPT-->",
+            &format!(
+                "<script>{}</script>",
+                include_str!("../../assets/history.js")
+            ),
+        )
+}
+fn document() -> std::io::Result<AppHtml> {
+    AppHtml::new(source_document())
 }
 
 pub fn register(routes: RoutesBuilder<SimMcp>) -> RoutesBuilder<SimMcp> {

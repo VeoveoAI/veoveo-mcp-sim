@@ -11,6 +11,7 @@ repository = "https://github.com/VeoveoAI/veoveo-mcp-sim"
 publish = false
 
 [workspace.dependencies]
+axum = "=0.8.9"
 base64 = "0.22.1"
 axionomy = { git = "https://github.com/BiomaAI/axionomy", rev = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54" }
 axionomy-engine = { git = "https://github.com/BiomaAI/axionomy", rev = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54" }

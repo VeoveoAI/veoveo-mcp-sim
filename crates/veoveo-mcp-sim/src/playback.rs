@@ -1,0 +1,372 @@
+//! Native app-origin read-only review and current-caller compressed media ranges.
+use crate::{
+    admission::{Reader, digest},
+    api::RunInspection,
+};
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Extension, Router,
+    body::Body,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::AsyncReadExt as _;
+use veoveo_hub_sdk::{
+    HubInternalIdentity,
+    hosting::{ForwardedBearer, ServerCalls},
+};
+use veoveo_mcp_artifact::{
+    client::ArtifactClient,
+    contract::{ArtifactId, ArtifactRecord, ArtifactState, ReadArtifact},
+};
+
+const MAP_LIMIT: u64 = 16 * 1024 * 1024;
+const VIDEO_LIMIT: u64 = 96 * 1024 * 1024;
+#[derive(Clone)]
+struct Service {
+    hub: url::Url,
+    http: reqwest::Client,
+}
+pub(crate) fn routes(hub: url::Url, http: reqwest::Client) -> Router {
+    Router::new()
+        .route("/review/{report}", get(review))
+        .route("/review/{report}/video", get(video))
+        .with_state(Service { hub, http })
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    point: Option<String>,
+}
+fn refused() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        [(header::CACHE_CONTROL, "private, no-store")],
+        "This run or its recording is unavailable or not readable by the current caller.",
+    )
+        .into_response()
+}
+fn client(
+    calls: &ServerCalls,
+    identity: &HubInternalIdentity,
+    bearer: &ForwardedBearer,
+    http: &reqwest::Client,
+) -> Result<ArtifactClient> {
+    Ok(ArtifactClient::new(
+        calls.for_request(identity, bearer)?,
+        http.clone(),
+    ))
+}
+async fn review(
+    State(service): State<Service>,
+    Path(id): Path<String>,
+    Query(selection): Query<Selection>,
+    Extension(identity): Extension<HubInternalIdentity>,
+    Extension(bearer): Extension<ForwardedBearer>,
+    Extension(calls): Extension<ServerCalls>,
+) -> Response {
+    let result = async {
+        let id = ArtifactId::parse(id)?;
+        let artifacts = client(&calls, &identity, &bearer, &service.http)?;
+        let report = crate::runs::inspect_report(id, &artifacts).await
+            .map_err(|_| anyhow::anyhow!("report refused"))?;
+        let reader = Reader::new(service.hub.clone(), service.http.clone(),
+            calls.for_request(&identity, &bearer)?, identity.profile.clone());
+        let selected_point = selection.point;
+        ensure!(selected_point.as_ref().is_none_or(|point|point.len()<=160), "native point exceeds bound");
+        let (assets, history, media) = tokio::join!(
+            crate::assets::inspect_report(report.clone(), reader, &artifacts),
+            crate::history::inspect_report(report.clone(), None, &artifacts),
+            recording(&report, &artifacts),
+        );
+        let history = history.ok();
+        let focus_step = selected_point.as_ref().and_then(|point|
+            history.as_ref()?.ancestors.iter().position(|at| at == point));
+        ensure!(selected_point.is_none() || history.is_none() || focus_step.is_some(), "selected point not on recorded trajectory");
+        let bootstrap = json!({"report":report,"assets":assets.ok(),"history":history,
+            "media":media.ok(),"focusNativeStep":focus_step,
+            "hubOrigin":service.hub.origin().ascii_serialization()});
+        let payload = serde_json::to_string(&bootstrap)?.replace('<', "\\u003c");
+        ensure!(payload.len() <= 8 * 1024 * 1024, "review exceeds bounded projection");
+        let html = crate::mcp::app::source_document()
+            .replace("img-src data:", "img-src data:; media-src 'self'")
+            .replacen("<head>", &format!("<head><script id=\"sim-review-data\" type=\"application/json\">{payload}</script>"), 1);
+        Ok::<_, anyhow::Error>(([
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src 'self'; base-uri 'none'; frame-ancestors 'none'"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ], html).into_response())
+    }.await;
+    result.unwrap_or_else(|_| {
+        tracing::warn!(phase = "recording-review", "recording review refused");
+        refused()
+    })
+}
+
+fn members(report: &RunInspection) -> Result<(ArtifactId, ArtifactId)> {
+    Ok((
+        serde_json::from_value(report.document["outputs"]["video"]["artifact"].clone())?,
+        serde_json::from_value(report.document["outputs"]["frameTimeMap"]["artifact"].clone())?,
+    ))
+}
+async fn member(artifacts: &ArtifactClient, id: ArtifactId, limit: u64) -> Result<ArtifactRecord> {
+    let entry = artifacts
+        .calls()
+        .read(ReadArtifact { artifact: id })
+        .await?;
+    ensure!(
+        entry.artifact.state == ArtifactState::Available
+            && entry
+                .artifact
+                .size
+                .as_ref()
+                .is_some_and(|size| size.bytes() > 0 && size.bytes() <= limit),
+        "recording member unavailable"
+    );
+    Ok(entry.artifact)
+}
+async fn recording(report: &RunInspection, artifacts: &ArtifactClient) -> Result<Value> {
+    let (video, map) = members(report)?;
+    let video_record = member(artifacts, video, VIDEO_LIMIT).await?;
+    member(artifacts, map, MAP_LIMIT).await?;
+    let downloaded = artifacts.download(map).await?;
+    ensure!(
+        downloaded.length.is_none_or(|size| size <= MAP_LIMIT),
+        "frame map exceeds bound"
+    );
+    let mut bytes = Vec::new();
+    downloaded
+        .body
+        .into_reader()
+        .take(MAP_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    ensure!(
+        bytes.len() as u64 <= MAP_LIMIT
+            && report.document["outputs"]["frameTimeMap"]["sha256"]
+                == serde_json::to_value(digest(&bytes))?,
+        "frame map binding differs"
+    );
+    let frames = frame_times(&bytes)?;
+    let observations = report
+        .document
+        .pointer("/physical/mission/observations")
+        .and_then(Value::as_array)
+        .context("physical observations missing")?;
+    let dt = report
+        .document
+        .pointer("/physical/mission/physicsDtNs")
+        .and_then(Value::as_u64)
+        .context("physics clock missing")?;
+    let mut step = 0_u64;
+    let mut cues = Vec::new();
+    for observation in observations {
+        step = step
+            .checked_add(
+                observation["completedPhysicsSteps"]
+                    .as_u64()
+                    .context("observation steps missing")?,
+            )
+            .context("clock overflow")?;
+        let frame = frames.iter().find(|frame| frame.0 >= step);
+        cues.push(json!({"sequence":observation["sequence"],"waypoint":observation["waypoint"],"outcome":observation["outcome"],
+            "observedPhysicsStep":step,"observedTimeSeconds":step as f64*dt as f64/1e9,
+            "capturedPhysicsStep":frame.map(|frame|frame.0),"videoTimeSeconds":frame.map(|frame|frame.1),
+            "capturedTimeSeconds":frame.map(|frame|frame.0 as f64*dt as f64/1e9)}));
+    }
+    Ok(json!({"video":format!("/review/{}/video",report.report),
+        "videoArtifact":video,"frameTimeMapArtifact":map,"videoBytes":video_record.size.map(|size|size.bytes()),
+        "cues":cues}))
+}
+
+fn frame_times(bytes: &[u8]) -> Result<Vec<(u64, f64)>> {
+    let mut result = Vec::new();
+    for (index, line) in std::str::from_utf8(bytes)?.lines().enumerate() {
+        ensure!(
+            index < 24_001 && line.len() <= 16 * 1024,
+            "frame map exceeds bounds"
+        );
+        let value: Value = serde_json::from_str(line)?;
+        let step = value["physicsStep"]
+            .as_u64()
+            .context("frame step missing")?;
+        ensure!(step <= 240_000, "frame step exceeds recording bound");
+        let time = value["videoTimeSeconds"]
+            .as_f64()
+            .filter(|time| time.is_finite() && *time >= 0.)
+            .context("frame media time missing")?;
+        ensure!(
+            value["frame"].as_u64() == Some(index as u64)
+                && result
+                    .last()
+                    .is_none_or(|(previous, prior)| step > *previous && time > *prior),
+            "frame map is not monotonic"
+        );
+        result.push((step, time));
+    }
+    ensure!(!result.is_empty(), "frame map is empty");
+    Ok(result)
+}
+
+async fn video(
+    State(service): State<Service>,
+    Path(id): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    Extension(identity): Extension<HubInternalIdentity>,
+    Extension(bearer): Extension<ForwardedBearer>,
+    Extension(calls): Extension<ServerCalls>,
+) -> Response {
+    let result = async {
+        let artifacts = client(&calls, &identity, &bearer, &service.http)?;
+        let report = crate::runs::inspect_report(ArtifactId::parse(id)?, &artifacts)
+            .await
+            .map_err(|_| anyhow::anyhow!("report refused"))?;
+        let (video, map) = members(&report)?;
+        // Both linked products require current grants on every media request,
+        // including HEAD/ranges after the original review page was rendered.
+        member(&artifacts, map, MAP_LIMIT).await?;
+        let record = member(&artifacts, video, VIDEO_LIMIT).await?;
+        ensure!(
+            record.media_type.as_str() == "video/mp4",
+            "recording is not MP4"
+        );
+        let size = record.size.context("video size missing")?.bytes();
+        let range = match byte_range(&headers, size) {
+            Ok(range) => range,
+            Err(_) => {
+                return Ok((
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    [
+                        (header::CONTENT_RANGE, format!("bytes */{size}")),
+                        (header::CACHE_CONTROL, "private, no-store".into()),
+                    ],
+                )
+                    .into_response());
+            }
+        };
+        let (first, last) = range.unwrap_or((0, size - 1));
+        let body = if method == Method::HEAD {
+            Body::empty()
+        } else {
+            let download = artifacts.download(video);
+            let download = if range.is_some() {
+                download.range(first..=last)
+            } else {
+                download
+            };
+            let downloaded = download.await?;
+            ensure!(
+                downloaded
+                    .length
+                    .is_none_or(|length| length == last - first + 1),
+                "video range length differs"
+            );
+            Body::from_stream(downloaded.body)
+        };
+        let mut response = Response::new(body);
+        *response.status_mut() = if range.is_some() {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        };
+        let output = response.headers_mut();
+        output.insert(header::CONTENT_TYPE, "video/mp4".parse()?);
+        output.insert(
+            header::CONTENT_LENGTH,
+            (last - first + 1).to_string().parse()?,
+        );
+        output.insert(header::ACCEPT_RANGES, "bytes".parse()?);
+        output.insert(header::CACHE_CONTROL, "private, no-store".parse()?);
+        output.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse()?);
+        if range.is_some() {
+            output.insert(
+                header::CONTENT_RANGE,
+                format!("bytes {first}-{last}/{size}").parse()?,
+            );
+        }
+        Ok::<_, anyhow::Error>(response)
+    }
+    .await;
+    result.unwrap_or_else(|_| {
+        tracing::warn!(phase = "recording-range", "recording range refused");
+        refused()
+    })
+}
+fn byte_range(headers: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>> {
+    ensure!(size > 0, "empty video");
+    let values = headers.get_all(header::RANGE).iter().collect::<Vec<_>>();
+    if values.is_empty() {
+        return Ok(None);
+    }
+    ensure!(values.len() == 1, "multiple ranges");
+    let range = values[0]
+        .to_str()?
+        .strip_prefix("bytes=")
+        .context("range unit unsupported")?;
+    let (first, last) = range.split_once('-').context("range malformed")?;
+    ensure!(!range.contains(','), "multiple ranges");
+    let result = if first.is_empty() {
+        let count = last.parse::<u64>()?;
+        ensure!(count > 0, "empty suffix");
+        (size.saturating_sub(count), size - 1)
+    } else {
+        let first = first.parse::<u64>()?;
+        let last = if last.is_empty() {
+            size - 1
+        } else {
+            last.parse::<u64>()?.min(size - 1)
+        };
+        (first, last)
+    };
+    ensure!(
+        result.0 <= result.1 && result.0 < size,
+        "unsatisfiable range"
+    );
+    Ok(Some(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sampled_clock_uses_first_available_frame_without_interpolation() {
+        // Synthetic frame telemetry only, not a rendered video fixture.
+        let bytes=b"{\"frame\":0,\"physicsStep\":1290,\"videoTimeSeconds\":6.45}\n{\"frame\":1,\"physicsStep\":1300,\"videoTimeSeconds\":6.5}";
+        let frames = frame_times(bytes).unwrap();
+        assert_eq!(
+            frames.iter().find(|frame| frame.0 >= 1296),
+            Some(&(1300, 6.5))
+        );
+        assert!(frames.iter().find(|frame| frame.0 >= 1301).is_none());
+    }
+    #[test]
+    fn native_media_ranges_are_bounded_and_single() {
+        for (text, expected) in [
+            ("bytes=2-4", Some((2, 4))),
+            ("bytes=7-", Some((7, 9))),
+            ("bytes=-3", Some((7, 9))),
+            ("bytes=2-99", Some((2, 9))),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, text.parse().unwrap());
+            assert_eq!(byte_range(&headers, 10).unwrap(), expected);
+        }
+        for text in [
+            "bytes=10-",
+            "bytes=4-2",
+            "bytes=-0",
+            "bytes=0-1,3-4",
+            "items=0-2",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, text.parse().unwrap());
+            assert!(byte_range(&headers, 10).is_err());
+        }
+    }
+}

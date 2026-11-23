@@ -116,6 +116,15 @@ async fn serve(
     let domain = SimMcp::new(
         args.hub_issuer.clone().context("Hub issuer is required")?,
         http.clone(),
+    )
+    .with_app_origin(
+        registration
+            .app_origin()
+            .map(|origin| origin.as_str().to_owned()),
+    );
+    let playback = crate::playback::routes(
+        args.hub_issuer.clone().context("Hub issuer is required")?,
+        http.clone(),
     );
     let hosted = HostedServer::for_domain::<SimMcp>()
         .deployment(deployment, args.allow_loopback_hosts)?
@@ -125,6 +134,8 @@ async fn serve(
             Hosted::new(domain.clone()).with_tasks(DurableTasks::tasks_only(tasks.clone()))
         })
         .calls(calls)
+        .app_origin(registration.app_origin().cloned())
+        .authenticated_routes(playback)
         .readiness(move || {
             let instance = ready_instance.clone();
             async move { !instance.is_lost() }

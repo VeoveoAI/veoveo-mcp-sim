@@ -30,8 +30,16 @@ pub async fn inspect(
         context,
     )
     .await?;
+    inspect_report(report, request.point, &artifacts).await
+}
+
+pub(crate) async fn inspect_report(
+    report: crate::api::RunInspection,
+    selected_point: Option<String>,
+    artifacts: &ArtifactClient,
+) -> Result<RunHistory, ToolError> {
     let (snapshot, expected, recorded) = binding(&report.document)?;
-    let point = match request.point {
+    let point = match selected_point {
         Some(point) => point
             .parse::<axionomy_studio_api::PointId>()
             .map_err(|_| refused("invalid native semantic point"))?
