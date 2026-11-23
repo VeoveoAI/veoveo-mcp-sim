@@ -79,6 +79,49 @@ pub struct RunCompleted {
     pub mission_outcome: String,
 }
 
+/// A page of caller-visible retained report candidates, not a Task listing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = RunListing, name = "list_runs")]
+pub struct ListRunsRequest {
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = RunInspection, name = "inspect_run")]
+pub struct InspectRunRequest {
+    pub report: ArtifactId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
+#[serde(rename_all = "camelCase")]
+pub struct RunListing {
+    pub reports: Vec<RunCandidate>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCandidate {
+    pub report: ArtifactId,
+    pub name: String,
+    pub created_at: String,
+    pub task_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
+#[serde(rename_all = "camelCase")]
+pub struct RunInspection {
+    pub report: ArtifactId,
+    pub name: String,
+    pub sha256: Digest,
+    /// Actual retained report, with exact economic quantities represented as strings.
+    pub document: serde_json::Value,
+    pub replay_arguments: RunRequest,
+}
+
 pub struct SimProvider;
 impl ProviderContract for SimProvider {
     fn slug() -> ServerSlug {

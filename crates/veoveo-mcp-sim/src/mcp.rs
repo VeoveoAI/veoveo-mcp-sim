@@ -1,6 +1,10 @@
 //! One native SDK task route, declared once for dispatch and authorization.
+mod app;
 mod tasks;
-use crate::api::{RunCompleted, RunRequest, SimPermission, SimProvider, SimScope};
+use crate::api::{
+    InspectRunRequest, ListRunsRequest, RunCompleted, RunRequest, SimPermission, SimProvider,
+    SimScope,
+};
 use rmcp::{
     ErrorData, RoleServer,
     model::{ClientCapabilities, ServerCapabilities, ServerConfig},
@@ -10,6 +14,8 @@ use std::sync::{LazyLock, OnceLock};
 pub use tasks::SimTasks;
 use veoveo_hub_sdk::{
     PublicDeployment,
+    apps::UiVisibility,
+    calls::ToolCall as _,
     definition::Product,
     docs::ServerDocs,
     hosting::{DomainServer, RoutePolicy, Routes},
@@ -40,17 +46,39 @@ pub struct SimContract;
 
 static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
     use veoveo_mcp_artifact::contract::ArtifactPermission;
-    Routes::<SimMcp>::builder(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"))
+    let routes = Routes::<SimMcp>::builder(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"))
         .calls_hub()
         .uses(ArtifactPermission::ArtifactsRead.name())
         .uses(ArtifactPermission::ArtifactsWrite.name())
+        .tool::<ListRunsRequest, _, _>(
+            "Discover caller-readable retained Sim reports through Artifact's native paginated collection. A report's historical Task ID is provenance, not an active Task handle.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
+            |_, request, context| async move { crate::runs::list(request, context).await },
+        )
+        .tool::<InspectRunRequest, _, _>(
+            "Open a caller-readable retained Sim report, validate its producer and pinned replay contract, and inspect actual accepted observations and outcomes. Referenced outputs require their own access.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
+            |_, request, context| async move { crate::runs::inspect(request, context).await },
+        )
         .task::<RunRequest, _, _>(
             "Run the finite Go2 mission from an exact caller-authorized project and controller as a Task. Retained reports are Artifact products; use native Task methods for progress and cancellation.",
             RoutePolicy::permission(SimPermission::RunsRun).expect("simulation run permission"),
             |_, _, _: RequestContext<RoleServer>| async move {
                 Err::<Product<RunCompleted>, _>(ErrorData::missing_required_client_capability(ClientCapabilities::builder().enable_tasks().build()).into())
             },
-        ).build()
+        )
+        ;
+    app::register(routes)
+        .app_tools(
+            &app::uri(),
+            &[
+                ListRunsRequest::TOOL,
+                InspectRunRequest::TOOL,
+                RunRequest::TOOL,
+            ],
+            &[UiVisibility::Model, UiVisibility::App],
+        )
+        .build()
 });
 
 impl DomainServer for SimMcp {
@@ -85,6 +113,7 @@ impl McpServerContract for SimContract {
             .enable_resources()
             .enable_completions()
             .build();
+        veoveo_hub_sdk::apps::extend_capabilities(&mut capabilities);
         capabilities.extensions.get_or_insert_default().insert(
             rmcp::model::TASKS_EXTENSION_ID.to_owned(),
             rmcp::model::JsonObject::new(),

@@ -74,6 +74,45 @@ checkpoint/observation/action contract, seeds and output Artifact IDs. Source pi
 establish traceability, not bitwise GPU replay. Synthetic unit observations prove
 the adapter's semantic and fencing behavior only.
 
+## Simulation Runs App
+
+`ui://sim/runs` is this server's discoverable MCP App. Its self-contained
+image-owned HTML uses the SDK bridge and talks only to Sim. Typed `list_runs`
+and `inspect_run` query tools are App-visible and model-visible, following the
+existing USD list/inspect pattern. Both require `sim.runs.read`. The existing
+Task-based `run` is linked to the same App for an explicit Run again action.
+Only Tasks started by that open App are polled or cancelled there. Historical
+report Task IDs are provenance, not App-owned operational handles.
+
+Discovery reads Artifact's native caller-authorized `simulation-` name-prefix
+collection with its own opaque continuation cursor. This is a bounded page of
+candidate retained reports, not a second registry or a claim that Tasks are an
+archive. A page can contain no reports and still have a continuation. The App
+shows outcomes after opening a report. Each open independently reauthorizes the
+report through the request-bound Artifact client, downloads at most 2 MiB, and
+checks the native Artifact producer, report format, original local Task ID and
+replay argument structure. Caller-supplied metadata alone does not prove Sim
+production or qualification. Reports produced by another server are rejected.
+Original cancellation reports may have no Task in their Artifact provenance
+because the incoming owner's cancellation request retained them with its current
+authority. Their original local Task ID remains in the report and metadata.
+
+The selected report exposes accepted observations, outcome and infrastructure
+failures separately, exact input/runtime pins, retained member IDs and replay
+arguments. Report visibility never grants its referenced snapshot, log, controller
+or Lore inputs. Opening a member must authorize it again. No signed download URL
+or bearer reaches the browser. JSON integers outside the browser's exact range
+are refused rather than silently rounded. Exact native economic quantities remain
+strings. Run again submits the report's typed pinned arguments to the existing
+Task route, whose ordinary admission rechecks current source and controller access.
+It starts a new finite mission, not physical resumption.
+
+Native snapshot/history inspection is a subsequent increment of this same App.
+It must authorize and verify the selected snapshot's recorded digest and use
+native Engine/Store history and view generation with the original native Studio
+components. It may not fabricate history from report observations or introduce
+an Axionomy service, browser database authority or parallel semantic schema.
+
 ## Admission and execution wiring
 
 The run request names a project repository/branch or exact revision and a controller

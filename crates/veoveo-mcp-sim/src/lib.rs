@@ -20,6 +20,8 @@ pub mod mcp;
 #[cfg(feature = "server")]
 mod retention;
 #[cfg(feature = "server")]
+pub mod runs;
+#[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "server")]
 pub mod work;

@@ -38,3 +38,9 @@ and registration settings come from the factory's normal SDK contract. Keys and
 run scratch use separate directories under `/sandbox/state`; no project source
 supplies executable Python. Publishing source does not by itself establish that
 the controller, GPU confinement or physical mission has been qualified.
+
+The native Simulation App is `ui://sim/runs` (Hub `/apps/sim/runs`). It discovers
+caller-readable retained reports through Artifact, inspects accepted observations
+and exact input pins, and offers the existing Task-based `run` for explicit pinned
+replay. `list_runs` and `inspect_run` are also available to agents. Referenced
+outputs and replay inputs keep their own current access checks.
