@@ -100,7 +100,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 let reader = domain.reader(&context)?;
                 let report = request.report;
                 let mut result = crate::assets::inspect(request, context, reader).await?;
-                if result.video.is_some() { result.review_uri=domain.app_origin.map(|origin| format!("{origin}/review/{report}")); }
+                result.review_uri=domain.app_origin.map(|origin| format!("{origin}/review/{report}"));
                 Ok::<_,veoveo_hub_sdk::hosting::ToolError>(result)
             },
         )

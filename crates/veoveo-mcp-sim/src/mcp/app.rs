@@ -15,6 +15,10 @@ pub fn uri() -> AppUri {
 pub(crate) fn source_document() -> String {
     DOCUMENT
         .replace(
+            "/* SIM_COMPARISON_CODE */",
+            include_str!("../../assets/comparison.js"),
+        )
+        .replace(
             "<!--SIM_HISTORY_STYLE-->",
             &format!(
                 "<style>{}</style>",

@@ -41,6 +41,9 @@ pub(crate) fn routes(hub: url::Url, http: reqwest::Client) -> Router {
 #[serde(deny_unknown_fields)]
 struct Selection {
     point: Option<String>,
+    compare: Option<String>,
+    #[serde(rename = "comparePoint")]
+    compare_point: Option<String>,
 }
 fn refused() -> Response {
     (
@@ -72,26 +75,24 @@ async fn review(
     let result = async {
         let id = ArtifactId::parse(id)?;
         let artifacts = client(&calls, &identity, &bearer, &service.http)?;
-        let report = crate::runs::inspect_report(id, &artifacts).await
-            .map_err(|_| anyhow::anyhow!("report refused"))?;
-        let reader = Reader::new(service.hub.clone(), service.http.clone(),
-            calls.for_request(&identity, &bearer)?, identity.profile.clone());
-        let selected_point = selection.point;
-        ensure!(selected_point.as_ref().is_none_or(|point|point.len()<=160), "native point exceeds bound");
-        let (assets, history, media) = tokio::join!(
-            crate::assets::inspect_report(report.clone(), reader, &artifacts),
-            crate::history::inspect_report(report.clone(), None, &artifacts),
-            recording(&report, &artifacts),
+        let reader=Reader::new(service.hub.clone(),service.http.clone(),
+            calls.for_request(&identity,&bearer)?,identity.profile.clone());
+        let other=selection.compare.map(ArtifactId::parse).transpose()?;
+        ensure!(other.is_none_or(|other|other!=id),"comparison requires distinct reports");
+        let (left,right)=tokio::join!(
+            review_projection(id,selection.point.as_deref(),reader.clone(),&artifacts),
+            async {
+                match other {
+                    Some(id)=>Some(review_projection(id,selection.compare_point.as_deref(),reader,&artifacts).await),
+                    None=>None,
+                }
+            }
         );
-        let history = history.ok();
-        let focus_step = selected_point.as_ref().and_then(|point|
-            history.as_ref()?.ancestors.iter().position(|at| at == point));
-        ensure!(selected_point.is_none() || history.is_none() || focus_step.is_some(), "selected point not on recorded trajectory");
-        let bootstrap = json!({"report":report,"assets":assets.ok(),"history":history,
-            "media":media.ok(),"focusNativeStep":focus_step,
-            "hubOrigin":service.hub.origin().ascii_serialization()});
+        let mut bootstrap=left?;
+        bootstrap["hubOrigin"]=json!(service.hub.origin().ascii_serialization());
+        if let Some(right)=right {bootstrap["comparison"]=comparison_projection(right);}
         let payload = serde_json::to_string(&bootstrap)?.replace('<', "\\u003c");
-        ensure!(payload.len() <= 8 * 1024 * 1024, "review exceeds bounded projection");
+        ensure!(payload.len() <= 16 * 1024 * 1024, "review exceeds bounded projection");
         let html = crate::mcp::app::source_document()
             .replace("img-src data:", "img-src data:; media-src 'self'")
             .replacen("<head>", &format!("<head><script id=\"sim-review-data\" type=\"application/json\">{payload}</script>"), 1);
@@ -106,6 +107,44 @@ async fn review(
         tracing::warn!(phase = "recording-review", "recording review refused");
         refused()
     })
+}
+
+async fn review_projection(
+    id: ArtifactId,
+    point: Option<&str>,
+    reader: Reader,
+    artifacts: &ArtifactClient,
+) -> Result<Value> {
+    ensure!(
+        point.is_none_or(|point| point.len() <= 160),
+        "native point exceeds bound"
+    );
+    let report = crate::runs::inspect_report(id, artifacts)
+        .await
+        .map_err(|_| anyhow::anyhow!("report refused"))?;
+    let (assets, history, media) = tokio::join!(
+        crate::assets::inspect_report(report.clone(), reader, artifacts),
+        crate::history::inspect_report(report.clone(), None, artifacts),
+        recording(&report, artifacts)
+    );
+    let history = history.ok();
+    let focus_step = point.and_then(|point| {
+        history
+            .as_ref()?
+            .ancestors
+            .iter()
+            .position(|at| at == point)
+    });
+    ensure!(
+        point.is_none() || history.is_none() || focus_step.is_some(),
+        "selected point not on recorded trajectory"
+    );
+    Ok(
+        json!({"report":report,"assets":assets.ok(),"history":history,"media":media.ok(),"focusNativeStep":focus_step}),
+    )
+}
+fn comparison_projection(result: Result<Value>) -> Value {
+    result.unwrap_or_else(|_| json!({"unavailable":true}))
 }
 
 fn members(report: &RunInspection) -> Result<(ArtifactId, ArtifactId)> {
@@ -181,6 +220,9 @@ async fn recording(report: &RunInspection, artifacts: &ArtifactClient) -> Result
     }
     Ok(json!({"video":format!("/review/{}/video",report.report),
         "videoArtifact":video,"frameTimeMapArtifact":map,"videoBytes":video_record.size.map(|size|size.bytes()),
+        "framePeriodSeconds":frames.windows(2).map(|pair|pair[1].1-pair[0].1).reduce(f64::min),
+        "initialFrame":frames.first().filter(|frame|frame.0==0).map(|frame|json!({"observedPhysicsStep":0,"observedTimeSeconds":0.,
+            "capturedPhysicsStep":frame.0,"videoTimeSeconds":frame.1,"capturedTimeSeconds":frame.0 as f64*dt as f64/1e9})),
         "cues":cues}))
 }
 
@@ -333,6 +375,15 @@ fn byte_range(headers: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn refused_comparison_discards_foreign_identifiers_and_provider_errors() {
+        let value = super::comparison_projection(Err(anyhow::anyhow!(
+            "private report title, foreign-id and provider URL"
+        )));
+        assert_eq!(value, serde_json::json!({"unavailable":true}));
+        assert!(!value.to_string().contains("foreign-id"));
+    }
+
     use super::*;
     #[test]
     fn sampled_clock_uses_first_available_frame_without_interpolation() {

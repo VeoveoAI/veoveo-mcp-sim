@@ -380,3 +380,43 @@ fresh native Artifact reads for both its video and frame map. Metadata is a
 search hint, never a grant. A denied, revoked or unavailable member removes the
 marker on refresh. Opening the recording continues to authorize the report and
 both media members through the existing own-origin player and range routes.
+
+## Comparing two retained runs
+
+Recent runs lets a caller select two actual authorized reports. Compare opens the
+existing authenticated app-origin review with the second report in its query.
+This is a read-only projection, not a comparison record or a new API/service.
+Each report, source selection, semantic store, video and frame map keeps its own
+current-caller authorization. A refused second report reveals no cached title,
+output identity or history. Media ranges retain the existing per-request checks.
+
+The page reuses native Axionomy history/account inspection and the existing
+report/source/media projections for both runs. Each player keeps its own measured
+clock. Play/pause can act on available recordings; a missing, inaccessible,
+historical or truncated recording does not hide the other run's retained evidence.
+
+An operator may explicitly align an actual shared native event: a literal rate
+and its occurrence in each authorized history. Request boundaries use the preceding
+accepted observation's physics boundary (or the actual initial captured frame).
+Observation boundaries use that observation's retained frame-map cue. Each side
+seeks independently to its own recorded media timestamp and displays the exact
+observed/requested boundary versus the actually captured frame. Missing history,
+missing cues or a short partial capture cannot invent an alignment. Relative
+playback controls use media seconds, not a fabricated common simulation clock.
+Event matching does not establish shared Axionomy genealogy, equivalent mission
+logic or comparable scores. Only established input/runtime identities are labeled
+as equal; differing source definitions remain visible.
+
+The ordinary single-run review, native discoverable App and Task controls remain
+unchanged. Comparison uses no raw-video MCP transport, public grants, stored signed
+URLs, additional media store, arbitrary identifiers typed by an operator or arena
+CRUD. Narrow screens stack the same two readable run panels.
+
+All native event vocabulary remains visible, including game decisions such as
+`choose/red/advance`, `end-round` and `finish`. Events without explicit physical
+observation/frame evidence are semantic-only. Matching displays each package and
+ontology namespace and occurrence. Manual seek/rate changes clear paired
+alignment. Sustained buffering pauses both players; measured relative media-clock
+drift beyond 1.5 times the larger retained frame interval also pauses paired
+playback. This tolerance comes from the actual retained frame maps, not a guessed
+common frame rate. A partial clip ending leaves its remaining counterpart usable.
