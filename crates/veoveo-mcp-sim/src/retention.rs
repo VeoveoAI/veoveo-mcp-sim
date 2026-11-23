@@ -117,9 +117,7 @@ impl Upload for ArtifactUpload {
         derived: BTreeSet<ArtifactId>,
     ) -> Pin<Box<dyn Future<Output = Result<ArtifactId>> + Send + 'a>> {
         Box::pin(async move {
-            let metadata = ArtifactMetadataMap::new(serde_json::from_value(
-                json!({"kind":"simulation","product":kind,"robot":"go2","mission":"visit-stations","taskId":access.task.to_string()}),
-            )?)?;
+            let metadata = output_metadata(access, kind, &bytes)?;
             Ok(self
                 .0
                 .upload(
@@ -139,6 +137,43 @@ impl Upload for ArtifactUpload {
                 .artifact_id)
         })
     }
+}
+
+/// Searchable labels come from the retained report, never from every mounted asset.
+fn output_metadata(access: &Access, kind: &str, bytes: &[u8]) -> Result<ArtifactMetadataMap> {
+    let mut metadata = serde_json::Map::from_iter([
+        ("kind".into(), json!("simulation")),
+        ("product".into(), json!(kind)),
+        ("taskId".into(), json!(access.task.to_string())),
+    ]);
+    if kind == "report" {
+        let report: Value = serde_json::from_slice(bytes)?;
+        let scenario = report
+            .pointer("/replay/arguments/scenario")
+            .and_then(Value::as_str)
+            .unwrap_or("scenarios/go2-inspection.json");
+        let name = scenario
+            .rsplit('/')
+            .next()
+            .unwrap_or(scenario)
+            .trim_end_matches(".json")
+            .replace('-', " ");
+        metadata.insert("scenario".into(), json!(scenario));
+        metadata.insert("scenarioName".into(), json!(name));
+        let outcome = report
+            .pointer("/physical/mission/status")
+            .and_then(Value::as_str)
+            .unwrap_or("infrastructure_failed");
+        metadata.insert("outcome".into(), json!(outcome));
+        if let Some(participant) = report
+            .pointer("/selection/robot/name")
+            .and_then(Value::as_str)
+            .or_else(|| (scenario == "scenarios/go2-inspection.json").then_some("Go2"))
+        {
+            metadata.insert("participant".into(), json!(participant));
+        }
+    }
+    ArtifactMetadataMap::new(metadata).map_err(Into::into)
 }
 
 pub(crate) async fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -610,6 +645,24 @@ mod tests {
     }
     fn deadline() -> tokio::time::Instant {
         tokio::time::Instant::now() + Duration::from_secs(5)
+    }
+
+    #[test]
+    fn readable_report_metadata_uses_only_the_selected_scenario_and_participant() {
+        let access = Access {
+            task: TaskId::new(),
+            labels: BTreeSet::new(),
+        };
+        let report = json!({"replay":{"arguments":{"scenario":"scenarios/locomotion-a1.json"}},
+            "selection":{"robot":{"name":"A1"}},"physical":{"mission":{"status":"failed"}},
+            "inputs":{"files":[{"path":"library/robots/go2.urdf"}]}});
+        let metadata =
+            output_metadata(&access, "report", &serde_json::to_vec(&report).unwrap()).unwrap();
+        assert_eq!(metadata.as_object()["scenarioName"], "locomotion a1");
+        assert_eq!(metadata.as_object()["outcome"], "failed");
+        assert_eq!(metadata.as_object()["participant"], "A1");
+        assert_eq!(metadata.as_object()["product"], "report");
+        assert!(!metadata.as_object().contains_key("robot"));
     }
 
     #[tokio::test]

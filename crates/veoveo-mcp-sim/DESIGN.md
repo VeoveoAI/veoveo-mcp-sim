@@ -84,11 +84,15 @@ Task-based `run` is linked to the same App for an explicit Run again action.
 Only Tasks started by that open App are polled or cancelled there. Historical
 report Task IDs are provenance, not App-owned operational handles.
 
-Discovery reads Artifact's native caller-authorized `simulation-` name-prefix
-collection with its own opaque continuation cursor. This is a bounded page of
+Discovery reads Artifact's native caller-authorized JSON-media-type collection
+(newest Artifact IDs first) with its own opaque continuation cursor, then selects
+Sim-produced reports. It keeps no reversed or locally invented pagination order. This is a bounded page of
 candidate retained reports, not a second registry or a claim that Tasks are an
-archive. A page can contain no reports and still have a continuation. The App
-shows outcomes after opening a report. Each open independently reauthorizes the
+archive. A page can contain no reports and still have a continuation. Newly retained report metadata names its readable scenario, participant and
+outcome, derived from the actual report rather than the mounted library inventory.
+Old reports are enriched through bounded, freshly authorized report reads (at
+most four concurrently, a 20-second enrichment window per page). Unavailable old
+details remain explicit; listing metadata is not an additional access grant. Each open independently reauthorizes the
 report through the request-bound Artifact client, downloads at most 2 MiB, and
 checks the native Artifact producer, report format, original local Task ID and
 replay argument structure. Caller-supplied metadata alone does not prove Sim
@@ -96,6 +100,10 @@ production or qualification. Reports produced by another server are rejected.
 Original cancellation reports may have no Task in their Artifact provenance
 because the incoming owner's cancellation request retained them with its current
 authority. Their original local Task ID remains in the report and metadata.
+
+A genuine host `ui/notifications/tool-result` for the app-linked `inspect_run` or
+completed `run` result selects its report with a fresh authorized read. A pushed
+Task ID alone never authorizes App polling of a Task started elsewhere.
 
 The selected report exposes accepted observations, outcome and infrastructure
 failures separately, exact input/runtime pins, retained member IDs and replay
@@ -107,11 +115,29 @@ strings. Run again submits the report's typed pinned arguments to the existing
 Task route, whose ordinary admission rechecks current source and controller access.
 It starts a new finite mission, not physical resumption.
 
-Native snapshot/history inspection is a subsequent increment of this same App.
-It must authorize and verify the selected snapshot's recorded digest and use
-native Engine/Store history and view generation with the original native Studio
-components. It may not fabricate history from report observations or introduce
-an Axionomy service, browser database authority or parallel semantic schema.
+`inspect_history` independently authorizes the selected report and its referenced
+native snapshot. It checks the snapshot's recorded SHA-256, bound and exact
+Axionomy engine revision, opens its bytes with native `Store::from_bytes`, reaches
+the report's recorded point, and projects native Studio package/history/document
+responses. Snapshot inspection is read-only and bounded to 32 MiB, 128 exchanges
+and a 2 MiB projected response. Native view projection may evaluate the stored pure Rhai view functions under
+the engine's own operation/depth/allocation bounds. It invokes no decision strategy,
+external code or physics.
+Blocking native store work runs off the async executor, with at most two native
+inspections concurrently in this process. It has no cross-request authority cache.
+
+The App uses unmodified native Studio HistoryTree, ExchangeView, ledger and
+inspector components, copied from the pinned Axionomy source with hashes and its
+license. The small Sim-owned React adapter connects those components to this
+selected authorized snapshot's actual data. Selecting another genuine native
+branch requests that exact native point from the same independently authorized
+snapshot. The server checks that it belongs to the native package tree. The
+selected semantic point stays distinct from the report's recorded physical
+boundary; a speculative branch is not relabelled as live physical observation. A reproducible UI bundle is committed
+as a server-owned static asset. The browser receives no redb authority and runs no
+engine or background service. It never fabricates history from physical report
+observations. A missing or independently denied snapshot leaves the physical
+report inspectable with an explicit unavailable-history error.
 
 ## Admission and execution wiring
 

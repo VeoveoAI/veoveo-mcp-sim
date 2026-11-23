@@ -16,6 +16,8 @@ pub mod execution;
 #[cfg(feature = "server")]
 pub mod facts;
 #[cfg(feature = "server")]
+pub mod history;
+#[cfg(feature = "server")]
 pub mod mcp;
 #[cfg(feature = "server")]
 mod retention;

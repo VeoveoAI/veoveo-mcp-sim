@@ -2,8 +2,8 @@
 mod app;
 mod tasks;
 use crate::api::{
-    InspectRunRequest, ListRunsRequest, RunCompleted, RunRequest, SimPermission, SimProvider,
-    SimScope,
+    InspectHistoryRequest, InspectRunRequest, ListRunsRequest, RunCompleted, RunRequest,
+    SimPermission, SimProvider, SimScope,
 };
 use rmcp::{
     ErrorData, RoleServer,
@@ -60,6 +60,11 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |_, request, context| async move { crate::runs::inspect(request, context).await },
         )
+        .tool::<InspectHistoryRequest, _, _>(
+            "Inspect the actual native Axionomy history tree, exchanges and account changes from a report's independently caller-authorized semantic snapshot, verified against its recorded digest and point.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
+            |_, request, context| async move { crate::history::inspect(request, context).await },
+        )
         .task::<RunRequest, _, _>(
             "Run the finite Go2 mission from an exact caller-authorized project and controller as a Task. Retained reports are Artifact products; use native Task methods for progress and cancellation.",
             RoutePolicy::permission(SimPermission::RunsRun).expect("simulation run permission"),
@@ -74,6 +79,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             &[
                 ListRunsRequest::TOOL,
                 InspectRunRequest::TOOL,
+                InspectHistoryRequest::TOOL,
                 RunRequest::TOOL,
             ],
             &[UiVisibility::Model, UiVisibility::App],

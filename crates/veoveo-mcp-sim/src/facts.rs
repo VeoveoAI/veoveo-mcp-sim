@@ -7,6 +7,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
+pub const AXIONOMY_REVISION: &str = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     rename_all(serialize = "camelCase", deserialize = "snake_case"),
@@ -113,7 +115,7 @@ impl RuntimeFacts {
             server_source: revisions.remove(0),
             runtime_image,
             worker,
-            axionomy_revision: "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+            axionomy_revision: AXIONOMY_REVISION
                 .to_owned()
                 .try_into()
                 .expect("pinned Axionomy revision"),

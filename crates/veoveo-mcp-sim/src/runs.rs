@@ -2,7 +2,7 @@
 use crate::api::{InspectRunRequest, ListRunsRequest, RunCandidate, RunInspection, RunListing};
 use rmcp::{RoleServer, service::RequestContext};
 use serde_json::Value;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::io::AsyncReadExt as _;
 use veoveo_hub_sdk::{
     definition::ReadCollection,
@@ -10,7 +10,7 @@ use veoveo_hub_sdk::{
 };
 use veoveo_mcp_artifact::{
     client::ArtifactClient,
-    contract::{ArtifactFilter, ArtifactRecord, NamePrefix, ReadArtifacts},
+    contract::{ArtifactFilter, ArtifactRecord, MediaType, ReadArtifacts},
 };
 use veoveo_types::PageSize;
 
@@ -51,6 +51,27 @@ fn candidate(record: &ArtifactRecord) -> Option<RunCandidate> {
         name: name.to_owned(),
         created_at: record.created_at.to_rfc3339(),
         task_id: task.to_string(),
+        scenario: metadata
+            .get("scenarioName")
+            .or_else(|| metadata.get("scenario"))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                metadata
+                    .get("mission")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Simulation")
+            })
+            .to_owned(),
+        outcome: metadata
+            .get("outcome")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        participant: metadata
+            .get("participant")
+            .or_else(|| metadata.get("robot"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        details_unavailable: false,
     })
 }
 
@@ -61,8 +82,8 @@ pub async fn list(
 ) -> Result<RunListing, ToolError> {
     let mut read = ReadCollection::new(
         ReadArtifacts {
-            filter: Some(ArtifactFilter::NamePrefix(
-                NamePrefix::parse("simulation-").expect("Sim report prefix"),
+            filter: Some(ArtifactFilter::MediaType(
+                MediaType::parse("application/json").expect("Sim report media type"),
             )),
         },
         PageSize::new(PAGE_SIZE).expect("Sim report page size"),
@@ -76,18 +97,63 @@ pub async fn list(
                 .map_err(|_| rejected("invalid run listing cursor"))?,
         );
     }
-    let page = context
-        .client()?
+    let client = context.client()?;
+    let page = client
         .read(read)
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(10))
         .await
         .map_err(|_| rejected("retained reports are unavailable or not readable by the caller"))?;
+    let mut reports: Vec<_> = page
+        .items()
+        .iter()
+        .filter_map(|entry| candidate(&entry.artifact))
+        .collect();
+    let artifacts = ArtifactClient::new(client, reqwest::Client::new());
+    let slots = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut reads = tokio::task::JoinSet::new();
+    for (index, report) in reports.iter_mut().enumerate() {
+        if report.outcome.is_some() {
+            continue;
+        }
+        report.details_unavailable = true;
+        let artifacts = artifacts.clone();
+        let slots = slots.clone();
+        let id = report.report;
+        reads.spawn(async move {
+            let _permit = slots.acquire_owned().await.expect("local read semaphore");
+            (index, inspect_report(id, &artifacts).await)
+        });
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !reads.is_empty() {
+        let Ok(Some(Ok((index, Ok(inspection))))) =
+            tokio::time::timeout_at(deadline, reads.join_next()).await
+        else {
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            continue;
+        };
+        let report = &mut reports[index];
+        report.outcome = inspection
+            .document
+            .pointer("/physical/mission/status")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| Some("infrastructure_failed".to_owned()));
+        if let Some(path) = inspection
+            .document
+            .pointer("/replay/arguments/scenario")
+            .and_then(Value::as_str)
+        {
+            report.scenario = path.to_owned();
+        }
+        report.details_unavailable = false;
+    }
+    // Dropping JoinSet cancels pending HTTP reads; it never carries authority beyond this request.
+    drop(reads);
     Ok(RunListing {
-        reports: page
-            .items()
-            .iter()
-            .filter_map(|entry| candidate(&entry.artifact))
-            .collect(),
+        reports,
         next_cursor: page.next_cursor().map(|cursor| cursor.as_str().to_owned()),
     })
 }
@@ -98,9 +164,16 @@ pub async fn inspect(
     context: RequestContext<RoleServer>,
 ) -> Result<RunInspection, ToolError> {
     let artifacts = ArtifactClient::new(context.client()?, reqwest::Client::new());
+    inspect_report(request.report, &artifacts).await
+}
+
+async fn inspect_report(
+    report: veoveo_mcp_artifact::contract::ArtifactId,
+    artifacts: &ArtifactClient,
+) -> Result<RunInspection, ToolError> {
     tokio::time::timeout(Duration::from_secs(30), async {
         let downloaded = artifacts
-            .download(request.report)
+            .download(report)
             .await
             .map_err(|_| rejected("report is unavailable or not readable by the caller"))?;
         let identified = candidate(&downloaded.artifact)
@@ -129,7 +202,7 @@ pub async fn inspect(
             .map_err(|_| rejected("report does not contain valid JSON"))?;
         let replay_arguments = validate(&document, &identified.task_id)?;
         Ok(RunInspection {
-            report: request.report,
+            report,
             name: identified.name,
             sha256: crate::admission::digest(&bytes),
             document,
@@ -167,7 +240,7 @@ fn validate(document: &Value, task: &str) -> Result<crate::api::RunRequest, Tool
     Ok(replay)
 }
 
-fn browser_exact(value: &Value) -> bool {
+pub(crate) fn browser_exact(value: &Value) -> bool {
     const MAX: u64 = 9_007_199_254_740_991;
     match value {
         Value::Number(value) => {

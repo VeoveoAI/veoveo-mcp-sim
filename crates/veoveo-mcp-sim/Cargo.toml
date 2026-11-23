@@ -15,12 +15,13 @@ default = ["engine"]
 engine = ["dep:axionomy", "dep:axionomy-engine", "dep:axionomy-store"]
 contract = ["dep:schemars", "dep:veoveo-hub-sdk", "veoveo-hub-sdk/contract", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "veoveo-mcp-artifact/contract"]
 mission-fixtures = ["engine"]
-server = ["engine", "contract", "veoveo-hub-sdk/server", "veoveo-mcp-artifact/client", "dep:anyhow", "dep:clap", "dep:schemars", "dep:sha2", "dep:reqwest", "dep:rustls", "dep:rustix", "dep:secrecy", "dep:tokio", "dep:tokio-util", "dep:tracing", "dep:url", "dep:veoveo-hub-sdk", "dep:veoveo-task", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "dep:rmcp", "dep:tempfile"]
+server = ["dep:axionomy-studio-api", "engine", "contract", "veoveo-hub-sdk/server", "veoveo-mcp-artifact/client", "dep:anyhow", "dep:clap", "dep:schemars", "dep:sha2", "dep:reqwest", "dep:rustls", "dep:rustix", "dep:secrecy", "dep:tokio", "dep:tokio-util", "dep:tracing", "dep:url", "dep:veoveo-hub-sdk", "dep:veoveo-task", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "dep:rmcp", "dep:tempfile"]
 
 [dependencies]
 axionomy = { workspace = true, optional = true }
 axionomy-engine = { workspace = true, optional = true }
 axionomy-store = { workspace = true, optional = true }
+axionomy-studio-api = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 hex.workspace = true

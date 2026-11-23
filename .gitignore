@@ -1,2 +1,6 @@
 /target/
 *.redb
+
+/ui/node_modules/
+/ui/.vite-cache/
+/ui/dist/

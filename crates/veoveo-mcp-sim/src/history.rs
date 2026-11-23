@@ -1,0 +1,335 @@
+//! Read-only native Axionomy projections from one independently authorized retained snapshot.
+use crate::api::{Digest, InspectHistoryRequest, InspectRunRequest, RunHistory};
+use axionomy_engine::Engine;
+use axionomy_store::{Point, Store};
+use rmcp::{RoleServer, service::RequestContext};
+use serde_json::Value;
+use std::sync::{Arc, LazyLock};
+use tokio::{io::AsyncReadExt as _, sync::Semaphore};
+use veoveo_hub_sdk::hosting::{ClientContext, ToolError};
+use veoveo_mcp_artifact::{client::ArtifactClient, contract::ArtifactId};
+
+const SNAPSHOT_LIMIT: u64 = 32 * 1024 * 1024;
+const MAX_STEPS: u64 = 128;
+const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
+static INSPECTIONS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
+
+fn refused(message: &'static str) -> ToolError {
+    ToolError::Rejected(message.into())
+}
+
+pub async fn inspect(
+    request: InspectHistoryRequest,
+    context: RequestContext<RoleServer>,
+) -> Result<RunHistory, ToolError> {
+    let artifacts = ArtifactClient::new(context.client()?, reqwest::Client::new());
+    let report = crate::runs::inspect(
+        InspectRunRequest {
+            report: request.report,
+        },
+        context,
+    )
+    .await?;
+    let (snapshot, expected, recorded) = binding(&report.document)?;
+    let point = match request.point {
+        Some(point) => point
+            .parse::<axionomy_studio_api::PointId>()
+            .map_err(|_| refused("invalid native semantic point"))?
+            .point(),
+        None => recorded,
+    };
+    if point.step > MAX_STEPS {
+        return Err(refused("native history exceeds this viewer's step limit"));
+    }
+    let bytes = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let downloaded = artifacts.download(snapshot).await.map_err(|_| {
+            refused("semantic snapshot is unavailable or not readable by the caller")
+        })?;
+        if downloaded
+            .artifact
+            .size
+            .is_none_or(|size| size.bytes() > SNAPSHOT_LIMIT)
+            || downloaded.length.is_some_and(|size| size > SNAPSHOT_LIMIT)
+        {
+            return Err(refused("semantic snapshot exceeds the inspection limit"));
+        }
+        let mut bytes = Vec::new();
+        downloaded
+            .body
+            .into_reader()
+            .take(SNAPSHOT_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| refused("semantic snapshot bytes could not be read"))?;
+        if bytes.len() as u64 > SNAPSHOT_LIMIT {
+            return Err(refused("semantic snapshot exceeds the inspection limit"));
+        }
+        if crate::admission::digest(&bytes) != expected {
+            return Err(refused(
+                "semantic snapshot does not match the report's recorded digest",
+            ));
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| refused("semantic snapshot read timed out"))??;
+    let permit = INSPECTIONS
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| refused("native history inspection is busy; retry shortly"))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        project(report.report, snapshot, expected, recorded, point, &bytes).map_err(|_| {
+            refused("native snapshot does not contain the report's inspectable history")
+        })
+    })
+    .await
+    .map_err(|_| refused("native snapshot inspection could not complete"))?
+}
+
+fn binding(document: &Value) -> Result<(ArtifactId, Digest, Point), ToolError> {
+    if document["executables"]["axionomyRevision"] != crate::facts::AXIONOMY_REVISION {
+        return Err(refused(
+            "this report requires another pinned Axionomy engine revision",
+        ));
+    }
+    let snapshot: ArtifactId =
+        serde_json::from_value(document["outputs"]["semanticSnapshot"]["artifact"].clone())
+            .map_err(|_| refused("this report has no retained semantic snapshot"))?;
+    let expected: Digest =
+        serde_json::from_value(document["outputs"]["semanticSnapshot"]["sha256"].clone())
+            .map_err(|_| refused("this report has no semantic snapshot digest"))?;
+    if document["physical"]["semanticSnapshotSha256"] != expected.as_str() {
+        return Err(refused("report snapshot bindings disagree"));
+    }
+    let point: Point = serde_json::from_value(document["physical"]["mission"]["point"].clone())
+        .map_err(|_| refused("this report has no recorded native semantic point"))?;
+    if point.step > MAX_STEPS {
+        return Err(refused("native history exceeds this viewer's step limit"));
+    }
+    Ok((snapshot, expected, point))
+}
+
+fn project(
+    report: ArtifactId,
+    snapshot: ArtifactId,
+    expected: Digest,
+    recorded: Point,
+    point: Point,
+    bytes: &[u8],
+) -> anyhow::Result<RunHistory> {
+    let engine = Engine::new(Store::from_bytes(bytes)?)?;
+    engine.reach(point)?;
+    let package = axionomy_studio_api::packages(&engine)
+        .map_err(|_| anyhow::anyhow!("native packages unavailable"))?
+        .packages
+        .into_iter()
+        .find(|package| {
+            package
+                .refs
+                .iter()
+                .any(|reference| reference.point.point() == recorded)
+        })
+        .ok_or_else(|| anyhow::anyhow!("recorded point has no native package ref"))?;
+    let histories = axionomy_studio_api::histories(&engine, &package.name)
+        .map_err(|_| anyhow::anyhow!("native history unavailable"))?;
+    anyhow::ensure!(
+        histories.segments.len() <= MAX_STEPS as usize + 1,
+        "native history exceeds segment bound"
+    );
+    let belongs = histories.segments.iter().any(|segment| {
+        let tip = segment.tip.point();
+        point.step <= tip.step && engine.ancestor(tip, point.step).is_ok_and(|at| at == point)
+    });
+    anyhow::ensure!(
+        belongs,
+        "selected point is not in this native package history"
+    );
+    let document = engine.draw(point)?;
+    anyhow::ensure!(
+        document.frames.len() == point.step as usize,
+        "native document does not reach the recorded point"
+    );
+    let ancestors = (0..=point.step)
+        .map(|step| {
+            engine
+                .ancestor(point, step)
+                .map(|point| axionomy_studio_api::PointId::from(point).to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let result = RunHistory {
+        report,
+        snapshot,
+        snapshot_sha256: expected,
+        snapshot_bytes: bytes.len() as u64,
+        engine_revision: crate::facts::AXIONOMY_REVISION
+            .to_owned()
+            .try_into()
+            .expect("pinned engine revision"),
+        document: serde_json::to_value(document)?,
+        package: serde_json::to_value(package)?,
+        histories: serde_json::to_value(histories)?,
+        point: axionomy_studio_api::PointId::from(point).to_string(),
+        recorded_point: axionomy_studio_api::PointId::from(recorded).to_string(),
+        ancestors,
+    };
+    let value = serde_json::to_value(&result)?;
+    anyhow::ensure!(
+        crate::runs::browser_exact(&value),
+        "native projection has a browser-inexact number"
+    );
+    anyhow::ensure!(
+        serde_json::to_vec(&value)?.len() <= RESPONSE_LIMIT,
+        "native projection exceeds response bound"
+    );
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn report() -> Value {
+        json!({"executables":{"axionomyRevision":crate::facts::AXIONOMY_REVISION},
+            "outputs":{"semanticSnapshot":{"artifact":"019a5b30-0000-7000-8000-000000000001","sha256":"ab".repeat(32)}},
+            "physical":{"semanticSnapshotSha256":"ab".repeat(32),"mission":{"point":{"run":"run-00000000000000000000000000000001","step":2}}}})
+    }
+
+    /// Synthetic economic fixture: proves native projection, not a physical simulation.
+    #[test]
+    fn original_native_store_projects_real_exchanges_receipts_and_account_changes() {
+        use axionomy::{Quantity, Rate, basket, path, paths};
+        use axionomy_engine::{Contents, Version};
+        let engine = Engine::new(Store::memory().unwrap()).unwrap();
+        let economy = paths::EconomyBuilder::new()
+            .account(path!("source"), basket([(path!("token"), 2)]).into())
+            .account(path!("destination"), basket([]).into())
+            .rate(
+                path!("transfer"),
+                Rate::new()
+                    .consume(path!("from"), basket([(path!("token"), 1)]))
+                    .produce(path!("to"), basket([(path!("token"), 1)])),
+            )
+            .build()
+            .unwrap();
+        let initial = engine.author(economy).unwrap();
+        let final_point = engine
+            .apply(
+                initial,
+                &[paths::Exchange::new(path!("transfer"), Quantity::new(1))
+                    .bind(path!("from"), path!("source"))
+                    .bind(path!("to"), path!("destination"))],
+            )
+            .unwrap();
+        engine.refer(&path!("fixture/head"), final_point).unwrap();
+        let alternative = engine
+            .apply(
+                initial,
+                &[paths::Exchange::new(path!("transfer"), Quantity::new(2))
+                    .bind(path!("from"), path!("source"))
+                    .bind(path!("to"), path!("destination"))],
+            )
+            .unwrap();
+        engine
+            .refer(&path!("fixture/alternative"), alternative)
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("snapshot.redb");
+        let exported = Store::open(&file).unwrap();
+        engine
+            .export(
+                &path!("fixture"),
+                Version {
+                    major: 0,
+                    minor: 1,
+                    patch: 0,
+                },
+                Contents {
+                    refs: vec![path!("fixture/head"), path!("fixture/alternative")],
+                    definitions: vec![],
+                },
+                &exported,
+            )
+            .unwrap();
+        drop(exported);
+        let bytes = std::fs::read(&file).unwrap();
+        let artifact =
+            serde_json::from_value(json!("019a5b30-0000-7000-8000-000000000001")).unwrap();
+        let projected = project(
+            artifact,
+            artifact,
+            crate::admission::digest(&bytes),
+            final_point,
+            final_point,
+            &bytes,
+        )
+        .unwrap();
+        assert_eq!(projected.ancestors.len(), 2);
+        assert_eq!(projected.document["frames"].as_array().unwrap().len(), 1);
+        assert!(
+            projected.document["frames"][0]["exchange"]["rate"]["key"]
+                .as_str()
+                .unwrap()
+                .ends_with("/rate/transfer")
+        );
+        assert!(
+            !projected.document["frames"][0]["receipt"]["deltas"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(projected.point, projected.ancestors[1]);
+        assert_eq!(projected.package["name"], "fixture");
+        let alternate = project(
+            artifact,
+            artifact,
+            crate::admission::digest(&bytes),
+            final_point,
+            alternative,
+            &bytes,
+        )
+        .unwrap();
+        assert_ne!(alternate.point, alternate.recorded_point);
+        assert_ne!(
+            alternate.document["frames"][0]["exchange"],
+            projected.document["frames"][0]["exchange"]
+        );
+        assert_eq!(alternate.recorded_point, projected.point);
+        assert!(
+            project(
+                artifact,
+                artifact,
+                crate::admission::digest(b"bad"),
+                final_point,
+                final_point,
+                b"bad"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn snapshot_digest_point_and_engine_are_bound_before_native_inspection() {
+        let mut value = report();
+        assert!(binding(&value).is_ok());
+        value["physical"]["semanticSnapshotSha256"] = json!("cd".repeat(32));
+        assert!(binding(&value).is_err());
+        let mut value = report();
+        value["physical"]["mission"]["point"]["step"] = json!(129);
+        assert!(binding(&value).is_err());
+        let mut value = report();
+        value["executables"]["axionomyRevision"] = json!("cd".repeat(20));
+        assert!(binding(&value).is_err());
+    }
+
+    #[test]
+    fn missing_member_or_point_does_not_fabricate_a_history() {
+        let mut value = report();
+        value["outputs"] = json!({});
+        assert!(binding(&value).is_err());
+        let mut value = report();
+        value["physical"]["mission"]["point"] = Value::Null;
+        assert!(binding(&value).is_err());
+    }
+}

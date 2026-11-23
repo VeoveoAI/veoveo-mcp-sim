@@ -109,6 +109,10 @@ pub struct RunCandidate {
     pub name: String,
     pub created_at: String,
     pub task_id: String,
+    pub scenario: String,
+    pub outcome: Option<String>,
+    pub participant: Option<String>,
+    pub details_unavailable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
@@ -120,6 +124,34 @@ pub struct RunInspection {
     /// Actual retained report, with exact economic quantities represented as strings.
     pub document: serde_json::Value,
     pub replay_arguments: RunRequest,
+}
+
+/// Inspect the original native semantic store referenced by this report.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = RunHistory, name = "inspect_history")]
+pub struct InspectHistoryRequest {
+    pub report: ArtifactId,
+    /// Optional native point within the authorized snapshot's actual history tree.
+    #[serde(default)]
+    pub point: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
+#[serde(rename_all = "camelCase")]
+pub struct RunHistory {
+    pub report: ArtifactId,
+    pub snapshot: ArtifactId,
+    pub snapshot_sha256: Digest,
+    pub snapshot_bytes: u64,
+    pub engine_revision: GitRevision,
+    /// Native Studio DTOs. Exact quantities stay decimal strings.
+    pub document: serde_json::Value,
+    pub package: serde_json::Value,
+    pub histories: serde_json::Value,
+    pub point: String,
+    pub recorded_point: String,
+    pub ancestors: Vec<String>,
 }
 
 pub struct SimProvider;

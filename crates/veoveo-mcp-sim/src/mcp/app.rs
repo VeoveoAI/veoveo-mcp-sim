@@ -12,12 +12,32 @@ pub fn uri() -> AppUri {
     AppUri::parse(URI).expect("Simulation App URI")
 }
 
+fn document() -> std::io::Result<AppHtml> {
+    AppHtml::new(
+        DOCUMENT
+            .replace(
+                "<!--SIM_HISTORY_STYLE-->",
+                &format!(
+                    "<style>{}</style>",
+                    include_str!("../../assets/history.css")
+                ),
+            )
+            .replace(
+                "<!--SIM_HISTORY_SCRIPT-->",
+                &format!(
+                    "<script>{}</script>",
+                    include_str!("../../assets/history.js")
+                ),
+            ),
+    )
+}
+
 pub fn register(routes: RoutesBuilder<SimMcp>) -> RoutesBuilder<SimMcp> {
     routes.app(AppBuilder::new(uri(), "runs")
         .title("Simulation")
         .description("Discover retained simulation runs, inspect measured results and exact inputs, and run a pinned mission again.")
         .policy(RoutePolicy::permission(crate::api::SimPermission::RunsRead).expect("simulation permission"))
-        .reader(|_: SimMcp, _| async { AppHtml::new(DOCUMENT).map_err(|_| rmcp::ErrorData::internal_error("Simulation App is unavailable", None)) }))
+        .reader(|_: SimMcp, _| async { document().map_err(|_| rmcp::ErrorData::internal_error("Simulation App is unavailable", None)) }))
 }
 
 #[cfg(test)]
@@ -25,7 +45,7 @@ mod tests {
     #[test]
     fn native_app_has_no_remote_fetch_or_embedded_run_identity() {
         let html = super::DOCUMENT;
-        veoveo_hub_sdk::apps::AppHtml::new(html).unwrap();
+        super::document().unwrap();
         assert!(html.contains("ui/initialize"));
         assert!(html.contains("ui/resource-teardown"));
         assert!(html.contains("tool('list_runs'"));
