@@ -227,6 +227,9 @@ pub struct PairInterval {
 pub struct PairTrialCommand {
     pub trial_id: String,
     pub round: u64,
+    pub active: bool,
+    pub round_start_physics_step: u64,
+    pub round_end_physics_step: u64,
     pub red: [f64; 3],
     pub blue: [f64; 3],
 }
@@ -244,9 +247,13 @@ pub struct PairPresentation {
 pub struct PairTrialPresentation {
     pub trial_id: String,
     pub round: u64,
-    pub accepted_point: String,
-    pub red_semantic_rate: String,
-    pub blue_semantic_rate: String,
+    pub observed_physics_step: u64,
+    pub round_start_physics_step: u64,
+    pub native_sequence: Option<Sequence>,
+    pub accepted_point: Option<String>,
+    pub red_semantic_rate: Option<String>,
+    pub blue_semantic_rate: Option<String>,
+    pub close_recording: bool,
     pub red_scored: bool,
     pub blue_scored: bool,
 }
@@ -280,14 +287,49 @@ pub struct PairBodyMeasurement {
 #[serde(rename_all = "snake_case")]
 pub enum PairIntervalOutcome {
     Completed,
+    Boundary,
     Cancelled,
     Interrupted,
 }
+/// A transport can stop at an early cohort without finishing healthy rounds.
+pub const MAX_PAIR_TRANSPORTS: u64 = 12 + 4 + 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairTrialState {
+    Progress,
+    Completed,
+    Adverse,
+    Cancelled,
+    Interrupted,
+    Inactive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairAdverseCause {
+    Fall,
+    OutOfBounds,
+    FallAndOutOfBounds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairTrialTerminal {
+    pub physics_step: u64,
+    pub red: Option<PairAdverseCause>,
+    pub blue: Option<PairAdverseCause>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PairTrialMeasurement {
     pub trial_id: String,
     pub round: u64,
+    pub state: PairTrialState,
+    pub round_start_physics_step: u64,
+    pub end_physics_step: u64,
+    pub terminal: Option<PairTrialTerminal>,
     pub red: PairBodyMeasurement,
     pub blue: PairBodyMeasurement,
 }

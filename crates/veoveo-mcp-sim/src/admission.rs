@@ -418,6 +418,63 @@ fn browse_closure(
     Ok(selected)
 }
 
+/// Read only this definition's existing selected closure. Joined futures are
+/// cancelled with the caller, and completed bodies do not accumulate in memory.
+async fn read_scenario_closure<F, Fut>(
+    wanted: Vec<WantedFile>,
+    initial_size: usize,
+    read: F,
+) -> Result<Vec<InputFile>>
+where
+    F: Fn(WantedFile) -> Fut,
+    Fut: Future<Output = Result<(InputFile, usize)>>,
+{
+    ensure!(
+        wanted.len() <= MAX_FILES && initial_size <= MAX_INPUT_BYTES,
+        "source projection exceeds existing input bounds"
+    );
+    let mut wanted = wanted.into_iter();
+    let mut size = initial_size;
+    let mut files = Vec::new();
+    loop {
+        let Some(first) = wanted.next() else {
+            break;
+        };
+        let one = |wanted: Option<WantedFile>| {
+            let read = &read;
+            async move {
+                match wanted {
+                    Some(wanted) => read(wanted).await.map(Some),
+                    None => Ok(None),
+                }
+            }
+        };
+        let results = tokio::try_join!(
+            one(Some(first)),
+            one(wanted.next()),
+            one(wanted.next()),
+            one(wanted.next())
+        )?;
+        for (file, bytes) in [results.0, results.1, results.2, results.3]
+            .into_iter()
+            .flatten()
+        {
+            ensure!(
+                bytes <= MAX_FILE_BYTES && file.size == bytes as u64,
+                "source projection file exceeds existing byte bound"
+            );
+            size = size.checked_add(bytes).context("source size overflow")?;
+            ensure!(
+                size <= MAX_INPUT_BYTES,
+                "source projection exceeds byte bound"
+            );
+            files.push(file);
+        }
+    }
+    files.sort_by(|a, b| a.logical_path.cmp(&b.logical_path));
+    Ok(files)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
@@ -1169,23 +1226,18 @@ impl Reader {
         stages.sort();
         stages.dedup();
         let selected = browse_closure(wanted, path, mission, &packages, &stages)?;
-        let mut files = vec![scenario_file];
-        let mut size = bytes.len();
-        // Projection retains only hashes/addresses; native source bytes are never published here.
-        for wanted in selected {
-            if wanted.0 == path {
-                continue;
-            }
+        let selected = selected
+            .into_iter()
+            .filter(|wanted| wanted.0 != path)
+            .collect();
+        let mut files = read_scenario_closure(selected, bytes.len(), |wanted| async move {
             let (input, data) = self.input_bytes(&wanted).await?;
-            size = size
-                .checked_add(data.len())
-                .context("source size overflow")?;
-            ensure!(
-                size <= MAX_INPUT_BYTES,
-                "source projection exceeds byte bound"
-            );
-            files.push(input);
-        }
+            // The digest/address checks are unchanged. Drop the verified body
+            // here, before this joined future returns its small metadata tuple.
+            Ok((input, data.len()))
+        })
+        .await?;
+        files.push(scenario_file);
         files.sort_by(|a, b| a.logical_path.cmp(&b.logical_path));
         Ok((project, library, files, bytes))
     }
@@ -1902,6 +1954,178 @@ mod tests {
             address: Some("native-address".into()),
             size: Some(1),
         }
+    }
+
+    fn projected_test_files(count: usize) -> Vec<WantedFile> {
+        (0..count)
+            .rev()
+            .map(|index| {
+                let path = format!("models/{index:04}.dae");
+                (
+                    path.clone(),
+                    stage_test_source("ab", "cd", "/"),
+                    stage_test_entry(&path),
+                )
+            })
+            .collect()
+    }
+    fn projected_test_file(wanted: WantedFile, size: usize) -> InputFile {
+        InputFile {
+            logical_path: wanted.0,
+            source: wanted.1,
+            source_path: wanted.2.path,
+            address: wanted.2.address.unwrap(),
+            sha256: digest(b"synthetic source fixture"),
+            size: size as u64,
+        }
+    }
+    struct ActiveProjectionRead(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for ActiveProjectionRead {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn selected_closure_joins_four_reads_and_keeps_deterministic_native_bindings() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = AtomicUsize::new(0);
+        let barrier = tokio::sync::Barrier::new(4);
+        let seen = std::sync::Mutex::new(Vec::new());
+        let read = read_scenario_closure(projected_test_files(8), 1, |wanted| {
+            let active = Arc::clone(&active);
+            let peak = &peak;
+            let barrier = &barrier;
+            let seen = &seen;
+            async move {
+                let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+                let _live = ActiveProjectionRead(active);
+                peak.fetch_max(count, Ordering::SeqCst);
+                barrier.wait().await;
+                tokio::task::yield_now().await;
+                seen.lock().unwrap().push((
+                    wanted.0.clone(),
+                    wanted.1.clone(),
+                    wanted.2.path.clone(),
+                ));
+                Ok((projected_test_file(wanted, 1), 1))
+            }
+        });
+        let files = tokio::time::timeout(Duration::from_secs(1), read)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(peak.load(Ordering::SeqCst), 4);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(seen.lock().unwrap().len(), 8);
+        assert!(
+            files
+                .windows(2)
+                .all(|pair| pair[0].logical_path < pair[1].logical_path)
+        );
+        for file in files {
+            assert_eq!(file.source, stage_test_source("ab", "cd", "/"));
+            assert_eq!(file.logical_path, file.source_path);
+            assert_eq!(file.address, "native-address");
+        }
+    }
+
+    #[tokio::test]
+    async fn selected_closure_denial_drops_joined_reads_and_never_starts_later_groups() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let active = Arc::new(AtomicUsize::new(0));
+        let started = AtomicUsize::new(0);
+        let failure = read_scenario_closure(projected_test_files(8), 0, |wanted| {
+            let active = Arc::clone(&active);
+            let started = &started;
+            async move {
+                active.fetch_add(1, Ordering::SeqCst);
+                let _live = ActiveProjectionRead(active);
+                started.fetch_add(1, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                if wanted.0 == "models/0007.dae" {
+                    return Err(SourceUnavailable.into());
+                }
+                std::future::pending::<Result<(InputFile, usize)>>().await
+            }
+        })
+        .await
+        .unwrap_err();
+        assert!(failure.downcast_ref::<SourceUnavailable>().is_some());
+        assert_eq!(started.load(Ordering::SeqCst), 4);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn selected_closure_outer_deadline_cancels_all_live_reads_without_background_work() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let active = Arc::new(AtomicUsize::new(0));
+        let started = AtomicUsize::new(0);
+        let read = read_scenario_closure(projected_test_files(8), 0, |_wanted| {
+            let active = Arc::clone(&active);
+            let started = &started;
+            async move {
+                active.fetch_add(1, Ordering::SeqCst);
+                let _live = ActiveProjectionRead(active);
+                started.fetch_add(1, Ordering::SeqCst);
+                std::future::pending::<Result<(InputFile, usize)>>().await
+            }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), read)
+                .await
+                .is_err()
+        );
+        assert_eq!(started.load(Ordering::SeqCst), 4);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn selected_closure_preserves_file_aggregate_limits_and_current_caller_refusal() {
+        let oversize = read_scenario_closure(projected_test_files(1), 0, |wanted| async move {
+            let size = MAX_FILE_BYTES + 1;
+            Ok((projected_test_file(wanted, size), size))
+        })
+        .await;
+        assert!(oversize.is_err());
+        let aggregate = read_scenario_closure(projected_test_files(8), 1, |wanted| async move {
+            Ok((projected_test_file(wanted, MAX_FILE_BYTES), MAX_FILE_BYTES))
+        })
+        .await;
+        assert!(aggregate.is_err());
+        let good = read_scenario_closure(projected_test_files(1), 0, |wanted| async move {
+            Ok((projected_test_file(wanted, 1), 1))
+        })
+        .await
+        .unwrap();
+        assert_eq!(good.len(), 1);
+        // A second caller operation performs its own read and cannot reuse the
+        // first operation's result when that caller is refused.
+        let refused = read_scenario_closure(projected_test_files(1), 0, |_wanted| async move {
+            Err(SourceUnavailable.into())
+        })
+        .await
+        .unwrap_err();
+        assert!(refused.downcast_ref::<SourceUnavailable>().is_some());
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let oversized_inventory =
+            read_scenario_closure(projected_test_files(MAX_FILES + 1), 0, |wanted| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move { Ok((projected_test_file(wanted, 1), 1)) }
+            })
+            .await;
+        assert!(oversized_inventory.is_err());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     fn stage_test_report(

@@ -91,6 +91,25 @@ function recordedGridFrame(projection,step){
  const frame=projection.media?.frames?.find(frame=>frame[0]>=step);
  return frame?{observedPhysicsStep:step,observedTimeSeconds:step*dt/1e9,capturedPhysicsStep:frame[0],capturedTimeSeconds:frame[0]*dt/1e9,videoTimeSeconds:frame[1]}:null;
 }
+function recordedGridMaximum(projections){
+ const ends=projections.filter(projection=>projection?.media?.video&&projection.media.frames?.length)
+  .map(projection=>projection.media.frames.at(-1)[0]).filter(step=>Number.isSafeInteger(step)&&step>=0);
+ return ends.length?Math.max(...ends):null;
+}
+function recordedGridPosition(projection,step){
+ if(!projection?.media?.video||!Number.isSafeInteger(step)||step<0)return null;
+ const last=projection.media.frames?.at(-1);if(!last)return null;
+ const cue=recordedGridFrame(projection,Math.min(step,last[0]));if(!cue)return null;
+ const mission=comparisonMission(projection),end=mission?.observations?.at(-1)?.physical?.endPhysicsStep;
+ const terminal=['completed','failed','cancelled','interrupted'].includes(mission?.status)&&Number.isSafeInteger(end)&&end>=0;
+ return {cue,held:step>last[0],physicalTerminal:terminal&&end===last[0],terminalStep:terminal?end:null};
+}
+function recordedGridEndLabel(position){
+ const cue=position.cue;
+ const frame=`${cue.capturedTimeSeconds.toFixed(3)} simulated s · ${cue.videoTimeSeconds.toFixed(3)} media s`;
+ return position.physicalTerminal?'Trial ended at '+frame+'. Holding its final verified frame.':
+  'Recording ends at '+frame+'. No later frame is retained.';
+}
 function comparisonClockDrift(event,leftTime,rightTime,leftPeriod,rightPeriod){
  if(!event?.seekable||![leftTime,rightTime,leftPeriod,rightPeriod].every(Number.isFinite)||leftPeriod<=0||rightPeriod<=0)return null;
  const left=leftTime-event.left.cue.videoTimeSeconds,right=rightTime-event.right.cue.videoTimeSeconds;
@@ -142,10 +161,12 @@ async function openComparison(){
  if(comparisonSelections.size!==2)return;
  comparisonButton.disabled=true;
  try{
-  const ids=[...comparisonSelections];
-  const admitted=selected?.report===ids[0]&&assets?.reviewUri?assets:await tool('inspect_assets',{report:ids[0]});
+  const ids=[...comparisonSelections],leftTrial=listedTrial(rows.get(ids[0])),rightTrial=listedTrial(rows.get(ids[1]));
+  const admitted=selected?.report===ids[0]&&assets?.reviewUri&&(assets.trial??null)===(leftTrial??null)?assets:await tool('inspect_assets',{report:ids[0],trial:leftTrial});
   if(!admitted.reviewUri)throw Error('Authenticated comparison is not available for this server.');
   const target=new URL(admitted.reviewUri);target.searchParams.set('compare',ids[1]);
+  target.searchParams.delete('point');target.searchParams.delete('comparePoint');
+  if(rightTrial)target.searchParams.set('compareTrial',rightTrial);else target.searchParams.delete('compareTrial');
   await request('ui/open-link',{url:target.href});
  }catch(reason){error(reason)}finally{updateComparisonButton()}
 }
@@ -267,16 +288,18 @@ function renderComparison(){
  if(facts.length)root.append(node('p',facts.join(' · '),'source-note'));
  if(gridReview){
   const label=node('label','Shared simulation clock '),clock=node('input'),readout=node('output','0.000 simulated s');clock.type='range';clock.step='1';clock.min='0';clock.value='0';clock.setAttribute('aria-label','Recorded batch physics step');
-  const readable=projections.filter(projection=>projection?.media?.frames?.length);
-  clock.max=String(readable.length?Math.min(...readable.map(projection=>projection.media.frames.at(-1)[0])):0);clock.disabled=!readable.length;
+  const maximum=recordedGridMaximum(projections);
+  clock.max=String(maximum??0);clock.disabled=maximum===null;
   clock.oninput=()=>{
    pauseAll();clearAlignment();const step=Number(clock.value);let observed=null;
    for(const pane of panes){
-    const cue=recordedGridFrame(pane.projection,step);
+    const position=recordedGridPosition(pane.projection,step),cue=position?.cue;
     if(!cue||!pane.video){pane.clock.textContent='No readable recorded frame is available at this simulation step.';continue}
-    observed=cue;seek(pane,cue);
-    const event=comparisonEvents(pane.projection).filter(event=>event.seekable&&event.cue.observedPhysicsStep<=step).at(-1);
-    if(event){if(pane.historyMounted)window.SimNativeHistory.choose(pane.history,event.step);else pane.pendingStep=event.step}
+    if(!observed||cue.observedPhysicsStep>observed.observedPhysicsStep)observed=cue;seek(pane,cue);
+    if(position.held)pane.clock.textContent=recordedGridEndLabel(position);
+    const event=comparisonEvents(pane.projection).filter(event=>event.seekable&&event.cue.capturedPhysicsStep<=cue.capturedPhysicsStep).at(-1);
+    const historyStep=event?.step??0;
+    if(pane.historyMounted)window.SimNativeHistory.choose(pane.history,historyStep);else pane.pendingStep=historyStep;
    }
    readout.textContent=observed?`${observed.observedTimeSeconds.toFixed(3)} simulated s · requested step ${step}`:'Frame unavailable';
    status.textContent='Players were positioned using their retained frame maps. Playback clocks remain independent until a native event is aligned.';

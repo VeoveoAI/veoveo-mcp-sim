@@ -211,7 +211,8 @@ pub(crate) async fn inspect_report(
     reader: Reader,
     artifacts: &ArtifactClient,
 ) -> Result<RunAssets, ToolError> {
-    inspect_report_trial(report, reader, artifacts, None).await
+    let trial = crate::runs::current_review_trial(&report.document, None, None, artifacts).await?;
+    inspect_report_trial(report, reader, artifacts, trial.as_deref()).await
 }
 
 pub(crate) async fn inspect_report_trial(
@@ -344,16 +345,19 @@ pub(crate) fn library_link(source: &SourceIdentity) -> Result<SourceLibrary> {
     if source.path != "/" {
         safe_relative(&source.path)?;
     }
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("view", "files");
+    query.append_pair("repository", source.repository.as_str());
+    query.append_pair("branch", &format!("@{}", source.revision.as_str()));
+    query.append_pair("revision", source.revision.as_str());
+    if source.path != "/" {
+        query.append_pair("path", &source.path);
+    }
     Ok(SourceLibrary {
         repository: source.repository.clone(),
         revision: source.revision.clone(),
         path: source.path.clone(),
-        view_uri: format!(
-            "/apps/repo/activity?repository={}&branch=%40{}&revision={}",
-            source.repository.as_str(),
-            source.revision.as_str(),
-            source.revision.as_str()
-        ),
+        view_uri: format!("/apps/repo/activity?{}", query.finish()),
     })
 }
 
@@ -1184,6 +1188,7 @@ mod tests {
         let url = url::Url::parse(&format!("https://hub.example{}", linked.view_uri)).unwrap();
         assert_eq!(url.path(), "/apps/repo/activity");
         let query = url.query_pairs().collect::<BTreeMap<_, _>>();
+        assert_eq!(query["view"], "files");
         assert_eq!(query["repository"], model.source.repository.as_str());
         assert_eq!(
             query["branch"],
@@ -1191,6 +1196,19 @@ mod tests {
         );
         assert_eq!(query["revision"], model.source.revision.as_str());
         assert_eq!(linked.path, "/");
+        assert!(!query.contains_key("path"));
+
+        let mut folder = model.source.clone();
+        folder.path = "robots/unitree models".into();
+        let linked = library_link(&folder).unwrap();
+        let url = url::Url::parse(&format!("https://hub.example{}", linked.view_uri)).unwrap();
+        let query = url.query_pairs().collect::<BTreeMap<_, _>>();
+        assert_eq!(query["path"], folder.path);
+        assert_eq!(query["revision"], folder.revision.as_str());
+        assert_eq!(query["branch"], format!("@{}", folder.revision.as_str()));
+        assert_eq!(linked.path, folder.path);
+        folder.path = "../private".into();
+        assert!(library_link(&folder).is_err());
     }
     #[test]
     fn optional_scene_projection_does_not_require_private_contributors_to_read_public_sources() {

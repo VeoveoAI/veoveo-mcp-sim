@@ -265,9 +265,10 @@ async fn review_projection(
     let report = crate::runs::inspect_report(id, artifacts)
         .await
         .map_err(|_| anyhow::anyhow!("report refused"))?;
-    let index = crate::history::trial_index(&report.document, trial)
-        .map_err(|_| anyhow::anyhow!("trial refused"))?;
-    let requested_trial = index.map(|index| format!("trial-{index:04}"));
+    let requested_trial =
+        crate::runs::current_review_trial(&report.document, trial, point, artifacts)
+            .await
+            .map_err(|_| anyhow::anyhow!("trial refused"))?;
     // Native ancestry resolves the point before choosing independently authorized
     // media. A sibling never borrows the previous trial's movie or frame map.
     let (resolved, initial) = tokio::join!(

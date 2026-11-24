@@ -128,3 +128,51 @@ test('four-trial alignment uses each retained frame clock and can leave a refuse
  assert.equal(partial.sides[3],null);assert.equal(partial.seekable,true);assert.ok(context.sharedMediaRange(partial,[.2,.2,.2,undefined]));
  values[2].history=null;assert.equal(context.sharedComparisonEvents(values)[0].sides[2],null);
 });
+
+
+test('unequal grid spans the last readable frame and holds each verified terminal independently',()=>{
+ const values=[0,1,2,3].map(index=>pairedProjection({trial:`trial-000${index}`}));
+ for(const [index,value]of values.entries()){
+  const end=index===0?1:4800;
+  const mission=value.report.document.physical.mission.trials.find(row=>row.trialId===value.trial);
+  mission.status='completed';mission.observations.at(-1).physical.endPhysicsStep=end;
+  value.media.video='caller-readable-'+index;
+  value.media.frames=[[0,0],[end,index===0?.05:24]];
+ }
+ assert.equal(context.recordedGridMaximum(values),4800);
+ const ended=context.recordedGridPosition(values[0],4400);
+ assert.equal(ended.held,true);assert.equal(ended.physicalTerminal,true);
+ assert.equal(ended.cue.capturedPhysicsStep,1);assert.equal(ended.cue.capturedTimeSeconds,.005);
+ assert.equal(ended.cue.videoTimeSeconds,.05);
+ assert.match(context.recordedGridEndLabel(ended),/Trial ended at 0.005 simulated s · 0.050 media s/);
+ const earlier=context.recordedGridPosition(values[0],0);
+ assert.equal(earlier.held,false);assert.equal(earlier.cue.videoTimeSeconds,0);
+ values[1].media=null;values[2].media={frames:[[0,0],[9600,48]]};
+ assert.equal(context.recordedGridMaximum(values),4800);
+ assert.equal(context.recordedGridPosition(values[1],1),null);
+ assert.equal(context.recordedGridPosition(values[2],1),null);
+ values[3].media.frames=[[0,0],[100,.5]];
+ const partial=context.recordedGridPosition(values[3],4000);
+ assert.equal(partial.physicalTerminal,false);assert.equal(partial.terminalStep,4800);
+ assert.match(context.recordedGridEndLabel(partial),/Recording ends at 0.500 simulated s/);
+ assert.doesNotMatch(context.recordedGridEndLabel(partial),/Trial ended/);
+ values[0].media=null;values[3].media=null;
+ assert.equal(context.recordedGridMaximum(values),null);
+});
+
+test('real complete/cancel map bytes retain unequal clocks in a labeled synthetic composite', {skip:!process.env.SIM_UNEQUAL_GRID_MAPS_JSON},()=>{
+ const samples=JSON.parse(fs.readFileSync(process.env.SIM_UNEQUAL_GRID_MAPS_JSON,'utf8'));
+ assert.equal(samples.length,4);
+ const values=samples.map((sample,index)=>{
+  const value=pairedProjection({trial:`trial-000${index}`}),end=sample.frames.at(-1)[0];
+  const mission=value.report.document.physical.mission.trials.find(row=>row.trialId===value.trial);
+  mission.status='completed';mission.observations.at(-1).physical.endPhysicsStep=end;
+  value.media.video='fixture-only-'+index;value.media.frames=sample.frames;
+  return value;
+ });
+ assert.deepEqual(values.map(value=>value.media.frames.at(-1)[0]),[1,4800,4800,4800]);
+ assert.equal(context.recordedGridMaximum(values),4800);
+ const end=context.recordedGridPosition(values[0],4800);
+ assert.equal(end.cue.capturedTimeSeconds,.005);assert.equal(end.cue.videoTimeSeconds,.05);
+ assert.equal(context.recordedGridPosition(values[1],4800).cue.videoTimeSeconds,24);
+});

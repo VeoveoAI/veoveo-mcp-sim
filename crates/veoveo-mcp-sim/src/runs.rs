@@ -76,6 +76,7 @@ fn candidate(record: &ArtifactRecord) -> Option<RunCandidate> {
             .map(str::to_owned),
         details_unavailable: false,
         recording_available: false,
+        recording_trial: None,
         source: None,
     })
 }
@@ -193,20 +194,9 @@ pub async fn list(
             let _permit = slots.acquire_owned().await.expect("local read semaphore");
             let inspected = inspect_report(id, &artifacts).await;
             let recording = if let Ok(report) = &inspected {
-                recording_access(&report.document, |id| {
-                    let artifacts = artifacts.clone();
-                    async move {
-                        artifacts
-                            .calls()
-                            .read(ReadArtifact { artifact: id })
-                            .timeout(Duration::from_secs(5))
-                            .await
-                            .is_ok_and(|entry| entry.artifact.state == ArtifactState::Available)
-                    }
-                })
-                .await
+                current_recording_access(&report.document, &artifacts).await
             } else {
-                false
+                None
             };
             (index, inspected, recording)
         });
@@ -246,7 +236,8 @@ pub async fn list(
         report.details_unavailable = false;
         report.participant =
             participant(&inspection.document).or_else(|| report.participant.take());
-        report.recording_available = recording;
+        report.recording_available = recording.is_some();
+        report.recording_trial = recording.and_then(|access| access.trial);
     }
     // Dropping JoinSet cancels pending HTTP reads; it never carries authority beyond this request.
     drop(reads);
@@ -256,8 +247,29 @@ pub async fn list(
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RecordingAccess {
+    pub(crate) trial: Option<String>,
+}
+
+async fn recording_member_readable(artifacts: &ArtifactClient, id: ArtifactId) -> bool {
+    artifacts
+        .calls()
+        .read(ReadArtifact { artifact: id })
+        .timeout(Duration::from_secs(5))
+        .await
+        .is_ok_and(|entry| entry.artifact.state == ArtifactState::Available)
+}
+
+pub(crate) async fn current_recording_access(
+    document: &Value,
+    artifacts: &ArtifactClient,
+) -> Option<RecordingAccess> {
+    recording_access(document, |id| recording_member_readable(artifacts, id)).await
+}
+
 /// Report references do not grant their members. Re-run this on every listing.
-async fn recording_access<F, Fut>(document: &Value, mut readable: F) -> bool
+async fn recording_access<F, Fut>(document: &Value, mut readable: F) -> Option<RecordingAccess>
 where
     F: FnMut(ArtifactId) -> Fut,
     Fut: Future<Output = bool>,
@@ -275,14 +287,14 @@ where
                 if let Ok(output) =
                     crate::playback::media_outputs(document, Some(&format!("trial-{index:04}")))
                 {
-                    outputs.push(output)
+                    outputs.push((Some(format!("trial-{index:04}")), output))
                 }
             }
         }
-        Ok(None) => outputs.push(&document["outputs"]),
-        Err(_) => return false,
+        Ok(None) => outputs.push((None, &document["outputs"])),
+        Err(_) => return None,
     }
-    for output in outputs {
+    for (trial, output) in outputs {
         let (Some(video), Some(map)) = (
             parse(output, "/video/artifact"),
             parse(output, "/frameTimeMap/artifact"),
@@ -294,10 +306,45 @@ where
         }
         let (video, map) = tokio::join!(readable(video), readable(map));
         if video && map {
-            return true;
+            return Some(RecordingAccess { trial });
         }
     }
-    false
+    None
+}
+
+/// Media preference applies only to implicit paired review. Named trials and
+/// native points keep the existing native selector and perform no sibling probe.
+pub(crate) async fn review_trial<F, Fut>(
+    document: &Value,
+    requested: Option<&str>,
+    point: Option<&str>,
+    readable: F,
+) -> Result<Option<String>, ToolError>
+where
+    F: FnMut(ArtifactId) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let index = crate::history::trial_index(document, requested)?;
+    if index.is_some()
+        && requested.is_none()
+        && point.is_none()
+        && let Some(access) = recording_access(document, readable).await
+    {
+        return Ok(access.trial);
+    }
+    Ok(index.map(|index| format!("trial-{index:04}")))
+}
+
+pub(crate) async fn current_review_trial(
+    document: &Value,
+    requested: Option<&str>,
+    point: Option<&str>,
+    artifacts: &ArtifactClient,
+) -> Result<Option<String>, ToolError> {
+    review_trial(document, requested, point, |id| {
+        recording_member_readable(artifacts, id)
+    })
+    .await
 }
 
 /// No byte cache carries authority. Every inspection starts a fresh authorized download.
@@ -455,10 +502,141 @@ mod tests {
             "trials":(0..4).map(|index|serde_json::json!({"trialId":format!("trial-{index:04}")})).collect::<Vec<_>>() }},
             "outputs":{"video":{"artifact":video},"frameTimeMap":{"artifact":map},"trials":[
                 {"trialId":"trial-0003","video":{"artifact":video},"frameTimeMap":{"artifact":map}}]}});
-        assert!(super::recording_access(&report, |_| async { true }).await);
-        assert!(!super::recording_access(&report, |id| async move { id != map }).await);
+        assert!(
+            super::recording_access(&report, |_| async { true })
+                .await
+                .is_some()
+        );
+        assert!(
+            super::recording_access(&report, |id| async move { id != map })
+                .await
+                .is_none()
+        );
         report["outputs"]["trials"] = serde_json::json!([]);
-        assert!(!super::recording_access(&report, |_| async { true }).await);
+        assert!(
+            super::recording_access(&report, |_| async { true })
+                .await
+                .is_none()
+        );
+    }
+
+    fn paired_recording_fixture() -> (Value, Vec<(ArtifactId, ArtifactId)>) {
+        let members = (0..4)
+            .map(|_| (ArtifactId::new(), ArtifactId::new()))
+            .collect::<Vec<_>>();
+        let trials = (0..4)
+            .map(|index| serde_json::json!({"trialId":format!("trial-{index:04}")}))
+            .collect::<Vec<_>>();
+        let outputs=members.iter().enumerate().map(|(index,(video,map))|serde_json::json!({
+            "trialId":format!("trial-{index:04}"),"video":{"artifact":video},"frameTimeMap":{"artifact":map}
+        })).collect::<Vec<_>>();
+        (
+            serde_json::json!({"physical":{"mission":{"semanticSnapshotVisibility":"caller_owned_batch_all_four_live_refs","trials":trials}},
+            "outputs":{"trials":outputs}}),
+            members,
+        )
+    }
+
+    #[tokio::test]
+    async fn recording_discovery_retains_first_currently_readable_trial_for_each_caller() {
+        let (report, members) = paired_recording_fixture();
+        let only_two = members[2];
+        let access =
+            super::recording_access(
+                &report,
+                |id| async move { id == only_two.0 || id == only_two.1 },
+            )
+            .await
+            .unwrap();
+        assert_eq!(access.trial.as_deref(), Some("trial-0002"));
+        let access = super::recording_access(&report, |_| async { true })
+            .await
+            .unwrap();
+        assert_eq!(access.trial.as_deref(), Some("trial-0000"));
+        assert!(
+            super::recording_access(&report, |_| async { false })
+                .await
+                .is_none()
+        );
+        // A video grant without its own map does not select another member or leak an ID.
+        assert!(
+            super::recording_access(&report, |id| async move { id == only_two.0 })
+                .await
+                .is_none()
+        );
+        let ordinary = serde_json::json!({"outputs":{"video":{"artifact":only_two.0},"frameTimeMap":{"artifact":only_two.1}}});
+        assert_eq!(
+            super::recording_access(&ordinary, |_| async { true })
+                .await
+                .unwrap()
+                .trial,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn implicit_review_prefers_readable_movie_but_explicit_trial_or_point_never_probes_siblings()
+     {
+        let (report, members) = paired_recording_fixture();
+        let only_two = members[2];
+        assert_eq!(
+            super::review_trial(&report, None, None, |id| async move {
+                id == only_two.0 || id == only_two.1
+            })
+            .await
+            .unwrap()
+            .as_deref(),
+            Some("trial-0002")
+        );
+        assert_eq!(
+            super::review_trial(&report, None, None, |_| async { true })
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("trial-0000")
+        );
+        assert_eq!(
+            super::review_trial(&report, None, None, |_| async { false })
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("trial-0000")
+        );
+        for (trial, point, expected) in [
+            (Some("trial-0000"), None, "trial-0000"),
+            (Some("trial-0003"), None, "trial-0003"),
+            (
+                None,
+                Some("run-00000000000000000000000000000001:4"),
+                "trial-0000",
+            ),
+        ] {
+            let checks = std::cell::Cell::new(0);
+            let selected = super::review_trial(&report, trial, point, |_| {
+                checks.set(checks.get() + 1);
+                async { false }
+            })
+            .await
+            .unwrap();
+            assert_eq!(selected.as_deref(), Some(expected));
+            assert_eq!(checks.get(), 0);
+        }
+        assert!(
+            super::review_trial(&report, Some("trial-0004"), None, |_| async { true })
+                .await
+                .is_err()
+        );
+        let checks = std::cell::Cell::new(0);
+        assert_eq!(
+            super::review_trial(&serde_json::json!({}), None, None, |_| {
+                checks.set(checks.get() + 1);
+                async { false }
+            })
+            .await
+            .unwrap(),
+            None
+        );
+        assert_eq!(checks.get(), 0);
     }
 
     #[tokio::test]
@@ -466,11 +644,25 @@ mod tests {
         let video = veoveo_mcp_artifact::contract::ArtifactId::new();
         let map = veoveo_mcp_artifact::contract::ArtifactId::new();
         let report = serde_json::json!({"outputs":{"video":{"artifact":video},"frameTimeMap":{"artifact":map}}});
-        assert!(super::recording_access(&report, |_| async { true }).await);
-        assert!(!super::recording_access(&report, |id| async move { id != map }).await);
-        assert!(!super::recording_access(&report, |_| async { false }).await);
         assert!(
-            !super::recording_access(&serde_json::json!({"outputs":{}}), |_| async { true }).await
+            super::recording_access(&report, |_| async { true })
+                .await
+                .is_some()
+        );
+        assert!(
+            super::recording_access(&report, |id| async move { id != map })
+                .await
+                .is_none()
+        );
+        assert!(
+            super::recording_access(&report, |_| async { false })
+                .await
+                .is_none()
+        );
+        assert!(
+            super::recording_access(&serde_json::json!({"outputs":{}}), |_| async { true })
+                .await
+                .is_none()
         );
     }
 

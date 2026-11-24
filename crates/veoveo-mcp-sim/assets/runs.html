@@ -176,6 +176,16 @@ function definitionUrl(source){
  const pin=sourcePin(source);if(!pin)return null;
  return '/apps/sim/runs?'+Object.entries({view:'projects',...pin}).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(value)).join('&');
 }
+function runDefinitionSource(value){
+ const project=value?.document?.inputs?.project,replay=value?.replayArguments,original=value?.document?.replay?.arguments;
+ if(!project||!replay||!original||typeof replay.revision!=='string'||!replay.revision.startsWith('@'))return null;
+ const defaultScenario='scenarios/go2-inspection.json';
+ const source=sourcePin({repository:replay.repository,revision:replay.revision.slice(1),scenario:replay.scenario??defaultScenario});
+ if(!source||project.repository!==source.repository||project.revision!==source.revision
+  ||project.path&&project.path!=='/'||original.repository!==source.repository||original.revision!==replay.revision
+  ||(original.scenario??defaultScenario)!==source.scenario)return null;
+ return source;
+}
 function openSourceEntry(){
  if(!requestedSource)return;
  projects?.accept(requestedSource,pushedScenario);
@@ -200,6 +210,8 @@ function human(value){return String(value||'Simulation').replace(/^scenarios\//,
 function when(value){const date=new Date(value);if(!Number.isFinite(date.getTime()))return '';return new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(date)}
 /* run-launch:start */
 function preferredReport(reports){return reports.find(report=>report.recordingAvailable===true)||reports[0]||null}
+function listedTrial(item){return item?.recordingAvailable===true&&/^trial-000[0-3]$/.test(item.recordingTrial||'')?item.recordingTrial:undefined}
+function selectListedReport(item){selectReport(item.report,listedTrial(item))}
 function rowTitle(item,selection){
  if(selection?.robot?.name){
   const environment=selection.scene?.name||(selection.nativeEnvironment?'Native Flat terrain':null);
@@ -343,7 +355,7 @@ async function listing(append=false,choose=false){
  try{
   const page=await tool('list_runs',{cursor:append?cursor:null});if(!append){$('reports').replaceChildren();rows.clear();comparisonSelections.clear();updateComparisonButton()}
   for(const item of page.reports){rows.set(item.report,item);const b=node('button',undefined,'run-item');b.dataset.report=item.report;b.setAttribute('aria-pressed',String(selected?.report===item.report));
-   b.append(node('strong',rowTitle(item,null)));const meta=node('small');meta.append(node('i',undefined,'status-dot '+(item.outcome||'')),document.createTextNode(`${item.outcome||'retained report'} · ${when(item.createdAt)}`));b.append(meta);if(item.recordingAvailable)b.append(node('small','Recording available'));b.onclick=()=>selectReport(item.report);const choice=node('input');choice.type='checkbox';choice.setAttribute('aria-label','Select '+[item.participant,human(item.scenario)].filter(Boolean).join(' · ')+' from '+when(item.createdAt)+' for comparison');choice.checked=comparisonSelections.has(item.report);choice.onchange=()=>{if(choice.checked){if(comparisonSelections.size>=2){choice.checked=false;return}comparisonSelections.add(item.report)}else comparisonSelections.delete(item.report);updateComparisonButton()};const wrapper=node('div',undefined,'comparison-select');wrapper.append(choice,b);$('reports').append(wrapper);
+   b.append(node('strong',rowTitle(item,null)));const meta=node('small');meta.append(node('i',undefined,'status-dot '+(item.outcome||'')),document.createTextNode(`${item.outcome||'retained report'} · ${when(item.createdAt)}`));b.append(meta);if(item.recordingAvailable)b.append(node('small','Recording available'));b.onclick=()=>selectListedReport(item);const choice=node('input');choice.type='checkbox';choice.setAttribute('aria-label','Select '+[item.participant,human(item.scenario)].filter(Boolean).join(' · ')+' from '+when(item.createdAt)+' for comparison');choice.checked=comparisonSelections.has(item.report);choice.onchange=()=>{if(choice.checked){if(comparisonSelections.size>=2){choice.checked=false;return}comparisonSelections.add(item.report)}else comparisonSelections.delete(item.report);updateComparisonButton()};const wrapper=node('div',undefined,'comparison-select');wrapper.append(choice,b);$('reports').append(wrapper);
   }
   markSelection();cursor=page.nextCursor;$('more').hidden=!cursor;$('page-status').textContent=!page.reports.length?(cursor?'Continue to earlier records.':'No further reports.'):'';
   if(choose&&!selected&&!pushedReport&&!requestedSource){const first=preferredReport(page.reports);if(first)await open(first.report);else if(!cursor)empty()}
@@ -352,7 +364,7 @@ async function listing(append=false,choose=false){
 function empty(){const root=$('inspection');root.replaceChildren(node('h1','No retained runs yet'));root.append(node('p','Your completed, failed and cancelled simulation reports will appear here.','muted'))}
 async function open(id,entry=null){
  const generation=++openGeneration;$('error').textContent='';$('open').disabled=true;
- try{const value=await tool('inspect_run',{report:id});if(generation!==openGeneration)return;const preferred=fullReview?.report?.report===id?fullReview.trial||null:id===pushedReport?requestedTrial:null;if(entry){const resolved=reportSelection(value,entry,preferred);selectedTrial=resolved.trial;requestedPoint=resolved.point;nativeEntry={...entry,...resolved,report:id};if(activeHistory&&(activeHistory.report!==id||activeHistory.trial!==selectedTrial||activeHistory.point!==requestedPoint)){window.SimNativeHistory.close(activeHistory.element);activeHistory=null;}}else{nativeEntry=null;requestedPoint=null;selectedTrial=reportSelection(value,null,selected?.report===id?selectedTrial:preferred).trial;}selected=value;assets=null;$('report-id').value=id;markSelection();render();loadAssets(value,generation)}
+ try{const value=await tool('inspect_run',{report:id});if(generation!==openGeneration)return;const ownReview=fullReview?.report?.report===id,listed=rows.get(id),named=id===pushedReport?requestedTrial:null;const preferred=ownReview?fullReview.trial||null:named??(!entry?.point?listedTrial(listed):null);const implicitTrial=Array.isArray(value.document?.physical?.mission?.trials)&&!ownReview&&!entry?.point&&entry?.trial==null&&named==null&&!listed&&selected?.report!==id;if(entry){const resolved=reportSelection(value,entry,preferred);selectedTrial=resolved.trial;requestedPoint=resolved.point;nativeEntry={...entry,...resolved,report:id};if(activeHistory&&(activeHistory.report!==id||activeHistory.trial!==selectedTrial||activeHistory.point!==requestedPoint)){window.SimNativeHistory.close(activeHistory.element);activeHistory=null;}}else{nativeEntry=null;requestedPoint=null;selectedTrial=reportSelection(value,null,selected?.report===id?selectedTrial:preferred).trial;}selected=value;assets=null;$('report-id').value=id;markSelection();render();loadAssets(value,generation,implicitTrial)}
  catch(e){if(generation===openGeneration)error(e)}finally{if(generation===openGeneration)$('open').disabled=false}
 }
 function markSelection(){for(const b of document.querySelectorAll('.run-item')){
@@ -368,13 +380,17 @@ function bindPointAssets(value,result){
  }
  return projected;
 }
-async function loadAssets(value,generation){
+async function loadAssets(value,generation,implicitTrial=false){
  try{
   const cached=nativeEntry?.report===value.report&&nativeEntry.assets?.report===value.report&&(nativeEntry.assets.trial??null)===(selectedTrial??null)?nativeEntry.assets:null;
-  const result=cached??await tool('inspect_assets',{report:value.report,trial:selectedTrial});
+  const result=cached??await tool('inspect_assets',{report:value.report,trial:implicitTrial?null:selectedTrial});
   if(generation!==openGeneration||value.report!==selected?.report)return;
   if(result.report&&result.report!==value.report)throw Error('The asset projection belongs to another report.');
-  if((result.trial??null)!==(selectedTrial??null))throw Error('The asset projection belongs to another trial.');
+  if(implicitTrial){
+   const trials=value.document?.physical?.mission?.trials;
+   if(!/^trial-000[0-3]$/.test(result.trial||'')||!Array.isArray(trials)||trials.filter(row=>row.trialId===result.trial).length!==1)throw Error('The default recording belongs to another trial.');
+   if(result.trial!==selectedTrial){if(activeHistory){window.SimNativeHistory.close(activeHistory.element);activeHistory=null;}selectedTrial=result.trial;if(nativeEntry?.report===value.report)nativeEntry.trial=selectedTrial;}
+  }else if((result.trial??null)!==(selectedTrial??null))throw Error('The asset projection belongs to another trial.');
   if(nativeEntry?.report===value.report)nativeEntry.assets=result;
   assets=bindPointAssets(value,result);
   markSelection();render();
@@ -432,7 +448,7 @@ function pairRounds(m){
 function render(){
  if(!selected)return;
  const value=selected,r=value.document,p=r.physical,batch=p?.mission,trials=batch?.trials,paired=Array.isArray(trials),m=missionFor(value),selection=assets?.selection,identity=paired?{...(selection||r.selection),participants:r.selection?.participants}:selection||r.selection,root=$('inspection'),row=rows.get(value.report),seconds=simulationSeconds(m);
- root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(paired){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗',runUrl(value.report)));if(!fullReview&&(assets?.video||assets?.pointSelectionUnresolved&&assets?.reviewUri)){const play=node('button',assets.pointSelectionUnresolved?'Review selected native point':assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,identity),'narrative'));if(!m&&typeof r.infrastructureError==='string'&&r.infrastructureError){root.append(node('p','Retained diagnostic: '+r.infrastructureError,'error'));root.append(link('Read the retained report ↗','/view/artifact/'+encodeURIComponent(value.report)+'/'+encodeURIComponent(value.name)))}const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
+ root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(paired){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗',runUrl(value.report)));const definition=runDefinitionSource(value);if(definition)reviewLinks.append(link('Simulation definition',definitionUrl(definition)));if(!fullReview&&(assets?.video||assets?.pointSelectionUnresolved&&assets?.reviewUri)){const play=node('button',assets.pointSelectionUnresolved?'Review selected native point':assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,identity),'narrative'));if(!m&&typeof r.infrastructureError==='string'&&r.infrastructureError){root.append(node('p','Retained diagnostic: '+r.infrastructureError,'error'));root.append(link('Read the retained report ↗','/view/artifact/'+encodeURIComponent(value.report)+'/'+encodeURIComponent(value.name)))}const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
  const meta=node('div',undefined,'run-meta');for(const [number,label]of (m?.completedIterations!==undefined?[[m.completedIterations,'completed learning iterations'],[m.trainingInputs?.numEnvs??selection?.nativeEnvironment?.numEnvs??'—','parallel environments'],[Number.isFinite(m.observations?.[0]?.learnerWallSeconds)?m.observations[0].learnerWallSeconds.toFixed(2):'—','learner wall seconds']]:clockMetrics(m,paired?trialDocument(r,m).physical.recording:p?.recording))){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
  if(paired)root.append(trialPicker(value,trials,m));
  const player=playbackFor(value);if(player)root.append(player);
@@ -444,7 +460,8 @@ function render(){
  const heading=node('div',undefined,'section-heading');heading.append(node('h2','Decisions and observations'),node('p','Native Axionomy exchanges and exact account changes'));root.append(heading);const history=historyFor(value);root.append(history.status,history.element);
  const parentRun=relatedRun('parent');if(parentRun)root.append(parentRun);
  const actions=node('div',undefined,'actions'),again=node('button','Run the pinned simulation again','primary');again.disabled=!!currentTask;again.onclick=()=>fullReview?openLink(runUrl(value.report)):runAgain(repeatArguments(value));if(fullReview)again.textContent='Return to Simulation to run again';actions.append(again);if(assets?.controller)actions.append(link('Controller weights',assets.controller.viewUri));if(assets?.checkpoint)actions.append(link('Learned checkpoint',assets.checkpoint.viewUri));root.append(actions);
- const related=node('div',undefined,'related');related.append(node('h3','Other accessible runs'));const other=node('div',undefined,'related-list');for(const item of [...rows.values()].filter(item=>item.report!==value.report).slice(0,4)){const b=node('button',`${human(item.scenario)} · ${item.outcome||'retained'}`);b.onclick=()=>open(item.report);other.append(b)}related.append(other);if(other.childNodes.length)root.append(related);
+ const sameDefinition=definition?relatedScenarioRuns([...rows.values()],definition).filter(item=>item.report!==value.report):[];
+ if(sameDefinition.length){const related=node('div',undefined,'related');related.append(node('h3','Other runs of this definition'));const other=node('div',undefined,'related-list');for(const item of sameDefinition.slice(0,4)){const b=node('button',[item.participant,human(item.scenario),item.outcome||'retained',when(item.createdAt)].filter(Boolean).join(' · '));b.onclick=()=>selectListedReport(item);other.append(b)}related.append(other);root.append(related);}
  const technical=node('details',undefined,'technical');technical.append(node('summary','Source pins and technical details'));technical.append(node('p',row?when(row.createdAt):'Retained run report'));technical.append(detail('Verified selected assets',selection),detail('Execution and cleanup',{execution:p?.executionOutcome,infrastructureError:r.infrastructureError||p?.infrastructureError,workerCleanup:p?.workerCleanup,workerExitSuccess:p?.workerExitSuccess,executionGateClosed:r.executionGateClosed}),detail('Replay inputs',{arguments:value.replayArguments,requiresCurrentInputGrants:true,bitwiseGpuReplayQualified:false}),detail('Output members',r.outputs),detail('Original report and SHA-256 '+value.sha256,r));root.append(technical);
 }
 function robotContext(selection,loaded=!!assets){
@@ -691,7 +708,7 @@ function projectBrowser() {
   const matches = relatedScenarioRuns([...rows.values()],data.source);
   for(const item of matches) {
    const button = node('button',`${rowTitle(item,null)} · ${item.outcome || 'retained'} · ${when(item.createdAt)}`,'run-item');
-   button.onclick = () => selectReport(item.report); section.append(button);
+   button.onclick = () => selectListedReport(item); section.append(button);
   }
   if(!matches.length) section.append(node('p','No matching run is on the currently loaded report pages.','muted'));
   if(cursor) {

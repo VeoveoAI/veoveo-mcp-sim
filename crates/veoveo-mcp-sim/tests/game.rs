@@ -381,7 +381,7 @@ fn batch_ready(batch: &GameBatch, world: &PairWorldSpec) -> WorkerOutput {
         protocol_version: PROTOCOL_VERSION,
         invocation_id: batch.initialize().invocation_id,
         event: WorkerEvent::PairsReady {
-            inputs: serde_json::json!({"physics_dt_ns":5_000_000,"policy_decimation":4,"accepted_game_presentation":true,
+            inputs: serde_json::json!({"physics_dt_ns":5_000_000,"policy_decimation":4,"accepted_game_presentation":true,"independent_trial_boundaries":true,
             "controllers":{"red":{"robotUrdfSha256":"ab".repeat(32),"controllerSha256":"cd".repeat(32)},
                 "blue":{"robotUrdfSha256":"ab".repeat(32),"controllerSha256":"cd".repeat(32)}},
             "membership":(0..4).map(|index|serde_json::json!({"trialId":format!("trial-{index:04}"),"nativeWorld":index,"participants":{"red":index,"blue":index}})).collect::<Vec<_>>(),
@@ -411,6 +411,11 @@ fn batch_reply(command: &WorkerInput, previous: Option<&PairBatchMeasurement>) -
         .iter()
         .enumerate()
         .map(|(index, trial)| {
+            if !trial.active {
+                let mut row = previous.unwrap().trials[index].clone();
+                row.state = veoveo_mcp_sim::PairTrialState::Inactive;
+                return row;
+            }
             let mut red = participant(0., false);
             let mut blue = participant(1.2, true);
             if let Some(previous) = previous {
@@ -419,9 +424,17 @@ fn batch_reply(command: &WorkerInput, previous: Option<&PairBatchMeasurement>) -
                     (&mut blue, &previous.trials[index].blue),
                 ] {
                     own.position_m = prior.position_m;
-                    own.start_position_m = prior.position_m;
+                    own.start_position_m = if trial.round == previous.trials[index].round {
+                        prior.start_position_m
+                    } else {
+                        prior.position_m
+                    };
                     own.orientation_wxyz = prior.orientation_wxyz;
-                    own.start_orientation_wxyz = prior.orientation_wxyz;
+                    own.start_orientation_wxyz = if trial.round == previous.trials[index].round {
+                        prior.start_orientation_wxyz
+                    } else {
+                        prior.orientation_wxyz
+                    };
                 }
             }
             if trial.red[0] != 0. {
@@ -433,6 +446,10 @@ fn batch_reply(command: &WorkerInput, previous: Option<&PairBatchMeasurement>) -
             PairTrialMeasurement {
                 trial_id: trial.trial_id.clone(),
                 round: trial.round,
+                state: veoveo_mcp_sim::PairTrialState::Completed,
+                round_start_physics_step: trial.round_start_physics_step,
+                end_physics_step: interval.start_physics_step + interval.max_physics_steps,
+                terminal: None,
                 red: wire_body(red),
                 blue: wire_body(blue),
             }
@@ -495,7 +512,7 @@ fn actual_jsonl_pair_variants_drive_four_independent_native_round_loops() {
             let observation = trial.observations.last().unwrap();
             assert_eq!(
                 row.accepted_point,
-                axionomy_studio_api::PointId::from(observation.accepted_point).to_string()
+                Some(axionomy_studio_api::PointId::from(observation.accepted_point).to_string())
             );
             assert_eq!(row.red_scored, observation.red_scored);
             assert_eq!(row.blue_scored, observation.blue_scored);
@@ -528,53 +545,209 @@ fn actual_jsonl_pair_variants_drive_four_independent_native_round_loops() {
     );
 }
 #[test]
-fn cancelled_or_fallen_sibling_stops_the_whole_shared_batch_without_advancing_terminal_refs() {
-    for cancelled in [true, false] {
-        let (mut batch, world) = batch_fixture();
-        batch.ready(batch_ready(&batch, &world)).unwrap();
-        let command = batch.request(400).unwrap().unwrap();
-        let mut reply = batch_reply(&command, None);
-        if let WorkerEvent::PairsObserved { observation } = &mut reply.event {
-            observation.end_physics_step = 77;
-            observation.outcome = if cancelled {
-                PairIntervalOutcome::Cancelled
-            } else {
-                PairIntervalOutcome::Interrupted
-            };
-            if !cancelled {
-                observation.trials[2].red.fell = true;
-                observation.trials[2].red.position_m[2] = 0.1;
-            }
+fn invocation_cancel_commits_only_actual_partial_intervals_and_preserves_all_terminal_heads() {
+    let (mut batch, world) = batch_fixture();
+    batch.ready(batch_ready(&batch, &world)).unwrap();
+    let command = batch.request(400).unwrap().unwrap();
+    let mut reply = batch_reply(&command, None);
+    if let WorkerEvent::PairsObserved { observation } = &mut reply.event {
+        observation.end_physics_step = 77;
+        observation.outcome = PairIntervalOutcome::Cancelled;
+        for row in &mut observation.trials {
+            row.state = veoveo_mcp_sim::PairTrialState::Cancelled;
+            row.end_physics_step = 77;
         }
-        batch.accept(reply.clone()).unwrap();
-        let report = batch.report().unwrap();
-        let expected = if cancelled {
-            MissionStatus::Cancelled
-        } else {
-            MissionStatus::Interrupted
-        };
-        assert_eq!(report.status, expected);
-        assert!(
-            report.trials.iter().all(|trial| trial.status == expected
-                && trial.completed_physics_steps == Quantity::new(77))
-        );
-        assert!(batch.accept(reply).is_err());
-        let points = report
+    }
+    batch.accept(reply.clone()).unwrap();
+    let report = batch.report().unwrap();
+    assert_eq!(report.status, MissionStatus::Cancelled);
+    assert!(report.unreported_physical_tail_known);
+    assert!(
+        report
+            .trials
+            .iter()
+            .all(|trial| trial.status == MissionStatus::Cancelled
+                && trial.completed_physics_steps == Quantity::new(77)
+                && trial.terminal.is_none())
+    );
+    assert!(batch.accept(reply).is_err());
+    let points = report
+        .trials
+        .iter()
+        .map(|trial| trial.point)
+        .collect::<Vec<_>>();
+    assert!(batch.request(400).unwrap().is_none());
+    assert_eq!(
+        points,
+        batch
+            .report()
+            .unwrap()
             .trials
             .iter()
             .map(|trial| trial.point)
-            .collect::<Vec<_>>();
-        assert!(batch.request(400).unwrap().is_none());
+            .collect::<Vec<_>>()
+    );
+}
+
+fn adverse_fragment(command: &WorkerInput) -> WorkerOutput {
+    let mut reply = batch_reply(command, None);
+    if let WorkerEvent::PairsObserved { observation } = &mut reply.event {
+        observation.end_physics_step = 77;
+        observation.outcome = PairIntervalOutcome::Boundary;
+        for row in &mut observation.trials {
+            row.state = veoveo_mcp_sim::PairTrialState::Progress;
+            row.end_physics_step = 77;
+        }
+        let row = &mut observation.trials[2];
+        row.state = veoveo_mcp_sim::PairTrialState::Adverse;
+        row.red.out_of_bounds = true;
+        row.red.position_m[0] = 7.01;
+        row.terminal = Some(veoveo_mcp_sim::PairTrialTerminal {
+            physics_step: 77,
+            red: Some(veoveo_mcp_sim::PairAdverseCause::OutOfBounds),
+            blue: None,
+        });
+    }
+    reply
+}
+
+#[test]
+fn one_adverse_trial_freezes_while_healthy_native_choices_resume_and_finish_independently() {
+    let (mut batch, world) = batch_fixture();
+    batch.ready(batch_ready(&batch, &world)).unwrap();
+    let command = batch.request(400).unwrap().unwrap();
+    let pending = batch
+        .report()
+        .unwrap()
+        .trials
+        .iter()
+        .map(|trial| trial.point)
+        .collect::<Vec<_>>();
+    let reply = adverse_fragment(&command);
+    let WorkerEvent::PairsObserved {
+        observation: previous,
+    } = reply.event.clone()
+    else {
+        unreachable!()
+    };
+    batch.accept(reply).unwrap();
+    let report = batch.report().unwrap();
+    let stopped = report.trials[2].point;
+    for index in [0, 1, 3] {
+        assert_eq!(report.trials[index].point, pending[index]);
+        assert!(report.trials[index].observations.is_empty());
+    }
+    assert_eq!(report.trials[2].status, MissionStatus::Interrupted);
+    assert_eq!(report.trials[2].completed_physics_steps, Quantity::new(77));
+    assert_eq!(
+        report.trials[2]
+            .terminal
+            .as_ref()
+            .unwrap()
+            .first_adverse_physics_step,
+        77
+    );
+    let present = batch.presentation_command().unwrap().unwrap();
+    let WorkerCommand::PresentPairs { presentation } = present.command else {
+        unreachable!()
+    };
+    assert!(presentation.trials[2].close_recording);
+    assert!(presentation.trials[0].accepted_point.is_none());
+    let command = batch.request(400).unwrap().unwrap();
+    let WorkerCommand::AdvancePairs { interval, .. } = &command.command else {
+        unreachable!()
+    };
+    assert_eq!(interval.start_physics_step, 77);
+    assert_eq!(interval.max_physics_steps, 323);
+    assert_eq!(interval.trials[0].round_start_physics_step, 0);
+    assert!(!interval.trials[2].active);
+    let mut previous = previous;
+    let reply = batch_reply(&command, Some(&previous));
+    let WorkerEvent::PairsObserved { observation } = reply.event.clone() else {
+        unreachable!()
+    };
+    batch.accept(reply).unwrap();
+    previous = observation;
+    for _ in 1..12 {
+        let command = batch.request(400).unwrap().unwrap();
+        let reply = batch_reply(&command, Some(&previous));
+        let WorkerEvent::PairsObserved { observation } = reply.event.clone() else {
+            unreachable!()
+        };
+        batch.accept(reply).unwrap();
+        previous = observation;
+        assert_eq!(batch.report().unwrap().trials[2].point, stopped);
+    }
+    assert!(batch.request(400).unwrap().is_none());
+    let report = batch.report().unwrap();
+    assert_eq!(report.status, MissionStatus::Interrupted);
+    assert_eq!(report.completed_physics_steps, Quantity::new(4800));
+    assert!(report.unreported_physical_tail_known);
+    for index in [0, 1, 3] {
+        assert_eq!(report.trials[index].status, MissionStatus::Completed);
         assert_eq!(
-            points,
-            batch
-                .report()
-                .unwrap()
-                .trials
-                .iter()
-                .map(|trial| trial.point)
-                .collect::<Vec<_>>()
+            report.trials[index].completed_physics_steps,
+            Quantity::new(4800)
         );
-        assert_eq!(report.last_measured_interval.unwrap().len(), 4);
+        assert!(report.trials[index].terminal.is_none());
+    }
+    assert_eq!(report.trials[2].point, stopped);
+}
+
+#[test]
+fn same_tick_idle_cancel_preserves_previously_terminal_cause_and_only_commits_healthy_siblings() {
+    let (mut batch, world) = batch_fixture();
+    batch.ready(batch_ready(&batch, &world)).unwrap();
+    let command = batch.request(400).unwrap().unwrap();
+    let reply = adverse_fragment(&command);
+    let WorkerEvent::PairsObserved {
+        observation: mut measured,
+    } = reply.event.clone()
+    else {
+        unreachable!()
+    };
+    batch.accept(reply).unwrap();
+    let stopped = batch.report().unwrap().trials[2].point;
+    let cancel = batch.cancel_command().unwrap();
+    let WorkerCommand::Cancel { sequence } = cancel.command else {
+        unreachable!()
+    };
+    measured.sequence = sequence;
+    measured.start_physics_step = 77;
+    measured.end_physics_step = 77;
+    measured.outcome = PairIntervalOutcome::Cancelled;
+    for (index, row) in measured.trials.iter_mut().enumerate() {
+        row.state = if index == 2 {
+            veoveo_mcp_sim::PairTrialState::Inactive
+        } else {
+            veoveo_mcp_sim::PairTrialState::Cancelled
+        };
+    }
+    batch
+        .accept(WorkerOutput {
+            protocol_version: PROTOCOL_VERSION,
+            invocation_id: cancel.invocation_id,
+            event: WorkerEvent::PairsObserved {
+                observation: measured,
+            },
+        })
+        .unwrap();
+    let report = batch.report().unwrap();
+    assert_eq!(report.status, MissionStatus::Cancelled);
+    assert_eq!(report.trials[2].point, stopped);
+    assert_eq!(
+        report.trials[2]
+            .terminal
+            .as_ref()
+            .unwrap()
+            .first_adverse_physics_step,
+        77
+    );
+    for index in [0, 1, 3] {
+        assert_eq!(report.trials[index].status, MissionStatus::Cancelled);
+        assert_eq!(
+            report.trials[index].completed_physics_steps,
+            Quantity::new(77)
+        );
     }
 }

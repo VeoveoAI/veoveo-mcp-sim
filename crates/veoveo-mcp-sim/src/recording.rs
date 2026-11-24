@@ -66,6 +66,7 @@ fn validate_pair_map(
     let native = &ready["membership"][index]["nativeWorld"];
     let mut normalized = Vec::new();
     let mut endpoint = None;
+    let mut accepted_boundaries = std::collections::BTreeSet::new();
     for line in std::str::from_utf8(bytes)?.lines() {
         ensure!(line.len() <= 16 * 1024, "trial frame exceeds bound");
         let mut row: Value = serde_json::from_str(line)?;
@@ -141,6 +142,9 @@ fn validate_pair_map(
                 "camera cue differs from native accepted score event"
             );
             let step = integer(&row, "physicsStep")?;
+            if step == observed_step {
+                accepted_boundaries.insert(sequence);
+            }
             ensure!(
                 step >= observed_step,
                 "camera cue predates its native observation"
@@ -164,6 +168,31 @@ fn validate_pair_map(
     validate_map(capture, &normalized, mission.physics_dt_ns, &[])?;
     let actual = integer(capture, "actualPhysicsSteps")?;
     let accepted = trial.completed_physics_steps.to_string().parse::<u64>()?;
+    let captured = integer(capture, "lastCapturedPhysicsStep")?;
+    for observation in &trial.observations {
+        let physical = &observation.physical;
+        if physical.end_physics_step > physical.start_physics_step
+            && (capture["complete"] == true || physical.end_physics_step <= captured)
+        {
+            ensure!(
+                accepted_boundaries.contains(&physical.sequence.0),
+                "retained native boundary lacks its exact accepted observation cue"
+            );
+        }
+    }
+    if trial.terminal.is_some()
+        || trial.observations.last().is_some_and(|observation| {
+            matches!(
+                observation.physical.outcome,
+                crate::game::IntervalOutcome::Cancelled | crate::game::IntervalOutcome::Interrupted
+            )
+        })
+    {
+        ensure!(
+            actual == accepted,
+            "ended trial recording advanced beyond its retained terminal boundary"
+        );
+    }
     ensure!(
         accepted <= actual && actual <= 4800,
         "trial capture contradicts accepted clock"
@@ -455,8 +484,7 @@ fn validate_container(bytes: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn paired_frame_map_binds_native_world_geometry_seed_and_both_selected_bodies() {
+    fn paired_map_fixture() -> (Value, Value, crate::game::GameBatchReport) {
         use crate::game::{GameBatchReport, GameReport};
         use axionomy::Quantity;
         let point =
@@ -491,6 +519,7 @@ mod tests {
                 played_rounds: Quantity::ZERO,
                 completed_physics_steps: Quantity::ZERO,
                 observations: vec![],
+                terminal: None,
             }],
             worker_inputs: Some(
                 json!({"membership":[{"nativeWorld":0}],"initial_conditions":[init],"initial_measurements":[{"participants":bodies}],"controllers":{"red":contract,"blue":contract}}),
@@ -510,6 +539,12 @@ mod tests {
             "viewerAdditionalWorldOffsetM":[0.0,0.0,0.0],"nativeRenderSelection":{"visibleNativeWorlds":[0],"submittedOwnWorldShapes":128,"submittedForeignWorldShapes":0,"submittedGlobalShapes":0},
             "frame":0,"physicsStep":0,"simulationTimeSeconds":0,"videoTimeSeconds":0,"terminalOffCadenceSample":false,
             "cameraAnchorM":[0,0,0.32],"cameraPositionM":[5,-7,5],"cameraTargetM":[0,0,0.42],"cameraAndEncodeApiWallSeconds":0.1});
+        (capture, row, mission)
+    }
+
+    #[test]
+    fn paired_frame_map_binds_native_world_geometry_seed_and_both_selected_bodies() {
+        let (capture, row, mission) = paired_map_fixture();
         validate_pair_map(&capture, &serde_json::to_vec(&row).unwrap(), &mission, 0).unwrap();
         for pointer in [
             "/nativeRenderSelection/submittedForeignWorldShapes",
@@ -541,6 +576,109 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn paired_map_requires_every_recorded_native_boundary_and_rejects_an_older_valid_cue() {
+        use crate::{
+            Sequence,
+            game::{
+                IntervalOutcome, PairObservation, PairReportObservation, ParticipantObservation,
+            },
+        };
+        use axionomy::Quantity;
+        let (mut capture, initial, mut mission) = paired_map_fixture();
+        let body = ParticipantObservation {
+            start_position_m: [0., 0., 0.32],
+            start_orientation_wxyz: [1., 0., 0., 0.],
+            position_m: [0., 0., 0.32],
+            orientation_wxyz: [1., 0., 0., 0.],
+            linear_velocity_mps: [0.; 3],
+            fell: false,
+            out_of_bounds: false,
+        };
+        let mut rows = vec![initial.clone()];
+        for sequence in 1..=2 {
+            let step = sequence * 10;
+            let point = serde_json::from_value(
+                json!({"run":format!("run-{:032x}",sequence+1),"step":sequence*4}),
+            )
+            .unwrap();
+            let observation = PairReportObservation {
+                physical: PairObservation {
+                    invocation: mission.invocation_id,
+                    trial: 0,
+                    sequence: Sequence(sequence),
+                    round: sequence - 1,
+                    start_physics_step: step - 10,
+                    end_physics_step: step,
+                    outcome: IntervalOutcome::Completed,
+                    red: body.clone(),
+                    blue: body.clone(),
+                },
+                red_semantic_rate: "tag/rate/observe/red/hold/done".into(),
+                blue_semantic_rate: "tag/rate/observe/blue/hold/done".into(),
+                separation_m: 0.,
+                accepted_point: point,
+                red_scored: false,
+                blue_scored: false,
+            };
+            let mut row = initial.clone();
+            row["frame"] = json!(sequence);
+            row["physicsStep"] = json!(step);
+            row["simulationTimeSeconds"] = json!(step as f64 * 0.005);
+            row["videoTimeSeconds"] = json!(sequence as f64 / 20.);
+            row["acceptedGameEvent"] = json!({"trial_id":"trial-0000","sequence":sequence,"round":sequence-1,
+                "observed_physics_step":step,"accepted_point":axionomy_studio_api::PointId::from(point).to_string(),
+                "red_semantic_rate":observation.red_semantic_rate,"blue_semantic_rate":observation.blue_semantic_rate,
+                "red_scored":false,"blue_scored":false});
+            rows.push(row);
+            mission.trials[0].observations.push(observation);
+        }
+        mission.trials[0].completed_physics_steps = Quantity::new(20);
+        capture["actualPhysicsSteps"] = json!(20);
+        capture["lastCapturedPhysicsStep"] = json!(20);
+        capture["frames"] = json!(3);
+        capture["encoder"]["frames"] = json!(3);
+        let encode = |rows: &[Value]| {
+            rows.iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        validate_pair_map(&capture, encode(&rows).as_bytes(), &mission, 0).unwrap();
+        for missing in [Value::Null, rows[1]["acceptedGameEvent"].clone()] {
+            let mut changed = rows.clone();
+            changed[2]["acceptedGameEvent"] = missing;
+            assert!(validate_pair_map(&capture, encode(&changed).as_bytes(), &mission, 0).is_err());
+        }
+        // A zero-work cancellation at the existing boundary does not rewrite its frame.
+        let mut zero = mission.trials[0].observations.last().unwrap().clone();
+        zero.physical.sequence = Sequence(3);
+        zero.physical.start_physics_step = 20;
+        zero.physical.outcome = IntervalOutcome::Cancelled;
+        mission.trials[0].observations.push(zero);
+        validate_pair_map(&capture, encode(&rows).as_bytes(), &mission, 0).unwrap();
+        // No footage of a terminal trial may advance while healthy siblings keep stepping.
+        let mut later = rows[2].clone();
+        later["frame"] = json!(3);
+        later["physicsStep"] = json!(30);
+        later["simulationTimeSeconds"] = json!(0.15);
+        later["videoTimeSeconds"] = json!(0.15);
+        rows.push(later);
+        capture["actualPhysicsSteps"] = json!(30);
+        capture["lastCapturedPhysicsStep"] = json!(30);
+        capture["frames"] = json!(4);
+        capture["encoder"]["frames"] = json!(4);
+        assert!(validate_pair_map(&capture, encode(&rows).as_bytes(), &mission, 0).is_err());
+        // A disclosed partial capture may end before a later accepted observation.
+        mission.trials[0].observations.pop();
+        capture["complete"] = json!(false);
+        capture["actualPhysicsSteps"] = json!(20);
+        capture["lastCapturedPhysicsStep"] = json!(10);
+        capture["frames"] = json!(2);
+        capture["encoder"]["frames"] = json!(2);
+        validate_pair_map(&capture, encode(&rows[..2]).as_bytes(), &mission, 0).unwrap();
     }
 
     #[tokio::test]

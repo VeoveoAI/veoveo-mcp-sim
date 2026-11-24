@@ -43,6 +43,10 @@ pub struct PairCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IntervalOutcome {
+    /// Measured fragment only. Never committed as a native observation.
+    Progress,
+    /// Literal endpoint of a previously ended trial. Never committed again.
+    Inactive,
     Completed,
     Cancelled,
     Interrupted,
@@ -98,6 +102,14 @@ pub struct GameReport {
     pub played_rounds: Quantity,
     pub completed_physics_steps: Quantity,
     pub observations: Vec<PairReportObservation>,
+    pub terminal: Option<TrialTerminal>,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrialTerminal {
+    pub first_adverse_physics_step: u64,
+    pub red: Option<crate::PairAdverseCause>,
+    pub blue: Option<crate::PairAdverseCause>,
 }
 struct Pending {
     command: PairCommand,
@@ -203,6 +215,14 @@ impl GameMission {
     }
 
     pub fn accept(&mut self, observation: PairObservation) -> Result<Point, MissionError> {
+        if matches!(
+            observation.outcome,
+            IntervalOutcome::Progress | IntervalOutcome::Inactive
+        ) {
+            return Err(MissionError::InvalidObservation(
+                "uncompleted progress is not a native observation",
+            ));
+        }
         let pending = self.pending.as_ref().ok_or(MissionError::NoPending)?;
         let c = &pending.command;
         if observation.invocation != c.invocation
@@ -347,6 +367,15 @@ impl GameMission {
             played_rounds: self.program.quantity("played")?,
             completed_physics_steps: steps,
             observations: self.observations.clone(),
+            terminal: self.observations.last().and_then(|observation| {
+                let red = adverse_cause(&observation.physical.red);
+                let blue = adverse_cause(&observation.physical.blue);
+                (red.is_some() || blue.is_some()).then_some(TrialTerminal {
+                    first_adverse_physics_step: observation.physical.end_physics_step,
+                    red,
+                    blue,
+                })
+            }),
         })
     }
     pub fn export(&self, path: &Path) -> Result<Vec<u8>, MissionError> {
@@ -428,6 +457,36 @@ fn validate_participant(o: &ParticipantObservation) -> Result<(), MissionError> 
     Ok(())
 }
 
+fn adverse_cause(body: &ParticipantObservation) -> Option<crate::PairAdverseCause> {
+    match (body.fell, body.out_of_bounds) {
+        (true, true) => Some(crate::PairAdverseCause::FallAndOutOfBounds),
+        (true, false) => Some(crate::PairAdverseCause::Fall),
+        (false, true) => Some(crate::PairAdverseCause::OutOfBounds),
+        _ => None,
+    }
+}
+
+fn aggregate_status(trials: &[GameReport]) -> MissionStatus {
+    if trials
+        .iter()
+        .all(|trial| trial.status == MissionStatus::Completed)
+    {
+        MissionStatus::Completed
+    } else if trials
+        .iter()
+        .any(|trial| trial.status == MissionStatus::Failed)
+    {
+        MissionStatus::Failed
+    } else if trials
+        .iter()
+        .any(|trial| trial.status == MissionStatus::Cancelled)
+    {
+        MissionStatus::Cancelled
+    } else {
+        MissionStatus::Interrupted
+    }
+}
+
 fn body_up_z(o: &ParticipantObservation) -> f64 {
     let [_, x, y, _] = o.orientation_wxyz;
     1. - 2. * (x * x + y * y)
@@ -459,7 +518,11 @@ pub struct GameBatch {
     controllers: crate::PairParticipants<String>,
     trials: Vec<GameMission>,
     ready: Option<serde_json::Value>,
-    pending: Option<Vec<PairCommand>>,
+    pending: Option<crate::PairInterval>,
+    native_commands: Vec<Option<PairCommand>>,
+    last_rows: Option<crate::PairBatchMeasurement>,
+    shared_clock: u64,
+    tail_known: bool,
     sequence: u64,
     terminal: Option<MissionStatus>,
     interruption_reason: Option<&'static str>,
@@ -532,6 +595,10 @@ impl GameBatch {
             trials,
             ready: None,
             pending: None,
+            native_commands: vec![None; 4],
+            last_rows: None,
+            shared_clock: 0,
+            tail_known: true,
             sequence: 1,
             terminal: None,
             interruption_reason: None,
@@ -563,6 +630,7 @@ impl GameBatch {
         if inputs["physics_dt_ns"].as_u64() != Some(self.world.physics_dt_ns)
             || inputs["policy_decimation"].as_u64() != Some(u64::from(self.world.policy_decimation))
             || inputs["accepted_game_presentation"] != true
+            || inputs["independent_trial_boundaries"] != true
         {
             return Err(MissionError::InvalidObservation(
                 "paired worker returned another clock or lacks native presentation acknowledgement",
@@ -672,67 +740,81 @@ impl GameBatch {
         if self.terminal.is_some() {
             return Ok(None);
         }
-        let mut commands = Vec::new();
-        for trial in &mut self.trials {
-            if let Some(command) = trial.request(max_steps.min(400))? {
-                commands.push(command)
+        for (index, trial) in self.trials.iter_mut().enumerate() {
+            if trial.pending.is_none()
+                && let Some(command) = trial.request(max_steps.min(400))?
+            {
+                self.native_commands[index] = Some(command);
             }
         }
-        if commands.is_empty() {
-            let statuses = self
+        let active: Vec<bool> = self
+            .trials
+            .iter()
+            .map(|trial| trial.pending.is_some())
+            .collect();
+        if !active.iter().any(|value| *value) {
+            let reports = self
                 .trials
                 .iter()
-                .map(|trial| Ok(trial.report()?.status))
-                .collect::<Result<Vec<_>, MissionError>>()?;
-            self.terminal = Some(
-                if statuses
-                    .iter()
-                    .all(|status| *status == MissionStatus::Completed)
+                .map(GameMission::report)
+                .collect::<Result<Vec<_>, _>>()?;
+            self.terminal = Some(aggregate_status(&reports));
+            return Ok(None);
+        }
+        if self.sequence > crate::MAX_PAIR_TRANSPORTS {
+            return Err(MissionError::UnsupportedRequest);
+        }
+        let mut end = None;
+        let mut rows = Vec::new();
+        for (index, command) in self.native_commands.iter().enumerate() {
+            let command = command.as_ref().ok_or(MissionError::UnsupportedRequest)?;
+            let boundary = command
+                .start_physics_step
+                .checked_add(command.max_physics_steps)
+                .ok_or(MissionError::UnsupportedRequest)?;
+            if active[index] {
+                if command.start_physics_step > self.shared_clock
+                    || boundary <= self.shared_clock
+                    || end.is_some_and(|value| value != boundary)
                 {
-                    MissionStatus::Completed
-                } else if statuses.contains(&MissionStatus::Failed) {
-                    MissionStatus::Failed
-                } else if statuses.contains(&MissionStatus::Cancelled) {
-                    MissionStatus::Cancelled
+                    return Err(MissionError::InvalidObservation(
+                        "active native round boundaries differ",
+                    ));
+                }
+                end = Some(boundary);
+            }
+            rows.push(crate::PairTrialCommand {
+                trial_id: format!("trial-{index:04}"),
+                round: command.round,
+                active: active[index],
+                round_start_physics_step: command.start_physics_step,
+                round_end_physics_step: boundary,
+                red: if active[index] {
+                    [command.red.forward_mps, 0., command.red.yaw_radps]
                 } else {
-                    MissionStatus::Interrupted
+                    [0.; 3]
                 },
-            );
-            return Ok(None);
+                blue: if active[index] {
+                    [command.blue.forward_mps, 0., command.blue.yaw_radps]
+                } else {
+                    [0.; 3]
+                },
+            });
         }
-        if commands.len() != 4
-            || commands.iter().any(|c| {
-                c.start_physics_step != commands[0].start_physics_step
-                    || c.max_physics_steps != commands[0].max_physics_steps
-            })
-        {
-            self.interruption_reason = Some("trial_lifecycles_or_intervals_diverged");
-            self.halt("interrupted")?;
-            return Ok(None);
-        }
-        let trials = commands
-            .iter()
-            .map(|c| crate::PairTrialCommand {
-                trial_id: format!("trial-{:04}", c.trial),
-                round: c.round,
-                red: [c.red.forward_mps, 0., c.red.yaw_radps],
-                blue: [c.blue.forward_mps, 0., c.blue.yaw_radps],
-            })
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| MissionError::UnsupportedRequest)?;
         let interval = crate::PairInterval {
-            start_physics_step: commands[0].start_physics_step,
-            max_physics_steps: commands[0].max_physics_steps,
-            trials,
+            start_physics_step: self.shared_clock,
+            max_physics_steps: end.ok_or(MissionError::NoPending)? - self.shared_clock,
+            trials: rows.try_into().map_err(|_| MissionError::Protocol)?,
         };
-        self.pending = Some(commands);
+        self.pending = Some(interval.clone());
+        self.tail_known = false;
         Ok(Some(self.input(crate::WorkerCommand::AdvancePairs {
             sequence: Sequence(self.sequence),
             interval: Box::new(interval),
         })))
     }
     pub fn accept(&mut self, reply: crate::WorkerOutput) -> Result<Point, MissionError> {
+        use crate::PairTrialState as State;
         if reply.protocol_version != crate::PROTOCOL_VERSION
             || reply.invocation_id != self.invocation
         {
@@ -741,138 +823,256 @@ impl GameBatch {
         let crate::WorkerEvent::PairsObserved { observation } = reply.event else {
             return Err(MissionError::Protocol);
         };
-        let commands = self.pending.as_ref().ok_or(MissionError::NoPending)?;
+        let idle_cancel = self.pending.is_none()
+            && self.trials.iter().any(|trial| trial.pending.is_some())
+            && observation.outcome == crate::PairIntervalOutcome::Cancelled;
+        if self.pending.is_none() && !idle_cancel {
+            return Err(MissionError::NoPending);
+        }
+        let start = self
+            .pending
+            .as_ref()
+            .map_or(self.shared_clock, |value| value.start_physics_step);
+        let max = self
+            .pending
+            .as_ref()
+            .map_or(0, |value| value.max_physics_steps);
         if observation.sequence != Sequence(self.sequence)
-            || observation.start_physics_step != commands[0].start_physics_step
-            || observation.end_physics_step < observation.start_physics_step
-            || observation.end_physics_step - observation.start_physics_step
-                > commands[0].max_physics_steps
+            || self.sequence > crate::MAX_PAIR_TRANSPORTS
+            || observation.start_physics_step != start
+            || observation.end_physics_step < start
+            || observation.end_physics_step - start > max
+            || observation.end_physics_step > 4800
         {
             return Err(MissionError::Fence);
         }
-        // Validate every physical tuple before changing any independent semantic ref.
+        // Validate every fixed slot and its original native command before any ref changes.
         for (index, row) in observation.trials.iter().enumerate() {
-            if row.trial_id != format!("trial-{index:04}") || row.round != commands[index].round {
+            let command = self.native_commands[index]
+                .as_ref()
+                .ok_or(MissionError::NoPending)?;
+            if row.trial_id != format!("trial-{index:04}")
+                || row.round != command.round
+                || row.round_start_physics_step != command.start_physics_step
+            {
                 return Err(MissionError::Fence);
             }
             validate_participant(&row.red.clone().into())?;
             validate_participant(&row.blue.clone().into())?;
-            if self.sequence == 1 {
+            if row.state == State::Inactive {
+                let mut previous =
+                    self.last_rows.as_ref().ok_or(MissionError::Fence)?.trials[index].clone();
+                previous.state = State::Inactive;
+                if *row != previous || self.trials[index].pending.is_some() {
+                    return Err(MissionError::InvalidObservation(
+                        "ended trial endpoint changed or was restarted",
+                    ));
+                }
+                continue;
+            }
+            if self.trials[index].pending.is_none()
+                || row.end_physics_step != observation.end_physics_step
+                || row.end_physics_step < command.start_physics_step
+                || row.end_physics_step - command.start_physics_step > command.max_physics_steps
+            {
+                return Err(MissionError::Fence);
+            }
+            let adverse =
+                row.red.fell || row.blue.fell || row.red.out_of_bounds || row.blue.out_of_bounds;
+            let valid = match row.state {
+                State::Progress => {
+                    !adverse
+                        && row.terminal.is_none()
+                        && row.end_physics_step - command.start_physics_step
+                            < command.max_physics_steps
+                        && observation.outcome == crate::PairIntervalOutcome::Boundary
+                }
+                State::Completed => {
+                    !adverse
+                        && row.terminal.is_none()
+                        && row.end_physics_step - command.start_physics_step
+                            == command.max_physics_steps
+                }
+                State::Adverse => {
+                    adverse
+                        && row.terminal
+                            == Some(crate::PairTrialTerminal {
+                                physics_step: row.end_physics_step,
+                                red: adverse_cause(&row.red.clone().into()),
+                                blue: adverse_cause(&row.blue.clone().into()),
+                            })
+                        && observation.outcome == crate::PairIntervalOutcome::Boundary
+                }
+                State::Cancelled => {
+                    !adverse
+                        && row.terminal.is_none()
+                        && observation.outcome == crate::PairIntervalOutcome::Cancelled
+                }
+                State::Interrupted => {
+                    !adverse
+                        && row.terminal.is_none()
+                        && observation.outcome == crate::PairIntervalOutcome::Interrupted
+                }
+                State::Inactive => unreachable!(),
+            };
+            if !valid {
+                return Err(MissionError::InvalidObservation(
+                    "trial lifecycle contradicts its measured interval",
+                ));
+            }
+            if command.sequence.0 == 1 {
                 let ready = &self.ready.as_ref().ok_or(MissionError::NotReady)?["initial_measurements"]
                     [index]["participants"];
                 for (member, body) in [(0, &row.red), (1, &row.blue)] {
                     if !continues(&initial_observation(&ready[member])?, &body.clone().into()) {
                         return Err(MissionError::InvalidObservation(
-                            "first interval changed the measured initial pose",
+                            "first native round changed the measured initial pose",
                         ));
                     }
                 }
+            } else if let Some(previous) = self.trials[index].observations.last()
+                && (!continues(&previous.physical.red, &row.red.clone().into())
+                    || !continues(&previous.physical.blue, &row.blue.clone().into()))
+            {
+                return Err(MissionError::InvalidObservation(
+                    "native round changed its accepted start pose",
+                ));
             }
         }
-        let adverse = observation.trials.iter().any(|row| {
-            row.red.fell || row.blue.fell || row.red.out_of_bounds || row.blue.out_of_bounds
-        });
-        if adverse {
-            self.interruption_reason = Some("participant_adverse_shared_batch_stop");
+        let has_adverse = observation
+            .trials
+            .iter()
+            .any(|row| row.state == State::Adverse);
+        if (observation.outcome == crate::PairIntervalOutcome::Boundary) != has_adverse
+            || (observation.outcome == crate::PairIntervalOutcome::Completed
+                && observation
+                    .trials
+                    .iter()
+                    .any(|row| !matches!(row.state, State::Completed | State::Inactive)))
+        {
+            return Err(MissionError::InvalidObservation(
+                "batch fragment outcome contradicts its trial rows",
+            ));
         }
-        let lifecycle = match observation.outcome {
-            crate::PairIntervalOutcome::Cancelled => IntervalOutcome::Cancelled,
-            crate::PairIntervalOutcome::Interrupted => IntervalOutcome::Interrupted,
-            crate::PairIntervalOutcome::Completed if adverse => IntervalOutcome::Interrupted,
-            _ => IntervalOutcome::Completed,
-        };
-        self.last_measured_interval = Some(
-            observation
-                .trials
-                .iter()
-                .enumerate()
-                .map(|(index, row)| PairObservation {
-                    invocation: self.invocation,
-                    trial: index as u8,
-                    sequence: commands[index].sequence,
-                    round: row.round,
-                    start_physics_step: observation.start_physics_step,
-                    end_physics_step: observation.end_physics_step,
-                    outcome: lifecycle,
-                    red: row.red.clone().into(),
-                    blue: row.blue.clone().into(),
-                })
-                .collect(),
-        );
-        for (index, row) in observation.trials.into_iter().enumerate() {
-            self.trials[index].accept(PairObservation {
+        let measured = observation
+            .trials
+            .iter()
+            .enumerate()
+            .map(|(index, row)| PairObservation {
                 invocation: self.invocation,
                 trial: index as u8,
-                sequence: commands[index].sequence,
+                sequence: self.native_commands[index]
+                    .as_ref()
+                    .expect("validated command")
+                    .sequence,
                 round: row.round,
-                start_physics_step: observation.start_physics_step,
-                end_physics_step: observation.end_physics_step,
-                outcome: lifecycle,
-                red: row.red.into(),
-                blue: row.blue.into(),
-            })?;
+                start_physics_step: row.round_start_physics_step,
+                end_physics_step: row.end_physics_step,
+                outcome: match row.state {
+                    State::Progress => IntervalOutcome::Progress,
+                    State::Inactive => IntervalOutcome::Inactive,
+                    State::Completed => IntervalOutcome::Completed,
+                    State::Cancelled => IntervalOutcome::Cancelled,
+                    State::Adverse | State::Interrupted => IntervalOutcome::Interrupted,
+                },
+                red: row.red.clone().into(),
+                blue: row.blue.clone().into(),
+            })
+            .collect::<Vec<_>>();
+        self.shared_clock = observation.end_physics_step;
+        self.tail_known = true; // Every slot is an exact, validated paused endpoint.
+        self.last_measured_interval = Some(measured.clone());
+        self.last_rows = Some(*observation);
+        for (index, row) in measured.into_iter().enumerate() {
+            if !matches!(
+                row.outcome,
+                IntervalOutcome::Progress | IntervalOutcome::Inactive
+            ) {
+                let final_round = row.outcome == IntervalOutcome::Completed && row.round == 11;
+                self.trials[index].accept(row)?;
+                // The source's final end-round/finish proposals require no new
+                // physics. Complete those native semantics before reporting or
+                // cancelling an already completed twelve-round trial.
+                if final_round && self.trials[index].request(400)?.is_some() {
+                    return Err(MissionError::UnsupportedRequest);
+                }
+            }
         }
         self.pending = None;
         self.sequence += 1;
-        if lifecycle != IntervalOutcome::Completed {
-            self.terminal = Some(if lifecycle == IntervalOutcome::Cancelled {
-                MissionStatus::Cancelled
-            } else {
-                MissionStatus::Interrupted
-            });
+        if matches!(
+            self.last_rows.as_ref().expect("retained").outcome,
+            crate::PairIntervalOutcome::Cancelled | crate::PairIntervalOutcome::Interrupted
+        ) {
+            let reports = self
+                .trials
+                .iter()
+                .map(GameMission::report)
+                .collect::<Result<Vec<_>, _>>()?;
+            self.terminal = Some(aggregate_status(&reports));
         }
         Ok(self.trials[0].report()?.point)
     }
     pub fn cancel_command(&self) -> Option<crate::WorkerInput> {
-        self.pending.as_ref().map(|_| {
-            self.input(crate::WorkerCommand::Cancel {
-                sequence: Sequence(self.sequence),
-            })
-        })
+        (self.pending.is_some() || self.trials.iter().any(|trial| trial.pending.is_some())).then(
+            || {
+                self.input(crate::WorkerCommand::Cancel {
+                    sequence: Sequence(self.sequence),
+                })
+            },
+        )
     }
 
-    /// Only a fully accepted four-ref interval can acknowledge a camera boundary.
     pub fn presentation_command(&self) -> Result<Option<crate::WorkerInput>, MissionError> {
-        if self.pending.is_some() || self.sequence <= 1 {
+        use crate::PairTrialState as State;
+        if self.pending.is_some() {
             return Ok(None);
         }
+        let Some(measured) = &self.last_rows else {
+            return Ok(None);
+        };
         let mut rows = Vec::new();
-        let mut step = None;
-        for (index, trial) in self.trials.iter().enumerate() {
-            let Some(observation) = trial.observations.last() else {
-                return Ok(None);
+        for (index, row) in measured.trials.iter().enumerate() {
+            let committed = !matches!(row.state, State::Progress | State::Inactive);
+            let accepted = if committed {
+                Some(
+                    self.trials[index]
+                        .observations
+                        .last()
+                        .filter(|value| {
+                            value.physical.round == row.round
+                                && value.physical.end_physics_step == row.end_physics_step
+                        })
+                        .ok_or(MissionError::SemanticFence)?,
+                )
+            } else {
+                None
             };
-            if observation.physical.sequence != Sequence(self.sequence - 1)
-                || step.is_some_and(|value| value != observation.physical.end_physics_step)
-            {
-                return Ok(None);
-            }
-            step = Some(observation.physical.end_physics_step);
             rows.push(crate::PairTrialPresentation {
-                trial_id: format!("trial-{index:04}"),
-                round: observation.physical.round,
-                accepted_point: axionomy_studio_api::PointId::from(observation.accepted_point)
-                    .to_string(),
-                red_semantic_rate: observation.red_semantic_rate.clone(),
-                blue_semantic_rate: observation.blue_semantic_rate.clone(),
-                red_scored: observation.red_scored,
-                blue_scored: observation.blue_scored,
+                trial_id: row.trial_id.clone(),
+                round: row.round,
+                observed_physics_step: row.end_physics_step,
+                round_start_physics_step: row.round_start_physics_step,
+                native_sequence: accepted.map(|value| value.physical.sequence),
+                accepted_point: accepted.map(|value| {
+                    axionomy_studio_api::PointId::from(value.accepted_point).to_string()
+                }),
+                red_semantic_rate: accepted.map(|value| value.red_semantic_rate.clone()),
+                blue_semantic_rate: accepted.map(|value| value.blue_semantic_rate.clone()),
+                close_recording: committed && (row.state != State::Completed || row.round == 11),
+                red_scored: accepted.is_some_and(|value| value.red_scored),
+                blue_scored: accepted.is_some_and(|value| value.blue_scored),
             });
         }
         Ok(Some(self.input(crate::WorkerCommand::PresentPairs {
             presentation: Box::new(crate::PairPresentation {
-                sequence: Sequence(self.sequence - 1),
-                observed_physics_step: step.ok_or(MissionError::NoPending)?,
+                sequence: measured.sequence,
+                observed_physics_step: measured.end_physics_step,
                 trials: rows.try_into().map_err(|_| MissionError::Protocol)?,
             }),
         })))
     }
     pub fn halt(&mut self, reason: &str) -> Result<Point, MissionError> {
-        let all_completed = self.trials.iter().all(|trial| {
-            trial
-                .report()
-                .is_ok_and(|r| r.status == MissionStatus::Completed)
-        });
         for trial in &mut self.trials {
             if matches!(
                 trial.report()?.status,
@@ -882,14 +1082,13 @@ impl GameBatch {
             }
         }
         self.pending = None;
-        if !all_completed {
-            self.terminal = Some(if reason == "cancelled" {
-                MissionStatus::Cancelled
-            } else {
-                MissionStatus::Interrupted
-            });
-        }
-        Ok(self.trials[0].report()?.point)
+        let reports = self
+            .trials
+            .iter()
+            .map(GameMission::report)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.terminal = Some(aggregate_status(&reports));
+        Ok(reports[0].point)
     }
     pub fn report(&self) -> Result<GameBatchReport, MissionError> {
         let trials = self
@@ -900,20 +1099,16 @@ impl GameBatch {
         let status = self.terminal.unwrap_or_else(|| {
             if trials
                 .iter()
-                .all(|trial| trial.status == MissionStatus::Completed)
+                .all(|trial| !matches!(trial.status, MissionStatus::Ready | MissionStatus::Pending))
             {
-                MissionStatus::Completed
+                aggregate_status(&trials)
             } else if self.pending.is_some() {
                 MissionStatus::Pending
             } else {
                 MissionStatus::Ready
             }
         });
-        let steps = trials
-            .iter()
-            .map(|trial| trial.completed_physics_steps)
-            .min()
-            .unwrap_or_else(|| Quantity::new(0));
+        let steps = Quantity::new(self.shared_clock);
         Ok(GameBatchReport {
             invocation_id: self.invocation,
             point: trials[0].point,
@@ -923,12 +1118,9 @@ impl GameBatch {
             trials,
             worker_inputs: self.ready.clone(),
             semantic_snapshot_visibility: "caller_owned_batch_all_four_live_refs",
-            shared_adverse_policy: "stop_all_trials_on_any_physical_adverse_outcome",
+            shared_adverse_policy: "freeze_adverse_trial_continue_healthy_at_shared_clock",
             interruption_reason: self.interruption_reason,
-            unreported_physical_tail_known: !matches!(
-                status,
-                MissionStatus::Cancelled | MissionStatus::Interrupted
-            ),
+            unreported_physical_tail_known: self.tail_known,
             last_measured_interval: self.last_measured_interval.clone(),
         })
     }

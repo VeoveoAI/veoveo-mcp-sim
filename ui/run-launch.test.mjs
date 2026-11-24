@@ -22,3 +22,15 @@ test('unselected rows use only available metadata while selected names come from
  assert.equal(context.rowTitle(item,{robot:{name:'Unitree A1'},scene:{name:'Open Court'},projectName:'Bioma team'}),
   'Unitree A1 · Open Court · Locomotion · Bioma team');
 });
+
+test('implicit list actions carry only a currently admitted canonical recording trial',()=>{
+ const calls=[];context.selectReport=(...args)=>calls.push(args);
+ for(const item of [
+  {report:'only-two',recordingAvailable:true,recordingTrial:'trial-0002'},
+  {report:'all-four',recordingAvailable:true,recordingTrial:'trial-0000'},
+  {report:'none',recordingAvailable:false,recordingTrial:'trial-0002'},
+  {report:'ordinary',recordingAvailable:true},
+  {report:'invalid',recordingAvailable:true,recordingTrial:'trial-0004'},
+ ])context.selectListedReport(item);
+ assert.deepEqual(calls,[['only-two','trial-0002'],['all-four','trial-0000'],['none',undefined],['ordinary',undefined],['invalid',undefined]]);
+});

@@ -546,21 +546,30 @@ async fn cancel_pending(
     output: &mut BufReader<ChildStdout>,
     stop: &StopSignals,
 ) -> Result<CancellationAcknowledgement> {
-    let Some(cancel) = mission.cancel_command() else {
-        return Ok(CancellationAcknowledgement::NoPendingRequest);
-    };
-    // No further dispatch occurs. The original work deadline cannot erase the
-    // bounded opportunity to receive the already-running native operation's stop.
     let until = tokio::time::Instant::now() + CANCEL_GRACE;
-    if let Some(observed) =
-        cancellation_reply(input, output, &cancel, until, &stop.interruption).await?
-    {
+    let mut accepted = false;
+    // A cancellation can race the first adverse fragment. Its terminal cohort
+    // must be acknowledged before a same-tick idle cancel stops healthy pending
+    // siblings. No new physical command is dispatched and the original native
+    // cancellation deadline is shared by both correlated replies.
+    for _ in 0..crate::MAX_PAIR_TRANSPORTS {
+        let Some(cancel) = mission.cancel_command() else {
+            return Ok(if accepted {
+                CancellationAcknowledgement::MeasuredReply
+            } else {
+                CancellationAcknowledgement::NoPendingRequest
+            });
+        };
+        let Some(observed) =
+            cancellation_reply(input, output, &cancel, until, &stop.interruption).await?
+        else {
+            return Ok(CancellationAcknowledgement::DeadlineExceeded);
+        };
         accept_observation(mission, observed)?;
         present_accepted(mission, input, output, &stop.interruption).await?;
-        Ok(CancellationAcknowledgement::MeasuredReply)
-    } else {
-        Ok(CancellationAcknowledgement::DeadlineExceeded)
+        accepted = true;
     }
+    anyhow::bail!("cooperative paired cancellation exceeded its finite transport bound")
 }
 
 async fn present_accepted(
@@ -621,15 +630,22 @@ fn validate_presentation(command: &WorkerInput, reply: &WorkerOutput) -> Result<
         "paired presentation acknowledgement changed its accepted event"
     );
     for (expected, captured) in presentation.trials.iter().zip(&acknowledgement.frames) {
+        let committed = expected.native_sequence.is_some();
+        let nonzero_work = expected.observed_physics_step > expected.round_start_physics_step;
         ensure!(
             captured.trial_id == expected.trial_id
-                && captured.captured_physics_step == presentation.observed_physics_step
+                && captured.captured_physics_step <= expected.observed_physics_step
                 && captured.frame <= 24_000
-                && (captured.presentation_recorded
-                    || (presentation.observed_physics_step == 0
-                        && captured.frame == 0
+                && if committed {
+                    captured.captured_physics_step == expected.observed_physics_step
+                        && captured.presentation_recorded == nonzero_work
+                        && (nonzero_work || (!expected.red_scored && !expected.blue_scored))
+                } else {
+                    !captured.presentation_recorded
                         && !expected.red_scored
-                        && !expected.blue_scored)),
+                        && !expected.blue_scored
+                        && !expected.close_recording
+                },
             "paired presentation acknowledgement changed trial or frame identity"
         );
     }
@@ -792,9 +808,13 @@ mod tests {
             trials: std::array::from_fn(|index| PairTrialPresentation {
                 trial_id: format!("trial-{index:04}"),
                 round: 0,
-                accepted_point: format!("run-{}:4", "ab".repeat(16)),
-                red_semantic_rate: "tag/rate/observe/red/tag/tagged".into(),
-                blue_semantic_rate: "tag/rate/observe/blue/tag/missed".into(),
+                observed_physics_step: 400,
+                round_start_physics_step: 0,
+                native_sequence: Some(Sequence(1)),
+                close_recording: false,
+                accepted_point: Some(format!("run-{}:4", "ab".repeat(16))),
+                red_semantic_rate: Some("tag/rate/observe/red/tag/tagged".into()),
+                blue_semantic_rate: Some("tag/rate/observe/blue/tag/missed".into()),
                 red_scored: true,
                 blue_scored: false,
             }),
@@ -843,7 +863,7 @@ mod tests {
             match change {
                 0 => {
                     acknowledgement.presentation.trials[3].accepted_point =
-                        format!("run-{}:5", "ab".repeat(16))
+                        Some(format!("run-{}:5", "ab".repeat(16)))
                 }
                 1 => acknowledgement.frames[3].trial_id = "trial-0000".into(),
                 2 => acknowledgement.frames[3].presentation_recorded = false,

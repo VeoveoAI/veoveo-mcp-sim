@@ -780,23 +780,19 @@ losing speculative semantic choice is sent to physics. Worker replies are fenced
 by invocation, trial ID, request sequence and start/end step. Rust retains both
 participants' outcomes and derived finite measurements. It applies both native
 observation exchanges atomically per trial and never owns game score or strategy.
-A cancelled or adverse batch retains every trial's last measured shared boundary,
+A cancelled or mixed-outcome batch retains each trial's own last measured boundary,
 including participants that did not finish. The existing owned-child cleanup and
 current-caller evidence retention rules apply unchanged.
 
-The initial transport slice stops the shared batch on any physical adverse
-outcome. All native refs then record interruption, while the actual per-body
-flags identify which participant fell or left its court. A healthy sibling is
-interrupted by that batch boundary, never relabeled as having fallen. This
-limitation must remain visible in its report and review.
-
-Final mixed-outcome acceptance requires trial-specific cause/onset, terminal
-scoring and media boundaries. A trial that finishes or fails stops its own score
-and recording at its measured terminal, while healthy courts continue on the
-native shared clock. A caller cancellation interrupts all still-active trials.
-No semantic ref advances a terminal sibling, and remaining controller/clock
-steps are not presented as additional terminal-trial game work. This is a
-follow-up physical/semantic gate, not proved by the initial batch-stop fixtures.
+A newly adverse trial pauses the shared transport at its actual onset. Its own
+native observation/halt and accepted terminal camera frame are finalized before
+healthy sibling commands resume. Each trial keeps its own cause, score, ref and
+film endpoint. Already terminal slots echo their literal retained boundary and
+receive no further semantic exchange or camera sample. A caller cancellation
+halts only remaining active trials at the actual shared boundary. Older retained
+reports that used a batch-stop policy remain described by their recorded policy.
+Native physics and independent media qualification are required in addition to
+synthetic protocol/semantic fixtures for this mixed-outcome behavior.
 
 The private worker receives only frozen local assets, controller files and bounded
 body-velocity intervals. It receives no semantic store, database, Hub credentials,
@@ -1123,3 +1119,135 @@ Existing finite budgets, cancellation, checkpoints, source/runtime constraints a
 current grants remain in force. Held-out JSON scenarios, native Axionomy/Rhai
 criteria and interpretation remain unchanged. Learning completion is not evidence
 that the experiment improved locomotion or passed held-out criteria.
+
+## Pinned library Files navigation
+
+A currently readable source library opens Repo's existing Files gallery with
+`view=files`, its repository, exact immutable revision and the library's admitted
+repository-relative folder when nonroot. The file branch remains `@revision`.
+This navigates real source rather than a revision's empty push-history view.
+Repo reauthorizes its own gallery, pictures and files. Source linkage implies no
+robot binding, completed run or certification, and it does not replace execution
+pins or add a catalog. Ordinary activity links retain their existing contract.
+
+## Bounded reads for pinned definition review
+
+Read-only scenario inspection reads the same selected native source closure in
+groups of at most four concurrent caller-bound file requests. Exact repository,
+revision, tree address, digest and existing per-file/aggregate byte bounds remain
+in force. Each completed body is hashed and discarded before its future returns
+metadata. At most four bounded bodies are live, not the whole selected package.
+The final file inventory is sorted by logical path independent of completion order.
+
+These are joined futures inside the original inspection operation, without spawned
+background work. A denied or failed required read drops sibling reads in that
+group, and the existing outer deadline cancels all of them. Each request acquires
+current caller credentials through the same native reader and existing narrow
+503 retry. There is no new cache, fallback, permission, timeout or executable
+source dependency. Optional model/scene/governing projections retain their own
+current-caller verification and existing budgets.
+
+## Implicit review selects a currently readable recording
+
+Run discovery retains the first validated paired trial whose video and frame-map
+Artifacts both pass the listing's existing current-caller reads. Its optional
+`recordingTrial` accompanies `recordingAvailable` in the listing response only.
+It is a selection hint, never an access grant or a change to retained evidence.
+Implicit run-row, filmed landing, related-row and two-row comparison actions carry
+that trial into the existing review path. Single-world runs and batches without
+a readable movie keep their normal history-first selection.
+
+A bare own-origin review or asset projection without a named trial or native
+point uses the same bounded member checks to choose a recorded trial. A named
+trial is preserved even if its movie is refused. A native point follows existing
+native ancestry resolution and never triggers a search for a neighboring film.
+Explicit selections therefore do not perform another four-trial review. No frame
+map is downloaded or history opened merely to choose a default. Current report,
+video and map authorization still run at actual use and on media ranges.
+
+The opaque App uses its authorized listing hint when available. For an unlisted
+bare report it may accept the default returned by its normal asset projection,
+validating that the returned trial belongs to that report. Selection generations
+still discard stale results. Current explicit trial/point selections, semantic-
+only branches and denied recordings never fall through to another trial.
+
+## Saved run navigation to its pinned definition
+
+A saved run's header offers Simulation definition only when its admitted project
+identity and typed pinned replay repository/revision/scenario agree with the
+retained replay fields. The existing inspection default supplies the legacy
+omitted scenario path. Malformed, absent or conflicting identities supply no link.
+The destination is the existing Hub Projects App with explicit `view=projects`
+and those exact immutable source values. A moved branch is never consulted.
+Both embedded and full-page review use the existing native open-link transport.
+The destination independently authorizes its normal pinned source inspection.
+Rendering the link performs no additional RPC or source read.
+
+Suggestions below the run are limited to already-listed reports whose native
+source tuple matches that same exact definition through the existing matcher.
+They are other runs, not inferred ancestors. Unrelated suggestions are omitted.
+Explicit caller-readable parent and participant walking-evidence links retain
+their existing independent authorization and meaning.
+
+
+## Reviewing unequal recorded trial lengths
+
+The four-trial grid's shared simulation scrubber spans the last verified frame
+among the caller's readable trial recordings. A shorter recording never hides
+later healthy-trial footage. Beyond a tile's own last recorded frame, the tile
+holds that exact frame and its last frame-mapped native history point. Seeking
+backward reopens earlier verified frames and points. No inaccessible movie or
+semantic-only point gains a frame from a sibling.
+
+A tile labels a physical terminal only when its retained terminal observation and
+status establish that boundary and the last verified frame reaches it. An earlier
+recording end is identified as missing later footage, not as physical completion.
+Simulation time at that frame and its recorded media timestamp remain distinct,
+including an off-cadence 5 ms terminal stored at 50 ms media time. This changes
+only the grid clock. Two-run event alignment and its common overlap retain their
+existing independent-clock semantics.
+
+
+## Independent paired-trial fragments
+
+The paired capability distinguishes transport fragments from native round
+commands. A worker returns at the first newly adverse cohort's actual tick,
+with four stable slots identifying completed, terminal, progress and inactive
+trials. Rust validates every slot and measured cause before committing anything.
+Only a completed round or newly terminal trial consumes its own native pending
+choice. Healthy partial rounds keep their original start point, command and
+measurements until their declared round boundary, even across transport replies.
+
+Newly terminal observations commit through the existing project-owned observation
+and halt functions. Their exact first adverse tick and per-role measured cause
+remain in each trial report, independently of its semantic status. Scores and
+native refs never advance an ended trial. Aggregate status describes the actual
+mixture without relabeling a healthy sibling as fallen. A cancellation halts only
+remaining active trials and preserves already terminal causes, including a
+same-tick or zero-step cancellation.
+
+The server awaits the correlated accepted-camera acknowledgement at that live
+boundary before resuming healthy work. Presentation slots distinguish a newly
+accepted event from progress or a previously closed movie. No sibling movie or
+frame is borrowed. Transport sequences have a separate finite bound derived from
+twelve normal rounds, four possible terminal cohorts and one cancellation. Native
+round indices, per-trial intervals and the overall physics budget retain their
+own validation. The shared snapshot still exposes all four refs as one caller-
+owned batch, and every film/map remains independently authorized.
+
+A zero-work cancellation reuses the existing real boundary image without
+rewriting its previously accepted cue, including when that boundary is later
+than initial frame zero. The private acknowledgement carries the original round
+start separately from its observed endpoint so this case cannot be confused with
+missing positive work. Every positive-work accepted observation within retained
+footage must have its own exact native point and rates on its endpoint frame.
+An older otherwise valid cue does not satisfy that boundary. A disclosed partial
+capture may end before later accepted work. An ended trial's capture clock may
+not pass its retained terminal tick while healthy siblings continue.
+
+Deterministic tests exercise one synthetic boundary exit, healthy continuation,
+partial/zero cancellation, repeated acknowledgement and refusal of post-terminal
+observations or samples. Actual native physics and camera qualification remain
+separate, using source-owned benign locomotion choices rather than adapter-owned
+strategy. All participant bindings and current-runtime held-out prerequisites
+remain unchanged.

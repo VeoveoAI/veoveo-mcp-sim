@@ -148,6 +148,9 @@ pub struct RunCandidate {
     pub details_unavailable: bool,
     /// Fresh current-caller reads admitted both retained video and frame map.
     pub recording_available: bool,
+    /// First paired trial whose movie and frame map passed those same reads.
+    #[serde(default)]
+    pub recording_trial: Option<String>,
     #[serde(default)]
     pub source: Option<SourceRunIdentity>,
 }
