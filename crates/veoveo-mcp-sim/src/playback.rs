@@ -20,7 +20,7 @@ use veoveo_hub_sdk::{
     hosting::{ForwardedBearer, ServerCalls},
 };
 use veoveo_mcp_artifact::{
-    client::ArtifactClient,
+    client::{ArtifactClient, ArtifactClientError},
     contract::{ArtifactId, ArtifactRecord, ArtifactState, ReadArtifact},
 };
 
@@ -539,6 +539,105 @@ fn frame_times(bytes: &[u8]) -> Result<Vec<(u64, f64)>> {
     Ok(result)
 }
 
+#[derive(Clone, Copy)]
+enum MediaOperation {
+    CallerBinding,
+    ReportIdentity,
+    ReportRead,
+    MemberBinding,
+    MapMetadata,
+    VideoMetadata,
+    MediaValidation,
+    Download,
+    RangeValidation,
+    ResponseHeaders,
+}
+impl MediaOperation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::CallerBinding => "caller_binding",
+            Self::ReportIdentity => "report_identity",
+            Self::ReportRead => "report_read",
+            Self::MemberBinding => "member_binding",
+            Self::MapMetadata => "frame_map_metadata",
+            Self::VideoMetadata => "video_metadata",
+            Self::MediaValidation => "media_validation",
+            Self::Download => "compressed_download",
+            Self::RangeValidation => "download_range_validation",
+            Self::ResponseHeaders => "response_headers",
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("report unavailable")]
+struct ReportUnavailable;
+
+#[derive(Debug, PartialEq, Eq)]
+struct MediaFailure {
+    class: &'static str,
+    http_status: Option<u16>,
+    rpc_code: Option<i32>,
+}
+impl MediaFailure {
+    fn class(class: &'static str) -> Self {
+        Self {
+            class,
+            http_status: None,
+            rpc_code: None,
+        }
+    }
+}
+fn call_failure(error: &veoveo_hub_sdk::client::CallError) -> MediaFailure {
+    use veoveo_hub_sdk::client::CallError;
+    match error {
+        CallError::Rejected { code, .. } => MediaFailure {
+            class: "rpc_rejection",
+            http_status: None,
+            rpc_code: Some(*code),
+        },
+        CallError::Refused { .. } | CallError::NoCallerBearer => {
+            MediaFailure::class("credential_acquisition")
+        }
+        CallError::Timeout(_) => MediaFailure::class("request_timeout"),
+        CallError::Transport(_) => MediaFailure::class("rpc_transport"),
+        CallError::Decode(_) | CallError::Content { .. } => {
+            MediaFailure::class("response_validation")
+        }
+        CallError::Tool { .. } => MediaFailure::class("provider_result"),
+        CallError::DeploymentMismatch => MediaFailure::class("deployment_mismatch"),
+        _ => MediaFailure::class("provider_contract"),
+    }
+}
+fn media_failure(error: &anyhow::Error) -> MediaFailure {
+    if let Some(error) = error.downcast_ref::<ArtifactClientError>() {
+        return match error {
+            ArtifactClientError::Call(error) => call_failure(error),
+            ArtifactClientError::Storage { status, .. } => MediaFailure {
+                class: "object_storage",
+                http_status: *status,
+                rpc_code: None,
+            },
+            ArtifactClientError::Protocol(_) => MediaFailure::class("artifact_protocol"),
+            ArtifactClientError::Body(_) => MediaFailure::class("body_io"),
+            ArtifactClientError::SizeMismatch { .. } | ArtifactClientError::TooLarge { .. } => {
+                MediaFailure::class("artifact_size")
+            }
+            ArtifactClientError::UploadFailed { .. } => MediaFailure::class("artifact_state"),
+        };
+    }
+    if let Some(error) = error.downcast_ref::<veoveo_hub_sdk::client::CallError>() {
+        return call_failure(error);
+    }
+    if error.is::<ReportUnavailable>() {
+        return MediaFailure::class("report_unavailable");
+    }
+    if error.is::<serde_json::Error>() {
+        return MediaFailure::class("response_validation");
+    }
+    MediaFailure::class("unclassified")
+}
+
 async fn video(
     State(service): State<Service>,
     Path(id): Path<String>,
@@ -548,16 +647,24 @@ async fn video(
     Extension(bearer): Extension<ForwardedBearer>,
     Extension(calls): Extension<ServerCalls>,
 ) -> Response {
+    let mut operation = MediaOperation::CallerBinding;
     let result = async {
         let artifacts = client(&calls, &identity, &bearer, &service.http)?;
-        let report = crate::runs::inspect_report(ArtifactId::parse(id)?, &artifacts)
+        operation = MediaOperation::ReportIdentity;
+        let report_id = ArtifactId::parse(id)?;
+        operation = MediaOperation::ReportRead;
+        let report = crate::runs::inspect_report(report_id, &artifacts)
             .await
-            .map_err(|_| anyhow::anyhow!("report refused"))?;
+            .map_err(|_| ReportUnavailable)?;
+        operation = MediaOperation::MemberBinding;
         let (video, map) = members(&report, selection.trial.as_deref())?;
         // Both linked products require current grants on every media request,
         // including HEAD/ranges after the original review page was rendered.
+        operation = MediaOperation::MapMetadata;
         member(&artifacts, map, MAP_LIMIT).await?;
+        operation = MediaOperation::VideoMetadata;
         let record = member(&artifacts, video, VIDEO_LIMIT).await?;
+        operation = MediaOperation::MediaValidation;
         ensure!(
             record.media_type.as_str() == "video/mp4",
             "recording is not MP4"
@@ -586,7 +693,9 @@ async fn video(
             } else {
                 download
             };
+            operation = MediaOperation::Download;
             let downloaded = download.await?;
+            operation = MediaOperation::RangeValidation;
             ensure!(
                 downloaded
                     .length
@@ -601,6 +710,7 @@ async fn video(
         } else {
             StatusCode::OK
         };
+        operation = MediaOperation::ResponseHeaders;
         let output = response.headers_mut();
         output.insert(header::CONTENT_TYPE, "video/mp4".parse()?);
         output.insert(
@@ -619,8 +729,16 @@ async fn video(
         Ok::<_, anyhow::Error>(response)
     }
     .await;
-    result.unwrap_or_else(|_| {
-        tracing::warn!(phase = "recording-range", "recording range refused");
+    result.unwrap_or_else(|error| {
+        let failure = media_failure(&error);
+        tracing::warn!(
+            phase = "recording-range",
+            operation = operation.as_str(),
+            failure_class = failure.class,
+            http_status = failure.http_status,
+            rpc_code = failure.rpc_code,
+            "recording range refused"
+        );
         refused()
     })
 }
@@ -726,6 +844,94 @@ mod tests {
         );
         assert!(frames.iter().find(|frame| frame.0 >= 1301).is_none());
     }
+    #[test]
+    fn media_diagnostics_keep_native_storage_status_without_error_text() {
+        for status in [Some(403), Some(503), None] {
+            let error = anyhow::Error::new(ArtifactClientError::Storage {
+                status,
+                message: "private signed URL, grant and identity".into(),
+            })
+            .context("private report identity");
+            let failure = media_failure(&error);
+            assert_eq!(
+                failure,
+                MediaFailure {
+                    class: "object_storage",
+                    http_status: status,
+                    rpc_code: None
+                }
+            );
+            let rendered = format!("{failure:?}");
+            assert!(!rendered.contains("private"));
+            assert!(!rendered.contains("grant"));
+            assert!(!rendered.contains("URL"));
+        }
+        let error = anyhow::Error::new(ArtifactClientError::Protocol("private range response"));
+        assert_eq!(
+            media_failure(&error),
+            MediaFailure::class("artifact_protocol")
+        );
+    }
+
+    #[test]
+    fn media_diagnostics_distinguish_rpc_codes_from_http_and_never_parse_messages() {
+        use veoveo_hub_sdk::client::CallError;
+        let rejected = anyhow::Error::new(ArtifactClientError::Call(CallError::Rejected {
+            code: -32603,
+            message: "HTTP 403 private provider response".into(),
+        }))
+        .context("private caller identity");
+        assert_eq!(
+            media_failure(&rejected),
+            MediaFailure {
+                class: "rpc_rejection",
+                http_status: None,
+                rpc_code: Some(-32603)
+            }
+        );
+        let transport =
+            anyhow::Error::new(CallError::Transport("HTTP 503 signed URL and token".into()));
+        assert_eq!(
+            media_failure(&transport),
+            MediaFailure::class("rpc_transport")
+        );
+        assert_eq!(
+            media_failure(&anyhow::Error::new(CallError::Timeout(
+                std::time::Duration::from_secs(1)
+            ))),
+            MediaFailure::class("request_timeout")
+        );
+        assert_eq!(
+            media_failure(&anyhow::Error::new(CallError::NoCallerBearer)),
+            MediaFailure::class("credential_acquisition")
+        );
+        assert_eq!(
+            media_failure(&anyhow::Error::new(ReportUnavailable)),
+            MediaFailure::class("report_unavailable")
+        );
+        assert_eq!(
+            media_failure(&anyhow::anyhow!("arbitrary HTTP 403 token grant identity")),
+            MediaFailure::class("unclassified")
+        );
+    }
+
+    #[tokio::test]
+    async fn media_diagnostics_preserve_the_same_private_caller_refusal() {
+        let response = refused();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            &body[..],
+            b"This run or its recording is unavailable or not readable by the current caller."
+        );
+    }
+
     #[test]
     fn native_media_ranges_are_bounded_and_single() {
         for (text, expected) in [

@@ -527,6 +527,13 @@ reads the report and independently admits its linked video and frame-map Artifac
 The native Artifact client obtains a fresh authorized download and streams only
 compressed bytes. Revoked member access fails closed even when a page stays open.
 
+A refused media request logs a closed operation stage and a typed failure class.
+An HTTP status or JSON-RPC code is recorded only when the native error provides
+that number. Error messages, URLs, grants and identities are never logged here.
+The public refusal and every current-caller check remain unchanged. The retained
+report reader already sanitizes its errors, so this boundary records only that
+the report was unavailable rather than inventing an upstream reason or status.
+
 The bounded retained frame map is hash-checked against the report. A selected
 observation seeks to the first captured physics step at or after its exact
 observed step, using that frame's recorded media time. The UI shows both times.
