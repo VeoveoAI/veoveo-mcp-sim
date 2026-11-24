@@ -963,14 +963,24 @@ seek/rate changes restore independent clocks. Each tile opens the same recorded
 trial in full review without losing its native point. Single-trial and two-run
 comparison remain available, with their existing authorization boundaries.
 
-The grid reads and validates one semantic snapshot, then projects the four actual
-heads under one bounded inspection permit. Opening four tiles does not compete
-with itself for four permits. Each retained frame map is projected as its exact
+The grid reads and validates one semantic snapshot, opens one read-only native
+store/engine, then projects the four actual heads under one bounded inspection
+permit. Each result is still bound to its own recorded point; one invalid head
+leaves its panel unavailable without borrowing or discarding sibling histories.
+Opening four tiles does not compete with itself for four permits. Each retained frame map is projected as its exact
 step/media-time pairs, so the shared-clock slider seeks an actual next frame
 without interpolating physical motion. Native event alignment can synchronize
 only the readable recordings with history/frame proof; other tiles retain
 independent clocks. Source previews are shared for the one admitted batch input
 closure, while every trial movie/map keeps its independent read boundary.
+
+History failures log only closed internal operation/cause classes and an optional
+fixed batch head index. Native HTTP/RPC status numbers are logged only when the
+typed failure actually supplies them. Snapshot read, bounds/digest, busy capacity,
+native store/engine, per-head projection and blocking-task failures remain
+distinguishable without URLs, artifact IDs, source hashes, grants or arbitrary
+error strings. Public history failures stay generic, camera review stays
+independent, and neither the two-slot limit nor read/projection bounds change.
 
 Projects prefers the selected readable run's source repository, and a matching
 branch tip when one exists, before falling back to the ordinary caller catalog.

@@ -7,7 +7,10 @@ use serde_json::Value;
 use std::sync::{Arc, LazyLock};
 use tokio::{io::AsyncReadExt as _, sync::Semaphore};
 use veoveo_hub_sdk::hosting::{ClientContext, ToolError};
-use veoveo_mcp_artifact::{client::ArtifactClient, contract::ArtifactId};
+use veoveo_mcp_artifact::{
+    client::{ArtifactClient, ArtifactClientError},
+    contract::ArtifactId,
+};
 
 const SNAPSHOT_LIMIT: u64 = 32 * 1024 * 1024;
 const MAX_STEPS: u64 = 128;
@@ -200,13 +203,72 @@ fn recorded_trajectory(
     (0..heads.len()).find(|index| contains(*index))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct HistoryFailure {
+    class: &'static str,
+    http_status: Option<u16>,
+    rpc_code: Option<i32>,
+}
+impl HistoryFailure {
+    fn class(class: &'static str) -> Self {
+        Self {
+            class,
+            http_status: None,
+            rpc_code: None,
+        }
+    }
+}
+fn snapshot_failure(error: &ArtifactClientError) -> HistoryFailure {
+    use veoveo_hub_sdk::client::CallError;
+    match error {
+        ArtifactClientError::Storage { status, .. } => HistoryFailure {
+            class: "object_storage",
+            http_status: *status,
+            rpc_code: None,
+        },
+        ArtifactClientError::Call(CallError::Rejected { code, .. }) => HistoryFailure {
+            class: "rpc_rejection",
+            http_status: None,
+            rpc_code: Some(*code),
+        },
+        ArtifactClientError::Call(CallError::Timeout(_)) => {
+            HistoryFailure::class("request_timeout")
+        }
+        ArtifactClientError::Call(CallError::Transport(_)) => {
+            HistoryFailure::class("rpc_transport")
+        }
+        ArtifactClientError::Call(CallError::Refused { .. } | CallError::NoCallerBearer) => {
+            HistoryFailure::class("credential_acquisition")
+        }
+        ArtifactClientError::Call(_) => HistoryFailure::class("provider_result_or_contract"),
+        ArtifactClientError::Protocol(_) => HistoryFailure::class("artifact_protocol"),
+        _ => HistoryFailure::class("artifact_read"),
+    }
+}
+fn log_history_failure(
+    operation: &'static str,
+    failure: HistoryFailure,
+    head_index: Option<usize>,
+) {
+    tracing::warn!(
+        phase = "native-history",
+        operation,
+        failure_class = failure.class,
+        http_status = failure.http_status,
+        rpc_code = failure.rpc_code,
+        head_index,
+        "native history did not load"
+    );
+}
+
 async fn snapshot_bytes(
     snapshot: ArtifactId,
     expected: &Digest,
     artifacts: &ArtifactClient,
 ) -> Result<Vec<u8>, ToolError> {
     let bytes = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let downloaded = artifacts.download(snapshot).await.map_err(|_| {
+        let downloaded = artifacts.download(snapshot).await.map_err(|error| {
+            log_history_failure("snapshot_download", snapshot_failure(&error), None);
             refused("semantic snapshot is unavailable or not readable by the caller")
         })?;
         if downloaded
@@ -215,6 +277,11 @@ async fn snapshot_bytes(
             .is_none_or(|size| size.bytes() > SNAPSHOT_LIMIT)
             || downloaded.length.is_some_and(|size| size > SNAPSHOT_LIMIT)
         {
+            log_history_failure(
+                "snapshot_metadata",
+                HistoryFailure::class("size_limit"),
+                None,
+            );
             return Err(refused("semantic snapshot exceeds the inspection limit"));
         }
         let mut bytes = Vec::new();
@@ -224,11 +291,25 @@ async fn snapshot_bytes(
             .take(SNAPSHOT_LIMIT + 1)
             .read_to_end(&mut bytes)
             .await
-            .map_err(|_| refused("semantic snapshot bytes could not be read"))?;
+            .map_err(|error| {
+                let failure = error
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<ArtifactClientError>())
+                    .map(snapshot_failure)
+                    .unwrap_or_else(|| HistoryFailure::class("body_io"));
+                log_history_failure("snapshot_body", failure, None);
+                refused("semantic snapshot bytes could not be read")
+            })?;
         if bytes.len() as u64 > SNAPSHOT_LIMIT {
+            log_history_failure("snapshot_body", HistoryFailure::class("size_limit"), None);
             return Err(refused("semantic snapshot exceeds the inspection limit"));
         }
         if crate::admission::digest(&bytes) != *expected {
+            log_history_failure(
+                "snapshot_digest",
+                HistoryFailure::class("binding_mismatch"),
+                None,
+            );
             return Err(refused(
                 "semantic snapshot does not match the report's recorded digest",
             ));
@@ -236,7 +317,14 @@ async fn snapshot_bytes(
         Ok(bytes)
     })
     .await
-    .map_err(|_| refused("semantic snapshot read timed out"))??;
+    .map_err(|_| {
+        log_history_failure(
+            "snapshot_read_deadline",
+            HistoryFailure::class("deadline_exceeded"),
+            None,
+        );
+        refused("semantic snapshot read timed out")
+    })??;
     Ok(bytes)
 }
 
@@ -252,27 +340,63 @@ pub(crate) async fn inspect_batch(
     let mut heads = Vec::new();
     for index in 0..4 {
         let mut document = report.document.clone();
-        select_trial(&mut document, Some(&format!("trial-{index:04}")))?;
-        heads.push(binding(&document)?);
+        select_trial(&mut document, Some(&format!("trial-{index:04}"))).map_err(|error| {
+            log_history_failure(
+                "batch_head_binding",
+                HistoryFailure::class("binding_unavailable"),
+                Some(index),
+            );
+            error
+        })?;
+        heads.push(binding(&document).map_err(|error| {
+            log_history_failure(
+                "batch_head_binding",
+                HistoryFailure::class("binding_unavailable"),
+                Some(index),
+            );
+            error
+        })?);
     }
     let (snapshot, expected, _) = &heads[0];
     if heads
         .iter()
         .any(|(id, sha, _)| id != snapshot || sha != expected)
     {
+        log_history_failure(
+            "batch_snapshot_binding",
+            HistoryFailure::class("binding_mismatch"),
+            None,
+        );
         return Err(refused("paired snapshot bindings disagree"));
     }
     let bytes = snapshot_bytes(*snapshot, expected, artifacts).await?;
-    let permit = INSPECTIONS
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| refused("native history inspection is busy; retry shortly"))?;
+    let permit = batch_permit(INSPECTIONS.clone())?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         project_heads(report.report, heads, &bytes)
     })
     .await
-    .map_err(|_| refused("native batch history inspection could not complete"))
+    .map_err(|_| {
+        log_history_failure(
+            "batch_blocking_join",
+            HistoryFailure::class("blocking_task_failed"),
+            None,
+        );
+        refused("native batch history inspection could not complete")
+    })
+}
+
+fn batch_permit(
+    inspections: Arc<Semaphore>,
+) -> Result<tokio::sync::OwnedSemaphorePermit, ToolError> {
+    inspections.try_acquire_owned().map_err(|_| {
+        log_history_failure(
+            "batch_inspection_capacity",
+            HistoryFailure::class("busy"),
+            None,
+        );
+        refused("native history inspection is busy; retry shortly")
+    })
 }
 
 fn project_heads(
@@ -280,10 +404,51 @@ fn project_heads(
     heads: Vec<(ArtifactId, Digest, Point)>,
     bytes: &[u8],
 ) -> Vec<Option<RunHistory>> {
+    let store = match Store::from_bytes(bytes) {
+        Ok(store) => store,
+        Err(_) => {
+            log_history_failure(
+                "batch_store_open",
+                HistoryFailure::class("native_store"),
+                None,
+            );
+            return vec![None; heads.len()];
+        }
+    };
+    let engine = match Engine::new(store) {
+        Ok(engine) => engine,
+        Err(_) => {
+            log_history_failure(
+                "batch_engine_open",
+                HistoryFailure::class("native_engine"),
+                None,
+            );
+            return vec![None; heads.len()];
+        }
+    };
     heads
         .into_iter()
-        .map(|(snapshot, expected, point)| {
-            project(report, snapshot, expected, point, point, bytes).ok()
+        .enumerate()
+        .map(|(index, (snapshot, expected, point))| {
+            match project_engine(
+                &engine,
+                report,
+                snapshot,
+                expected,
+                point,
+                point,
+                bytes.len(),
+            ) {
+                Ok(history) => Some(history),
+                Err(_) => {
+                    log_history_failure(
+                        "batch_head_projection",
+                        HistoryFailure::class("native_projection"),
+                        Some(index),
+                    );
+                    None
+                }
+            }
         })
         .collect()
 }
@@ -418,6 +583,69 @@ mod tests {
     }
 
     #[test]
+    fn batch_history_diagnostics_keep_only_genuine_native_status_and_closed_causes() {
+        use veoveo_hub_sdk::client::CallError;
+        for status in [Some(403), Some(503), None] {
+            let failure = snapshot_failure(&ArtifactClientError::Storage {
+                status,
+                message: "private URL, artifact ID and grant".into(),
+            });
+            assert_eq!(
+                failure,
+                HistoryFailure {
+                    class: "object_storage",
+                    http_status: status,
+                    rpc_code: None
+                }
+            );
+            assert!(!format!("{failure:?}").contains("private"));
+        }
+        let failure = snapshot_failure(&ArtifactClientError::Call(CallError::Rejected {
+            code: -32603,
+            message: "HTTP 403 private caller".into(),
+        }));
+        assert_eq!(
+            failure,
+            HistoryFailure {
+                class: "rpc_rejection",
+                http_status: None,
+                rpc_code: Some(-32603)
+            }
+        );
+        assert_eq!(
+            snapshot_failure(&ArtifactClientError::Call(CallError::Transport(
+                "HTTP 503 private URL".into()
+            ))),
+            HistoryFailure::class("rpc_transport")
+        );
+        assert_eq!(
+            snapshot_failure(&ArtifactClientError::Call(CallError::NoCallerBearer)),
+            HistoryFailure::class("credential_acquisition")
+        );
+        assert_eq!(
+            snapshot_failure(&ArtifactClientError::Protocol("private response")),
+            HistoryFailure::class("artifact_protocol")
+        );
+    }
+
+    #[test]
+    fn batch_history_capacity_preserves_two_slots_and_the_same_generic_busy_refusal() {
+        let slots = Arc::new(Semaphore::new(2));
+        let first = batch_permit(slots.clone()).unwrap();
+        let second = batch_permit(slots.clone()).unwrap();
+        let Err(ToolError::Rejected(message)) = batch_permit(slots.clone()) else {
+            panic!("third inspection must remain busy")
+        };
+        assert_eq!(message, "native history inspection is busy; retry shortly");
+        drop(first);
+        let replacement = batch_permit(slots.clone()).unwrap();
+        assert_eq!(slots.available_permits(), 0);
+        drop(second);
+        drop(replacement);
+        assert_eq!(slots.available_permits(), 2);
+    }
+
+    #[test]
     fn batch_trial_selection_uses_its_actual_recorded_head_without_hiding_siblings() {
         let mut value = report();
         let original = value["physical"]["mission"]["point"].clone();
@@ -486,6 +714,16 @@ mod tests {
         engine
             .refer(&path!("fixture/alternative"), alternative)
             .unwrap();
+        let extended = engine
+            .apply(
+                final_point,
+                &[paths::Exchange::new(path!("transfer"), Quantity::new(1))
+                    .bind(path!("from"), path!("source"))
+                    .bind(path!("to"), path!("destination"))],
+            )
+            .unwrap();
+        engine.refer(&path!("fixture/initial"), initial).unwrap();
+        engine.refer(&path!("fixture/extended"), extended).unwrap();
         // Native sibling selection preserves a shared ancestor in the current
         // trial, resolves an actual sibling, and leaves unrecorded branches semantic-only.
         assert_eq!(
@@ -518,7 +756,12 @@ mod tests {
                     patch: 0,
                 },
                 Contents {
-                    refs: vec![path!("fixture/head"), path!("fixture/alternative")],
+                    refs: vec![
+                        path!("fixture/head"),
+                        path!("fixture/alternative"),
+                        path!("fixture/initial"),
+                        path!("fixture/extended"),
+                    ],
                     definitions: vec![],
                 },
                 &exported,
@@ -568,6 +811,84 @@ mod tests {
             projected.document["frames"][0]["exchange"]
         );
         assert_eq!(alternate.recorded_point, projected.point);
+        // All four shared-engine results must equal independent native store reads.
+        // Different balances/exchange counts and a later repeated read must not
+        // inherit the last reached state from another head.
+        let digest = crate::admission::digest(&bytes);
+        let points = [final_point, alternative, initial, extended];
+        let complete = project_heads(
+            artifact,
+            points
+                .iter()
+                .map(|point| (artifact, digest.clone(), *point))
+                .collect(),
+            &bytes,
+        );
+        for (index, point) in points.iter().enumerate() {
+            let independent =
+                project(artifact, artifact, digest.clone(), *point, *point, &bytes).unwrap();
+            assert_eq!(
+                serde_json::to_value(complete[index].as_ref().unwrap()).unwrap(),
+                serde_json::to_value(independent).unwrap()
+            );
+        }
+        assert_ne!(
+            complete[0].as_ref().unwrap().document,
+            complete[1].as_ref().unwrap().document
+        );
+        assert_eq!(
+            complete[2].as_ref().unwrap().document["frames"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            complete[3].as_ref().unwrap().document["frames"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let mut mixed = points;
+        mixed[1].step += 100;
+        let partial = project_heads(
+            artifact,
+            mixed
+                .iter()
+                .map(|point| (artifact, digest.clone(), *point))
+                .collect(),
+            &bytes,
+        );
+        assert!(partial[1].is_none());
+        for index in [0, 2, 3] {
+            assert_eq!(
+                serde_json::to_value(partial[index].as_ref().unwrap()).unwrap(),
+                serde_json::to_value(complete[index].as_ref().unwrap()).unwrap()
+            );
+        }
+        let repeated = project_heads(
+            artifact,
+            vec![(artifact, digest.clone(), final_point); 4],
+            &bytes,
+        );
+        for view in repeated {
+            assert_eq!(
+                serde_json::to_value(view.unwrap()).unwrap(),
+                serde_json::to_value(complete[0].as_ref().unwrap()).unwrap()
+            );
+        }
+        let malformed = project_heads(
+            artifact,
+            points
+                .iter()
+                .map(|point| (artifact, digest.clone(), *point))
+                .collect(),
+            b"bad",
+        );
+        assert_eq!(malformed.len(), 4);
+        assert!(malformed.iter().all(Option::is_none));
+
         // A batch uses one inspection slot for the actual heads. One unavailable
         // head must not consume the other panels or borrow a sibling's result.
         let mut missing = final_point;
