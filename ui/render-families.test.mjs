@@ -1018,3 +1018,34 @@ test('a paired model result opens its independently readable filmed trial using 
  await modelAction(app.ids.get('inspection')).onclick();await settle();const result=app.ids.get('inspection').querySelector('.model-runs').querySelectorAll('button').find(button=>button.textContent.includes('Paired Case'));
  assert.ok(result);result.onclick();await settle();assert.equal(app.readRequests.filter(call=>call.name==='inspect_assets').at(-1).args.trial,'trial-0002');
 });
+
+test('actual paired deep-link row keeps both roles after asset enrichment and a Recent runs refresh',async()=>{
+ const item={report:'fixture-report',scenario:'scenarios/tag-lite3-go2.json',participant:'Red: Deep Robotics Lite3 · Blue: Unitree Go2',outcome:'completed',createdAt:'2026-11-24T06:00:00Z'};
+ const other={report:'other-pair',scenario:'scenarios/tag-a1-go2.json',participant:'Red: Unitree A1 · Blue: Unitree Go2',outcome:'completed'};
+ const app=fixture('game',{ownOrigin:false,trial:'trial-0000',holdAssetsRead:true,listing:[item,other],beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{report:item.report,view:'trials',trial:'trial-0000'}}}]});
+ app.report.document.selection.participants={red:{name:'Deep Robotics Lite3'},blue:{name:'Unitree Go2'}};
+ Object.assign(app.assetData.selection,{missionName:'Lite3 and Go2 in Open Court',robot:{name:'Deep Robotics Lite3'},scene:{name:'OpenCourt'},projectName:'Team source'});
+ app.assetData.participants={red:app.assetData.selection,blue:{...app.assetData.selection,robot:{name:'Unitree Go2'}}};
+ const heading=()=>app.ids.get('reports').querySelector('strong').textContent;
+ await settle();assert.match(heading(),/Red: Deep Robotics Lite3 · Blue: Unitree Go2/);
+ const calls=app.calls.filter(name=>name==='inspect_assets').length;
+ app.releaseAssetRead();await settle();
+ const expected='Red: Deep Robotics Lite3 · Blue: Unitree Go2 · OpenCourt · Tag Lite3 Go2 · Team source';
+ assert.equal(heading(),expected);assert.equal(app.ids.get('reports').querySelector('button').attributes.title,expected);
+ assert.match(app.ids.get('inspection').textContent,/Red: Deep Robotics Lite3 · Blue: Unitree Go2/);
+ await app.ids.get('refresh').onclick();await settle();assert.equal(heading(),expected);
+ assert.equal(app.ids.get('reports').querySelectorAll('strong')[1].textContent,'Red: Unitree A1 · Blue: Unitree Go2 · Tag A1 Go2');
+ assert.equal(app.calls.filter(name=>name==='inspect_assets').length,calls,'list refresh adds no source or asset lookup');
+ assert.equal(app.ids.get('error').textContent,'');
+});
+
+test('denied paired enrichment preserves only readable retained role labels while ordinary rows remain single-robot',async()=>{
+ const item={report:'fixture-report',scenario:'scenarios/tag-pillars.json',participant:'Red: Source red model · Blue: Source blue model',outcome:'completed'};
+ const denied=fixture('game',{ownOrigin:false,deniedAssets:true,listing:[item]});await settle();
+ const title=denied.ids.get('reports').querySelector('strong').textContent;
+ assert.equal(title,'Red: Source red model · Blue: Source blue model · Tag Pillars');
+ assert.doesNotMatch(title,/Current source unavailable|private/);
+ const ordinary=fixture('motion',{ownOrigin:false,listing:[{report:'fixture-report',scenario:'scenarios/locomotion.json',participant:'Unitree Go2',outcome:'completed'}]});await settle();
+ const single=ordinary.ids.get('reports').querySelector('strong').textContent;
+ assert.match(single,/Unitree Go2 · Open Court · Locomotion/);assert.doesNotMatch(single,/Red:|Blue:/);
+});

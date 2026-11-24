@@ -21,7 +21,12 @@ remain native and unchanged. No extra per-row source/metadata lookup is performe
 to choose a preferred outcome or fill missing identities.
 
 The selected row can use its already-loaded verified robot, environment and current
-native project name. Other rows retain their available authorized listing metadata.
+native project name. A paired selected row keeps both named roles from the
+caller-readable retained selection, using independently verified participant
+labels when available. Optional enrichment and list refresh must not replace the
+pair with the primary robot alone. A partial projection keeps the other retained
+role or the authorized listing label. Ordinary single-robot rows remain unchanged.
+Other rows retain their available authorized listing metadata.
 Opening a report does not automatically scroll past the picker/header. The native
 Review recording action is a prominent, accessible primary control after independent
 video authorization; actual playback remains the review's launch priority.

@@ -214,10 +214,19 @@ function when(value){const date=new Date(value);if(!Number.isFinite(date.getTime
 function preferredReport(reports){return reports.find(report=>report.recordingAvailable===true)||reports[0]||null}
 function listedTrial(item){return item?.recordingAvailable===true&&/^trial-000[0-3]$/.test(item.recordingTrial||'')?item.recordingTrial:undefined}
 function selectListedReport(item){selectReport(item.report,listedTrial(item))}
-function rowTitle(item,selection){
- if(selection?.robot?.name){
-  const environment=selection.scene?.name||(selection.nativeEnvironment?'Native Flat terrain':null);
-  return [selection.robot.name,environment,human(item.scenario),selection.projectName].filter(Boolean).join(' · ');
+function pairedRowParticipants(value,projected){
+ const recorded=value?.document?.selection?.participants;
+ if(!recorded?.red&&!recorded?.blue&&!Array.isArray(value?.document?.physical?.mission?.trials))return null;
+ const name=value=>typeof value==='string'&&value.trim()?value.trim():null;
+ return Object.fromEntries(['red','blue'].map(team=>[team,name(projected?.participants?.[team]?.robot?.name)||name(recorded?.[team]?.name)]));
+}
+function rowTitle(item,selection,participants=null){
+ const pair=participants&&['red','blue'].every(team=>participants[team])?
+  'Red: '+participants.red+' · Blue: '+participants.blue:null;
+ const participant=participants?(pair||item.participant||'Paired simulation'):selection?.robot?.name;
+ if(participant){
+  const environment=selection?.scene?.name||(selection?.nativeEnvironment?'Native Flat terrain':null);
+  return [participant,environment,human(item.scenario),selection?.projectName].filter(Boolean).join(' · ');
  }
  return [item.participant,human(item.scenario)].filter(Boolean).join(' · ');
 }
@@ -382,7 +391,7 @@ async function open(id,entry=null){
 function markSelection(){for(const b of document.querySelectorAll('.run-item')){
  const active=b.dataset.report===selected?.report;b.setAttribute('aria-pressed',String(active));
  const item=rows.get(b.dataset.report),heading=b.querySelector('strong');
- if(item&&heading){heading.textContent=rowTitle(item,active?assets?.selection:null);b.setAttribute('title',heading.textContent)}
+ if(item&&heading){heading.textContent=rowTitle(item,active?assets?.selection:null,active?pairedRowParticipants(selected,assets):null);b.setAttribute('title',heading.textContent)}
 }}
 function bindPointAssets(value,result){
  const projected={...result};
