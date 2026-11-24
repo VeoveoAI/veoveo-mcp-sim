@@ -389,6 +389,7 @@ fn validate_observation(o: &TrainingObservation, max: u64) -> Result<(), Mission
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     fn iterations_are_counts_and_checkpoints_are_bounded_native_outputs() {
         let mut o = TrainingObservation {
