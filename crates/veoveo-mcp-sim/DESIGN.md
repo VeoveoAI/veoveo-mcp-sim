@@ -1317,3 +1317,20 @@ and working video usable, with no unverified replacement. Unknown extra mesh or
 texture, changed original resources or missing historical source proof cannot
 use this exception. No model-format parser, source registry or execution change
 is added.
+
+## Explaining an independently ended court
+
+The selected court and each four-camera tile name the affected Red/Blue role and
+its frozen selected robot when retained physical flags establish a fall or court
+exit. The exact adverse time comes from the recorded terminal tick and physics
+period only when it agrees with the last retained physical observation and causes.
+Older reports without that agreement describe the last retained observation,
+without inventing an onset or blaming a healthy sibling. Fall and court exit may
+both be reported. The native history remains the decision inspector.
+
+When a grid recording naturally ends, its player holds the last verified mapped
+frame and frame-mapped native history point, and says whether that frame reaches
+the physical terminal or merely ends the available recording. Other independently
+playing courts continue. Seeking backward clears the held-frame label. Existing
+explicit event alignment, partial-access checks, media timestamps and the shared
+simulation scrubber keep their current semantics.

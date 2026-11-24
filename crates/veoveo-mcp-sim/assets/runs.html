@@ -250,13 +250,23 @@ function clockMetrics(m,recording){
  return metrics;
 }
 function destination(value){return value==='dock'?'dock':String(value||'').toUpperCase()}
+function pairedAdverseSummary(m,selection){
+ const physical=m?.observations?.at(-1)?.physical;if(!physical)return '';
+ const cause=team=>physical[team]?.fell===true?(physical[team]?.outOfBounds===true?'fall_and_out_of_bounds':'fall'):physical[team]?.outOfBounds===true?'out_of_bounds':null;
+ const teams=['red','blue'].filter(team=>cause(team));if(!teams.length)return '';
+ const phrases=teams.map(team=>{const name=selection?.participants?.[team]?.name,actor=(team==='red'?'Red':'Blue')+(typeof name==='string'&&name.trim()?' ('+name.trim()+')':'');return actor+(cause(team)==='fall_and_out_of_bounds'?' fell and left the court':cause(team)==='fall'?' fell':' left the court')});
+ const terminal=m.terminal,step=physical.endPhysicsStep,dt=m.physicsDtNs;
+ const exact=Number.isSafeInteger(step)&&step>=0&&terminal?.firstAdversePhysicsStep===step&&['red','blue'].every(team=>(terminal[team]??null)===cause(team));
+ const timed=Number.isSafeInteger(step)&&step>=0&&Number.isSafeInteger(dt)&&dt>0;
+ return phrases.join(' and ')+(timed?' at '+durationNumber(step*dt/1e9,3)+' simulated seconds':'')+(exact?'':' in the last retained physical observation')+'.';
+}
 function describeRun(m,selection){
  if(!m)return 'The run ended without a retained physical result.';
  if(m.redScore!==undefined&&m.blueScore!==undefined){
-  const seconds=simulationSeconds(m),last=m.observations?.at(-1)?.physical;
+  const seconds=simulationSeconds(m);
   const prefix=`Red scored ${m.redScore} and Blue scored ${m.blueScore} across ${m.playedRounds} project rounds.`;
-  const adverse=['red','blue'].filter(team=>last?.[team]?.fell||last?.[team]?.outOfBounds).map(team=>(team==='red'?'Red':'Blue')+(last[team].fell?' fell':' left the court'));
-  return `${prefix} ${m.status==='completed'?'The trial completed':m.status==='cancelled'?'The trial was cancelled':m.status==='interrupted'?'The trial was interrupted':'The trial did not complete'}${seconds===null?'':` at ${durationNumber(seconds)} simulated seconds`}.${adverse.length?' '+adverse.join(' and ')+'.':''}`;
+  const adverse=pairedAdverseSummary(m,selection),outcome=m.status==='completed'?'The trial completed':m.status==='cancelled'?'The trial was cancelled':m.status==='interrupted'?'The trial was interrupted':'The trial did not complete';
+  return adverse?`${prefix} ${adverse} ${outcome}.`:`${prefix} ${outcome}${seconds===null?'':` at ${durationNumber(seconds)} simulated seconds`}.`;
  }
  if(m.completedIterations!==undefined){
   const count=String(m.completedIterations),tail=m.unreportedLearnerTailKnown===false?' Unreported learner work remains unknown.':'';

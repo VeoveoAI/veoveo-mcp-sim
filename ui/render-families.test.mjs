@@ -19,7 +19,8 @@ class Element {
   remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(child=>child!==this);this.parentElement=null;}
   replaceChildren(...children) { this.children = []; this.ownText = ''; this.append(...children); }
   setAttribute(key, value) { this.attributes[key] = String(value); }
-  addEventListener() {}
+  addEventListener(name,listener) { this.listeners??=new Map();const listeners=this.listeners.get(name)||[];listeners.push(listener);this.listeners.set(name,listeners); }
+  emit(name) { for(const listener of this.listeners?.get(name)||[])listener({target:this}); }
   scrollIntoView() { this.scrollCalls++; }
   play() { this.paused = false; return Promise.resolve(); }
   pause() { this.paused = true; }
@@ -318,11 +319,11 @@ test('a healthy sibling is interrupted without being relabeled as fallen and mis
  const healthy=fixture('game',{trial:'trial-0002',gameAdverse:true,deniedAssets:true});await settle();
  assert.equal(healthy.ids.get('error').textContent,'');
  const narrative=healthy.ids.get('inspection').querySelector('.narrative').textContent;
- assert.match(narrative,/trial was interrupted/);assert.doesNotMatch(narrative,/Red fell|Blue fell/);
+ assert.match(narrative,/trial was interrupted/);assert.doesNotMatch(narrative,/Red(?: \([^)]*\))? fell|Blue(?: \([^)]*\))? fell/);
  assert.match(healthy.ids.get('inspection').textContent,/Red score 3 · Blue score 2/);
  const adverse=fixture('game',{trial:'trial-0001',gameAdverse:true});await settle();
- assert.match(adverse.ids.get('inspection').querySelector('.narrative').textContent,/Red fell/);
- assert.doesNotMatch(adverse.ids.get('inspection').querySelector('.narrative').textContent,/Blue fell/);
+ assert.match(adverse.ids.get('inspection').querySelector('.narrative').textContent,/Red \(Source red model\) fell/);
+ assert.doesNotMatch(adverse.ids.get('inspection').querySelector('.narrative').textContent,/Blue(?: \([^)]*\))? fell/);
 });
 
 
@@ -921,4 +922,21 @@ test('a failed later derived page preserves its cursor and already verified chil
  assert.doesNotMatch(app.ids.get('inspection').textContent,/No further accessible report pages/);
  await derivedAction(app).onclick();await settle();
  assert.deepEqual(derivedRequests(app).map(call=>call.args.cursor),[null,'earlier','earlier']);
+});
+
+
+test('a naturally ended grid movie holds its mapped endpoint without pausing healthy independent players',async()=>{
+ const app=fixture('game',{grid:true,unequalGrid:true});await settle();
+ const root=app.ids.get('inspection'),panes=root.querySelectorAll('.comparison-pane'),first=panes[0].querySelector('video'),healthy=panes[1].querySelector('video');
+ await healthy.play();first.currentTime=.10;first.emit('ended');
+ assert.equal(first.currentTime,.05);
+ assert.match(panes[0].querySelector('.comparison-clock').textContent,/Trial ended at 0.005 simulated s · 0.050 media s.*Holding its final verified frame/);
+ assert.equal(healthy.paused,false);
+ first.currentTime=0;first.emit('seeking');
+ assert.equal(panes[0].querySelector('.comparison-clock').textContent,'Independent media clock.');
+ const partial=panes[2].querySelector('video');partial.emit('ended');
+ assert.match(panes[2].querySelector('.comparison-clock').textContent,/Recording ends at 0.500 simulated s/);
+ assert.doesNotMatch(panes[2].querySelector('.comparison-clock').textContent,/Trial ended/);
+ assert.equal(healthy.paused,false);
+ assert.equal(panes[3].querySelector('video'),null);
 });
