@@ -145,6 +145,8 @@ pub struct RunCandidate {
     pub details_unavailable: bool,
     /// Fresh current-caller reads admitted both retained video and frame map.
     pub recording_available: bool,
+    #[serde(default)]
+    pub source: Option<SourceRunIdentity>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
@@ -274,6 +276,83 @@ pub struct RunAssets {
     pub trial: Option<String>,
     #[serde(default)]
     pub review_uri: Option<String>,
+}
+
+/// Caller-readable source projects, or the branches/scenarios of one selected repository.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = ProjectListing, name = "list_projects")]
+pub struct ListProjectsRequest {
+    #[serde(default)]
+    pub repository: Option<RepositoryId>,
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = ScenarioInspection, name = "inspect_scenario")]
+pub struct InspectScenarioRequest {
+    pub repository: RepositoryId,
+    pub revision: Revision,
+    pub scenario: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRunIdentity {
+    pub repository: RepositoryId,
+    pub revision: Revision,
+    pub scenario: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRepository {
+    pub repository: RepositoryId,
+    pub name: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectBranch {
+    pub name: String,
+    pub revision: Option<Revision>,
+    pub forked_at: Option<Revision>,
+    pub authored_by_caller: Option<bool>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectPin {
+    pub repository: RepositoryId,
+    pub revision: Revision,
+}
+#[derive(
+    Debug, Clone, Default, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectListing {
+    pub repositories: Vec<ProjectRepository>,
+    pub branches: Vec<ProjectBranch>,
+    pub selected: Option<ProjectPin>,
+    pub scenarios: Vec<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceAncestry {
+    pub mount: String,
+    pub repository: RepositoryId,
+    pub revision: Revision,
+    pub path: String,
+    pub name: Option<String>,
+    pub view_uri: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
+#[serde(rename_all = "camelCase")]
+pub struct ScenarioInspection {
+    pub source: SourceRunIdentity,
+    pub control: String,
+    pub selections: BTreeMap<String, VerifiedRunSelection>,
+    pub ancestry: Option<SourceAncestry>,
+    pub notices: Vec<String>,
 }
 
 pub struct SimProvider;

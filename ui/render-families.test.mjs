@@ -30,7 +30,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -70,10 +70,11 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   }
   if (paired) bootstrap.comparison = {...bootstrap,assets:{...assets,selection:{...assets.selection,projectName:'Bioma team source',seed:17,startHeadingDegrees:0}},report:{...report,report:'second-fixture',createdAt:'2026-11-24T06:01:00Z'}};
   const body = new Element('body'), ids = new Map();
-  for (const id of ['refresh','library','error','task','cancel','task-status','retention-status','task-detail','reports','page-status','more','report-id','open','inspection']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
+  for (const id of ['refresh','library','error','task','cancel','task-status','retention-status','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
   const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection'].includes(n.id)));
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
   const document = { body,getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
+  const projectCalls=[];
   const nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], reloads=[], openedReports=[],navigations=[];let messageHandler;
   const parent={postMessage(message){
     if(message.id===undefined)return;
@@ -85,8 +86,22 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     if(message.method==='tasks/get'){nativeCalls.push(message);respond({status:'cancelled',statusMessage:'exact Artifact name: simulation-019a5b30-0000-7000-8000-000000000001-report.json'});return;}
     if(message.method!=='tools/call'){respond({});return;}
     const {name}=message.params;calls.push(name);let value;
+    if(name==='list_projects'){
+      const args=message.params.arguments;projectCalls.push({name,args});
+      const repository='ab'.repeat(16), revision=(args.branch==='variation'?'ef':'cd').repeat(32);
+      if(!args.repository)value={repositories:[{repository,name:'Team source project'}],branches:[],scenarios:[]};
+      else if(!args.branch)value={repositories:[],branches:[{name:'main'},{name:'variation'}],scenarios:[]};
+      else value={repositories:[],branches:[{name:'main'},{name:'variation'}],selected:{repository,revision},scenarios:emptyProject?[]:['scenarios/locomotion.json']};
+      respond({structuredContent:value,content:[]});return;
+    }
+    if(name==='inspect_scenario'){
+      const args=message.params.arguments;projectCalls.push({name,args});
+      if(deniedDefinition){respond({isError:true,content:[{text:'The selected project or simulation source is unavailable or not readable for this request.'}]});return;}
+      value={source:args,control:'body_velocity',selections:{robot:assets.selection},notices:[],ancestry:{mount:'upstream-mission',name:'Original source project',path:'missions/locomotion',viewUri:'/pinned/source/mission'}};
+      respond({structuredContent:value,content:[]});return;
+    }
     if(name==='run'){respond({resultType:'task',taskId:'current-owner-opaque-task',pollIntervalMs:500});return;}
-    if(name==='list_runs')value={reports:listing||[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}],nextCursor:null};
+    if(name==='list_runs')value={reports:projectsFixture?[]:listing||[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}],nextCursor:null};
     else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value=report;}
     else if(name==='inspect_assets'){initialTitles.push(ids.get('inspection').querySelector('h1')?.textContent);if(deniedAssets){respond({isError:true,content:[{text:'Current source unavailable'}]});return;}value=assets;}
     else if(name==='inspect_history'){if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;}
@@ -95,7 +110,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:'https://sim.example/review/fixture-report',assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(){},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data)=>selectedHistories.push(data),choose(){}}} });
   vm.runInContext(script,context);
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report}}}});
-  return {ids,body,calls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations};
+  return {ids,body,calls,projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -254,4 +269,30 @@ test('a healthy sibling is interrupted without being relabeled as fallen and mis
  const adverse=fixture('game',{trial:'trial-0001',gameAdverse:true});await settle();
  assert.match(adverse.ids.get('inspection').querySelector('.narrative').textContent,/Red fell/);
  assert.doesNotMatch(adverse.ids.get('inspection').querySelector('.narrative').textContent,/Blue fell/);
+});
+
+
+test('Projects opens a real source definition without any prior report and keeps its frozen branch revision',async()=>{
+ const app=fixture('motion',{ownOrigin:false,projectsFixture:true});await settle();
+ app.ids.get('view-projects').onclick();await settle();
+ assert.equal(app.ids.get('project-view').hidden,false);
+ assert.equal(app.ids.get('run-view').hidden,true);
+ const text=app.ids.get('project-inspection').textContent;
+ for(const label of ['Team source project','Unitree Go2','Open Court','Ontology','Strategy','Linked source ancestry','Original source project'])assert.ok(text.includes(label),label);
+ assert.equal(app.openedReports.length,0);
+ const requests=app.projectCalls.filter(call=>call.name==='inspect_scenario');
+ assert.equal(requests.length,1);assert.equal(requests[0].args.revision,'cd'.repeat(32));assert.equal(requests[0].args.scenario,'scenarios/locomotion.json');
+ const branch=app.ids.get('project-branch');branch.value='variation';branch.onchange();await settle();
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').at(-1).args.revision,'ef'.repeat(32));
+ assert.equal(app.ids.get('error').textContent,'');
+ app.ids.get('view-runs').onclick();assert.equal(app.ids.get('run-view').hidden,false);
+});
+test('empty or refused project definitions keep normal navigation and never start physics',async()=>{
+ for(const options of [{emptyProject:true},{deniedDefinition:true}]){
+  const app=fixture('motion',{ownOrigin:false,projectsFixture:true,...options});await settle();
+  app.ids.get('view-projects').onclick();await settle();
+  assert.match(app.ids.get('project-inspection').textContent,options.emptyProject?/No simulation definitions/:/unavailable or not readable/);
+  assert.ok(!app.calls.includes('run'));assert.ok(!app.calls.includes('inspect_run'));
+  if(options.emptyProject)assert.ok(!app.calls.includes('inspect_scenario'));
+ }
 });

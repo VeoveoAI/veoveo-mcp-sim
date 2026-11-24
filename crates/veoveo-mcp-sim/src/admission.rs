@@ -217,6 +217,45 @@ fn training_closure(
     }
     Ok(selected)
 }
+fn browse_closure(
+    wanted: Vec<WantedFile>,
+    scenario: &str,
+    mission: &str,
+    packages: &[String],
+    stages: &[String],
+) -> Result<Vec<WantedFile>> {
+    let within = |path: &str, dir: &str| {
+        path.strip_prefix(dir)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+    };
+    let selected = wanted
+        .into_iter()
+        .filter(|(path, _, _)| {
+            let stage = Path::new(path)
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|extension| {
+                    ["usd", "usda", "usdc"]
+                        .iter()
+                        .any(|wanted| extension.eq_ignore_ascii_case(wanted))
+                });
+            if stage {
+                return stages.contains(path);
+            }
+            path == scenario
+                || within(path, mission)
+                || packages.iter().any(|package| within(path, package))
+        })
+        .collect::<Vec<_>>();
+    ensure!(
+        selected
+            .iter()
+            .any(|(path, _, _)| path == &format!("{mission}/package.rhai")),
+        UnadmittedInput
+    );
+    Ok(selected)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
@@ -646,29 +685,22 @@ impl Reader {
         Ok(bytes)
     }
 
-    /// Resolve aliases only here. All subsequent reads use exact revisions.
-    pub async fn materialize(
+    /// Freeze and authorize the existing one-mount source composition without execution.
+    async fn catalog(
         &self,
-        request: &RunRequest,
-        root: &Path,
-        expected: Option<&Inputs>,
-        runtime: &crate::facts::RuntimeFacts,
-    ) -> Result<Materialized> {
-        selector_pin(&request.revision)?;
-        let selected = expected.map_or_else(
-            || request.revision.clone(),
-            |inputs| format!("@{}", inputs.project.revision.as_str()),
-        );
-        let (revision, project_tree) = self.tree(&request.repository, &selected).await?;
+        repository: &RepositoryId,
+        selector: &str,
+    ) -> Result<(SourceIdentity, SourceIdentity, Vec<WantedFile>)> {
+        let (revision, project_tree) = self.tree(repository, selector).await?;
         let project = SourceIdentity {
-            repository: request.repository.clone(),
+            repository: repository.clone(),
             revision,
             path: "/".into(),
         };
         let pinned = format!("@{}", project.revision.as_str());
         let (_, link_bytes) = self
             .get(
-                self.route(&request.repository, "links", &pinned, "library")?,
+                self.route(repository, "links", &pinned, "library")?,
                 ReadPhase::Links,
                 MAX_FILE_BYTES,
             )
@@ -735,6 +767,200 @@ impl Reader {
             wanted.len() <= MAX_FILES,
             "composed input closure exceeds file bound"
         );
+        Ok((project, library, wanted))
+    }
+
+    pub(crate) async fn scenario_paths(
+        &self,
+        repository: &RepositoryId,
+        selector: &str,
+    ) -> Result<(SourceIdentity, Vec<String>)> {
+        let (revision, tree) = self.tree(repository, selector).await?;
+        let source = SourceIdentity {
+            repository: repository.clone(),
+            revision,
+            path: "/".into(),
+        };
+        let mut paths = project_files(tree.entries)?
+            .into_iter()
+            .filter(|entry| entry.path.starts_with("scenarios/") && entry.path.ends_with(".json"))
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        paths.sort();
+        Ok((source, paths))
+    }
+
+    pub(crate) async fn scenario_sources(
+        &self,
+        repository: &RepositoryId,
+        revision: &Revision,
+        path: &str,
+    ) -> Result<(SourceIdentity, Vec<InputFile>, Vec<u8>)> {
+        safe_relative(path)?;
+        ensure!(
+            path.starts_with("scenarios/") && path.ends_with(".json"),
+            "not a simulation definition"
+        );
+        let (project, _, wanted) = self
+            .catalog(repository, &format!("@{}", revision.as_str()))
+            .await?;
+        let entry = wanted
+            .iter()
+            .find(|(logical, _, _)| logical == path)
+            .ok_or(UnadmittedInput)?;
+        let (scenario_file, bytes) = self.input_bytes(entry).await?;
+        let scenario = parse_scenario(&bytes)?;
+        let (mission, robots, scene) = match &scenario {
+            Scenario::WaypointNavigation(s) | Scenario::BodyVelocity(s) => (
+                s.mission_package.as_str(),
+                vec![s.robot_asset.as_str()],
+                Some(s.scene.as_str()),
+            ),
+            Scenario::TrainVelocity(s) => (
+                s.mission_package.as_str(),
+                vec![s.robot_asset.as_str()],
+                None,
+            ),
+            Scenario::VirtualTag(s) => (
+                s.mission_package.as_str(),
+                s.participants
+                    .iter()
+                    .map(|p| p.robot_asset.as_str())
+                    .collect(),
+                Some(s.scene.as_str()),
+            ),
+        };
+        safe_relative(mission)?;
+        let mut packages = robots
+            .iter()
+            .map(|robot| {
+                safe_relative(robot)?;
+                robot
+                    .rsplit_once("/urdf/")
+                    .map(|(package, _)| package.to_owned())
+                    .context("selected model lacks package layout")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        packages.sort();
+        packages.dedup();
+        let mut stages = Vec::new();
+        if let Some(scene) = scene {
+            safe_relative(scene)?;
+            let scene_entry = wanted
+                .iter()
+                .find(|(logical, _, _)| logical == scene)
+                .ok_or(UnadmittedInput)?;
+            stages.push(scene.to_owned());
+            use veoveo_mcp_usd::contract::{
+                BranchName, InspectStageRequest, RepositoryId as UsdRepositoryId, StagePath,
+            };
+            let selector = format!("@{}", scene_entry.1.revision.as_str());
+            let request = InspectStageRequest {
+                repository: UsdRepositoryId::parse(scene_entry.1.repository.as_str())?,
+                branch: BranchName::parse(&selector)?,
+                path: StagePath::parse(&scene_entry.2.path)?,
+            };
+            // Optional discovery never turns a whole gallery into this definition's inputs.
+            // The independently verified selected root remains usable if native composition fails.
+            if let Ok(inspected) = self
+                .caller
+                .call(request)
+                .timeout(Duration::from_secs(8))
+                .await
+                && inspected.repository.as_str() == scene_entry.1.repository.as_str()
+                && inspected.branch.as_str() == selector
+                && inspected.path.as_str() == scene_entry.2.path
+                && inspected.layers.len() + inspected.missing.len() <= 64
+            {
+                for layer in inspected.layers.iter().chain(inspected.missing.iter()) {
+                    if safe_relative(layer).is_err() {
+                        continue;
+                    }
+                    if let Some((logical, _, _)) = wanted.iter().find(|(logical, source, entry)| {
+                        if scene_entry.1.repository == project.repository {
+                            logical == layer
+                        } else {
+                            source.repository == scene_entry.1.repository
+                                && source.revision == scene_entry.1.revision
+                                && entry.path == *layer
+                        }
+                    }) {
+                        stages.push(logical.clone());
+                    }
+                }
+            }
+        }
+        stages.sort();
+        stages.dedup();
+        let selected = browse_closure(wanted, path, mission, &packages, &stages)?;
+        let mut files = vec![scenario_file];
+        let mut size = bytes.len();
+        // Projection retains only hashes/addresses; native source bytes are never published here.
+        for wanted in selected {
+            if wanted.0 == path {
+                continue;
+            }
+            let (input, data) = self.input_bytes(&wanted).await?;
+            size = size
+                .checked_add(data.len())
+                .context("source size overflow")?;
+            ensure!(
+                size <= MAX_INPUT_BYTES,
+                "source projection exceeds byte bound"
+            );
+            files.push(input);
+        }
+        files.sort_by(|a, b| a.logical_path.cmp(&b.logical_path));
+        Ok((project, files, bytes))
+    }
+
+    pub(crate) async fn source_ancestry(&self, project: &SourceIdentity) -> Result<SourceIdentity> {
+        let (_, bytes) = self
+            .get(
+                self.route(
+                    &project.repository,
+                    "links",
+                    &format!("@{}", project.revision.as_str()),
+                    "upstream-mission",
+                )?,
+                ReadPhase::Links,
+                128 * 1024,
+            )
+            .await?;
+        let link: Link = serde_json::from_slice(&bytes)?;
+        ensure!(
+            link.repository == project.repository
+                && link.revision == project.revision
+                && link.path == "upstream-mission",
+            "ancestry mount disagrees"
+        );
+        if link.target.path != "/" {
+            safe_relative(&link.target.path)?;
+        }
+        let (revision, _) = self
+            .tree(
+                &link.target.repository,
+                &format!("@{}", link.target.revision.as_str()),
+            )
+            .await?;
+        ensure!(revision == link.target.revision, "ancestry target changed");
+        Ok(link.target)
+    }
+
+    /// Resolve aliases only here. All subsequent reads use exact revisions.
+    pub async fn materialize(
+        &self,
+        request: &RunRequest,
+        root: &Path,
+        expected: Option<&Inputs>,
+        runtime: &crate::facts::RuntimeFacts,
+    ) -> Result<Materialized> {
+        selector_pin(&request.revision)?;
+        let selected = expected.map_or_else(
+            || request.revision.clone(),
+            |inputs| format!("@{}", inputs.project.revision.as_str()),
+        );
+        let (project, library, mut wanted) = self.catalog(&request.repository, &selected).await?;
         // Verify the selected composed scenario before it can select complete
         // native training directories. Other capabilities keep the full closure.
         safe_relative(request.scenario_path())?;
@@ -1398,6 +1624,96 @@ mod tests {
             .collect();
         let Scenario::TrainVelocity(training)=parse_scenario(br#"{"control":"train_velocity","robot_asset":"library/robots/unitree/go2w_description/urdf/go2w.urdf","mission_package":"missions/training","seed":17,"training":{"num_envs":256,"max_iterations":25}}"#).unwrap() else {panic!("training fixture")};
         (wanted, training)
+    }
+
+    #[test]
+    fn browsing_projects_preserves_selected_package_boundaries_and_never_follows_ancestry() {
+        let (wanted, _) = training_inventory();
+        let package = "library/robots/unitree/go2w_description".to_owned();
+        let selected = browse_closure(
+            wanted,
+            "scenarios/train-go2w.json",
+            "missions/training",
+            &[package],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(selected.len(), 11);
+        assert!(selected.iter().all(|(path, _, _)| !path.contains("-extra")
+            && !path.starts_with("upstream-mission/")
+            && !path.contains("go2_description")));
+        let (wanted, _) = training_inventory();
+        assert!(
+            browse_closure(
+                wanted,
+                "scenarios/train-go2w.json",
+                "upstream-mission",
+                &[],
+                &[]
+            )
+            .unwrap_err()
+            .is::<UnadmittedInput>()
+        );
+    }
+
+    #[test]
+    fn browsing_training_reads_no_usd_and_scene_projection_ignores_unrelated_oversized_stages() {
+        let build = || {
+            let (mut wanted, _) = training_inventory();
+            let source = wanted[0].1.clone();
+            for (path, size) in [
+                ("open-court.usda", 1),
+                ("library/OpenCourt/OpenCourt.usda", 1),
+                ("library/gallery/unrelated.usdc", u64::MAX),
+                (
+                    "library/robots/unitree/go2w_description/unused.usda",
+                    u64::MAX,
+                ),
+            ] {
+                wanted.push((
+                    path.into(),
+                    source.clone(),
+                    Entry {
+                        path: path.into(),
+                        kind: Kind::File,
+                        size: Some(size),
+                        address: Some("synthetic-address".into()),
+                    },
+                ));
+            }
+            wanted
+        };
+        let packages = vec!["library/robots/unitree/go2w_description".to_owned()];
+        let training = browse_closure(
+            build(),
+            "scenarios/train-go2w.json",
+            "missions/training",
+            &packages,
+            &[],
+        )
+        .unwrap();
+        assert!(
+            training
+                .iter()
+                .all(|(path, _, _)| !path.ends_with(".usda") && !path.ends_with(".usdc"))
+        );
+        let scene = browse_closure(
+            build(),
+            "scenarios/train-go2w.json",
+            "missions/training",
+            &packages,
+            &[
+                "open-court.usda".into(),
+                "library/OpenCourt/OpenCourt.usda".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(scene.len(), training.len() + 2);
+        assert!(
+            scene
+                .iter()
+                .all(|(_, _, entry)| entry.size != Some(u64::MAX))
+        );
     }
 
     #[test]

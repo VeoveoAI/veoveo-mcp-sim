@@ -4801,6 +4801,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "veoveo-mcp-repo"
+version = "0.1.0"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-repo?rev=c41520a678732784e6780c3183d38bb06cee7241#c41520a678732784e6780c3183d38bb06cee7241"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "thiserror",
+ "veoveo-hub-sdk",
+ "veoveo-skills",
+ "veoveo-types",
+]
+
+[[package]]
 name = "veoveo-mcp-sim"
 version = "0.1.0"
 dependencies = [
@@ -4832,6 +4845,7 @@ dependencies = [
  "uuid",
  "veoveo-hub-sdk",
  "veoveo-mcp-artifact",
+ "veoveo-mcp-repo",
  "veoveo-mcp-thumb",
  "veoveo-mcp-usd",
  "veoveo-skills",

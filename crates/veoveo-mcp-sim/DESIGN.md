@@ -118,6 +118,24 @@ training runs open through explicit retained references when present. Paging
 does not turn a partial result into an assertion that no related runs exist.
 Project discovery and inspection add no inventory database or authoring tools.
 
+`list_projects` uses Repo's typed caller-bound `list_files` and `activity`
+contracts. It returns readable repositories, then branches, and freezes a chosen
+branch through the existing Lore tree boundary before listing scenario paths.
+`inspect_scenario` reads only that pinned scenario, its complete native Rhai
+package and selected model packages. Native Flat training reads no USD. Other
+definitions read the selected root and only the layers identified by the native
+USD inspector, retaining the readable root if optional composition is unavailable. It does not admit a
+Task, download controllers, initialize physics or manufacture a run report.
+The same verified source projection used by run review supplies robot previews,
+stage links and governing files. Each preview Artifact remains independently
+readable. Optional preview or ancestry failures do not discard the verified
+scenario. Identical pinned red/blue models share one verified projection while
+retaining both team identities; distinct projections run concurrently. An `upstream-mission` link is shown only after the caller can read its
+native pinned target, with its actual subtree; it is never execution input.
+Related reports are matched from the existing authorized, paginated run listing
+by exact project repository, revision and scenario. A partial page remains
+explicitly partial. Opening a report preserves the normal report/trial deep link.
+
 `run.scenario` selects a repository-relative scenario JSON path. Omission selects
 `scenarios/go2-inspection.json`. Selection is frozen into the Task admission,
 retained report and replay arguments. The selected scenario names its scene,

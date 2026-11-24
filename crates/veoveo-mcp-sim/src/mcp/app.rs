@@ -40,7 +40,7 @@ fn document() -> std::io::Result<AppHtml> {
 pub fn register(routes: RoutesBuilder<SimMcp>) -> RoutesBuilder<SimMcp> {
     routes.app(AppBuilder::new(uri(), "runs")
         .title("Simulation")
-        .description("Discover retained simulation runs, inspect measured results and exact inputs, and run a pinned mission again.")
+        .description("Browse caller-readable project definitions and branches, inspect retained runs and native evidence, and run pinned simulations.")
         .policy(RoutePolicy::permission(crate::api::SimPermission::RunsRead).expect("simulation permission"))
         .reader(|_: SimMcp, _| async { document().map_err(|_| rmcp::ErrorData::internal_error("Simulation App is unavailable", None)) }))
 }

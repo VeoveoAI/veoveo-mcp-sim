@@ -36,6 +36,8 @@ mod playback;
 #[cfg(feature = "server")]
 mod prerequisite;
 #[cfg(feature = "server")]
+pub mod projects;
+#[cfg(feature = "server")]
 mod recording;
 #[cfg(feature = "server")]
 mod retention;

@@ -291,8 +291,30 @@ async fn selected(
             "scenarios/go2-inspection.json"
         }
     };
-    let scenario_input = file(&files, path)?;
     let project: SourceIdentity = serde_json::from_value(report["inputs"]["project"].clone())?;
+    selected_source(
+        &files,
+        &project,
+        path,
+        report.pointer("/physical/mission/trainingInputs"),
+        reader,
+        artifacts,
+        participant,
+    )
+    .await
+}
+
+pub(crate) async fn selected_source(
+    files: &[InputFile],
+    project: &SourceIdentity,
+    path: &str,
+    training_inputs: Option<&Value>,
+    reader: &Reader,
+    artifacts: &ArtifactClient,
+    participant: Option<&str>,
+) -> Result<(VerifiedRunSelection, Vec<String>)> {
+    ensure!(files.len() <= 4096, "source inventory exceeds bound");
+    let scenario_input = file(files, path)?;
     ensure!(
         scenario_input.source.repository == project.repository
             && scenario_input.source.revision == project.revision
@@ -329,7 +351,7 @@ async fn selected(
             .as_deref()
             .context("selected source robot missing")?
     };
-    let robot = file(&files, robot_path)?;
+    let robot = file(files, robot_path)?;
     let training = scenario.control.as_deref() == Some("train_velocity");
     ensure!(
         training || scenario.scene.is_some(),
@@ -342,7 +364,7 @@ async fn selected(
     let scene = scenario
         .scene
         .as_deref()
-        .map(|path| file(&files, path))
+        .map(|path| file(files, path))
         .transpose()?;
     let robot_bytes = reader
         .verified_input(robot)
@@ -363,7 +385,7 @@ async fn selected(
         ensure!(!bytes.is_empty(), "selected stage is empty");
         match tokio::time::timeout(
             Duration::from_secs(8),
-            scene_presentation(reader, artifacts, scene, &files, asset),
+            scene_presentation(reader, artifacts, scene, files, asset),
         )
         .await
         {
@@ -384,9 +406,7 @@ async fn selected(
         let seed = scenario
             .seed
             .context("native training source seed missing")?;
-        let native = report
-            .pointer("/physical/mission/trainingInputs")
-            .filter(|value| value.is_object());
+        let native = training_inputs.filter(|value| value.is_object());
         if let Some(native) = native {
             ensure!(
                 native["robotUrdfSha256"].as_str() == Some(robot.sha256.as_str())
@@ -449,7 +469,7 @@ async fn selected(
             .filter(|steps| *steps > 0 && *steps <= 12000),
     };
     let optional_robot = async {
-        if let Ok((presentation, revision)) = presentation(reader, robot, &files).await {
+        if let Ok((presentation, revision)) = presentation(reader, robot, files).await {
             robot_asset.name = presentation.display_name;
             selection.robot = robot_asset;
             selection.presentation_revision = Some(revision);
@@ -493,7 +513,7 @@ async fn selected(
             ),
             tokio::time::timeout(
                 Duration::from_secs(8),
-                governing_mission(reader, &files, &scenario.mission_package)
+                governing_mission(reader, files, &scenario.mission_package)
             ),
         )
     };
@@ -646,7 +666,7 @@ fn human_name(value: &str) -> String {
         .join(" ")
 }
 
-fn view_uri(kind: &str, id: &str, revision: Option<&str>, path: &str) -> Result<String> {
+pub(crate) fn view_uri(kind: &str, id: &str, revision: Option<&str>, path: &str) -> Result<String> {
     let mut url = url::Url::parse("https://view.invalid/")?;
     let mut segments = url
         .path_segments_mut()

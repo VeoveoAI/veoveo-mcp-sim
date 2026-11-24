@@ -2,8 +2,9 @@
 pub(crate) mod app;
 mod tasks;
 use crate::api::{
-    InspectAssetsRequest, InspectHistoryRequest, InspectRunRequest, ListRunsRequest, RunCompleted,
-    RunRequest, SimPermission, SimProvider, SimScope,
+    InspectAssetsRequest, InspectHistoryRequest, InspectRunRequest, InspectScenarioRequest,
+    ListProjectsRequest, ListRunsRequest, RunCompleted, RunRequest, SimPermission, SimProvider,
+    SimScope,
 };
 use rmcp::{
     ErrorData, RoleServer,
@@ -81,8 +82,25 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
         .calls_hub()
         .uses(veoveo_mcp_thumb::contract::ThumbPermission::ThumbnailsRead.name())
         .uses(veoveo_mcp_usd::contract::UsdPermission::StagesRead.name())
+        .uses(veoveo_mcp_repo::contract::RepoPermission::FilesRead.name())
         .uses(ArtifactPermission::ArtifactsRead.name())
         .uses(ArtifactPermission::ArtifactsWrite.name())
+        .tool::<ListProjectsRequest, _, _>(
+            "Browse caller-readable source projects and branches through Repo, then freeze a selected branch and list its simulation definitions. This does not start physics.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
+            |domain, request, context| async move {
+                let reader = domain.reader(&context)?;
+                crate::projects::list(request, context, reader).await
+            },
+        )
+        .tool::<InspectScenarioRequest, _, _>(
+            "Inspect an exact pinned simulation definition before running it, with its verified selected models, arena and governing Rhai source. Optional linked ancestry and previews require their own current grants.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
+            |domain, request, context| async move {
+                let reader = domain.reader(&context)?;
+                crate::projects::inspect(request, context, reader).await
+            },
+        )
         .tool::<ListRunsRequest, _, _>(
             "Discover caller-readable retained Sim reports through Artifact's native paginated collection. A report's historical Task ID is provenance, not an active Task handle.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
@@ -123,6 +141,8 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             &app::uri(),
             &[
                 ListRunsRequest::TOOL,
+                ListProjectsRequest::TOOL,
+                InspectScenarioRequest::TOOL,
                 InspectRunRequest::TOOL,
                 InspectHistoryRequest::TOOL,
                 InspectAssetsRequest::TOOL,

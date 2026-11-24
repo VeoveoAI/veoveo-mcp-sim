@@ -76,6 +76,7 @@ fn candidate(record: &ArtifactRecord) -> Option<RunCandidate> {
             .map(str::to_owned),
         details_unavailable: false,
         recording_available: false,
+        source: None,
     })
 }
 
@@ -221,6 +222,14 @@ pub async fn list(
             continue;
         };
         let report = &mut reports[index];
+        report.source =
+            serde_json::from_value(inspection.document["inputs"]["project"]["revision"].clone())
+                .ok()
+                .map(|revision| crate::api::SourceRunIdentity {
+                    repository: inspection.replay_arguments.repository.clone(),
+                    revision,
+                    scenario: inspection.replay_arguments.scenario_path().to_owned(),
+                });
         report.outcome = inspection
             .document
             .pointer("/physical/mission/status")

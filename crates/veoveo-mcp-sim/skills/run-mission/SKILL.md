@@ -61,3 +61,16 @@ identities for earlier events. The semantic snapshot contains all four refs and
 is shared as a whole. Each trial's video and frame map in `outputs.trials` is a
 separate Artifact requiring its own current read grant. Missing recordings never
 become inferred movies or successful capture claims.
+
+
+Browse **Projects** in the Simulation App to inspect a simulation before it has a
+run. `sim__list_projects {}` uses the current caller's Repo catalog. Select a
+repository to list its branches, then a branch to freeze its exact revision and
+list definitions. `sim__inspect_scenario` takes that exact `repository`,
+`revision` and `scenario` path. It reads the selected model, environment and
+native governing Rhai package under current grants without starting physics.
+Source-owned images, model previews and linked ancestry each require their own
+access. A source link is not controller fitness evidence. Related runs match the
+exact project revision and scenario on the report pages already loaded. Load
+earlier pages to continue discovery. Normal run report and trial links retain
+their recorded input pins when a source branch advances.
