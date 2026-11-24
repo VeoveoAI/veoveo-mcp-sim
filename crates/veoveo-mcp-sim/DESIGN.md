@@ -118,6 +118,16 @@ training runs open through explicit retained references when present. Paging
 does not turn a partial result into an assertion that no related runs exist.
 Project discovery and inspection add no inventory database or authoring tools.
 
+A pinned definition can also be opened through the existing App route with
+`view=projects`, `repository`, exact `revision` and `scenario` query values. Hub's
+ordinary Apps host forwards this explicit view input. The App makes one normal
+caller-authorized `inspect_scenario` call for that pin, independently of the
+sender's access. Ordinary run inputs without the explicit Projects marker do
+not trigger this source read. Native inspection tool results reuse their typed
+returned data instead. Duplicate view input for an in-flight link does not start
+a second read, and a changed selection fences late results. The definition view
+offers the same pinned URL through the existing open-link action.
+
 Opening the App from a successful `inspect_scenario` result selects the exact
 returned source definition in Projects. The view consumes the typed inspection,
 including the SDK result-URI/metadata envelope when present, without repeating
@@ -1044,3 +1054,10 @@ trial remains inspectable as semantic-only history, with no borrowed movie or
 frame mapping. Shared ancestors prefer the current trial. Each navigation and
 media range reauthorizes the containing report, shared snapshot and selected
 movie/map independently. No trial is inferred from a step number or wall clock.
+
+If an explicit native point cannot be opened, the already-authorized four-trial
+grid remains usable. The affected panel names that point failure and performs no
+seek or media substitution. Other independently readable trial recordings and
+histories remain available. A missing point and a genuine semantic-only branch
+are distinct from a media permission failure. Retrying uses the same normal
+current-caller review path.

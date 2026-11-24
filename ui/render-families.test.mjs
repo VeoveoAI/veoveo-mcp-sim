@@ -31,7 +31,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportPages = null } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -86,13 +86,16 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     assets:{...assets,trial:trial.trialId},history:{...history,point:`native-${trial.trialId}:2`,recordedPoint:`native-${trial.trialId}:2`,ancestors:[`native-${trial.trialId}:0`,`native-${trial.trialId}:1`,`native-${trial.trialId}:2`]},
     media:{...bootstrap.media,video:movie(index),frames:[[0,0],[400,2]],cues:[{sequence:1,round:0,observedPhysicsStep:400,observedTimeSeconds:2,capturedPhysicsStep:400,capturedTimeSeconds:2,videoTimeSeconds:2,startFrame:{observedPhysicsStep:0,observedTimeSeconds:0,capturedPhysicsStep:0,capturedTimeSeconds:0,videoTimeSeconds:0}}]},focusNativeStep:index===2?1:0}));
   }
+  if(pointUnavailable&&bootstrap.trialsGrid){
+   bootstrap.trialsGrid[2]={...bootstrap.trialsGrid[2],media:null,history:null,focusNativeStep:null,pointUnavailable:true};
+  }
   const body = new Element('body'), ids = new Map();
   for (const id of ['refresh','library','error','task','cancel','task-status','retention-status','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
   const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection'].includes(n.id)));
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
   const document = { body,getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
   const projectCalls=[];
-  const nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], reloads=[], openedReports=[],navigations=[], heldRunReads=[];let messageHandler;
+  const nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], reloads=[], openedReports=[],navigations=[], heldRunReads=[], heldScenarioReads=[];let messageHandler;
   const parent={postMessage(message){
     if(message.id===undefined)return;
     const respond=result=>queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,result}}));
@@ -114,7 +117,8 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     if(name==='inspect_scenario'){
       const args=message.params.arguments;projectCalls.push({name,args});
       if(deniedDefinition){respond({isError:true,content:[{text:'The selected project or simulation source is unavailable or not readable for this request.'}]});return;}
-      value={source:args,control:projectPairs?'virtual_tag':'body_velocity',selections:projectPairs?{red:assets.selection,blue:{...assets.selection,robot:{...assets.selection.robot,name:'Source Blue robot'}}}:{robot:assets.selection},notices:[],library,ancestry:{mount:'upstream-mission',name:'Original source project',path:'missions/locomotion',viewUri:'/pinned/source/mission'}};
+      value=scenarioData??{source:args,control:projectPairs?'virtual_tag':'body_velocity',selections:projectPairs?{red:assets.selection,blue:{...assets.selection,robot:{...assets.selection.robot,name:'Source Blue robot'}}}:{robot:assets.selection},notices:[],library,ancestry:{mount:'upstream-mission',name:'Original source project',path:'missions/locomotion',viewUri:'/pinned/source/mission'}};
+      if(holdScenarioRead){const captured=value;heldScenarioReads.push(()=>respond({structuredContent:captured,content:[]}));return;}
       respond({structuredContent:value,content:[]});return;
     }
     if(name==='run'){nativeCalls.push(message);respond({resultType:'task',taskId:'current-owner-opaque-task',pollIntervalMs:500});return;}
@@ -127,7 +131,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report',assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(){},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data)=>selectedHistories.push(data),choose(){}}} });
   vm.runInContext(script,context);
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report}}}});
-  return {ids,body,calls,projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,report,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply())};
+  return {ids,body,calls,projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,report,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply())};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -539,4 +543,64 @@ test('pinned-source related-run pagination refreshes one current section without
  assert.equal(root.querySelectorAll('.project-related').length,1);
  assert.equal(root.querySelector('.project-related').querySelectorAll('.run-item').length,1);
  assert.equal(app.projectCalls.length,0);assert.match(root.textContent,/Selected candidate learning/);
+});
+
+test('an unopened requested point preserves the authorized grid and never invents its frame',async()=>{
+ const app=fixture('game',{grid:true,pointUnavailable:true});await settle();
+ const root=app.ids.get('inspection');
+ assert.equal(app.ids.get('error').textContent,'');
+ assert.equal(root.querySelectorAll('.comparison-pane').length,4);
+ assert.equal(root.querySelectorAll('video').length,3);
+ assert.match(root.textContent,/The requested native point could not be opened/);
+ assert.match(root.textContent,/No recording frame was selected/);
+ const unavailable=root.querySelectorAll('.comparison-pane')[2];
+ assert.equal(unavailable.querySelector('video'),null);
+ assert.equal(root.querySelectorAll('video').filter(video=>video.currentTime===0).length,3);
+ const history=unavailable.querySelector('details');history.open=true;history.ontoggle();
+ assert.ok(unavailable.querySelectorAll('button').some(button=>button.textContent==='Reload history'));
+});
+
+test('explicit native Projects URL input performs one pinned inspection before initialization',async()=>{
+ const data=inspectedDefinition({scenario:'scenarios/selected definition.json'});
+ const app=fixture('training',{ownOrigin:false,scenarioData:data,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects',...data.source}}}]});await settle();
+ assert.equal(app.ids.get('project-view').hidden,false);assert.match(app.ids.get('project-inspection').textContent,/Selected candidate learning/);
+ assert.equal(app.projectCalls.length,1);assert.equal(app.projectCalls[0].name,'inspect_scenario');
+ assert.deepEqual(JSON.parse(JSON.stringify(app.projectCalls[0].args)),data.source);assert.equal(app.openedReports.length,0);
+ const share=app.ids.get('project-inspection').querySelectorAll('button').find(button=>button.textContent==='Open this pinned definition ↗');assert.ok(share);
+ await share.onclick();await settle();
+ const uri=app.nativeCalls.find(call=>call.method==='ui/open-link').params.url;
+ const url=new URL(uri,'https://hub.example');assert.equal(url.pathname,'/apps/sim/runs');
+ assert.deepEqual(Object.fromEntries(url.searchParams),{view:'projects',...data.source});
+ assert.equal(app.ids.get('project-branch').value,'@'+data.source.revision);
+});
+
+test('duplicate explicit Projects URL input does not repeat an in-flight read',async()=>{
+ const data=inspectedDefinition();const input={view:'projects',...data.source};
+ const app=fixture('motion',{ownOrigin:false,scenarioData:scenarioResult(data,true).structuredContent,holdScenarioRead:true});await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:input});await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:input});await settle();
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,1);
+ app.releaseScenarioReads();await settle();assert.match(app.ids.get('project-inspection').textContent,/Selected candidate learning/);
+ app.sendNotification('ui/notifications/tool-input',{arguments:input});await settle();
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,1);
+});
+
+test('native tool-result data needs no URL read and normal run inputs never trigger source inspection',async()=>{
+ const data=inspectedDefinition();
+ const cached=fixture('training',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}},{method:'ui/notifications/tool-input',params:{arguments:{view:'projects',...data.source}}}]});await settle();
+ assert.equal(cached.projectCalls.length,0);assert.match(cached.ids.get('project-inspection').textContent,/Selected candidate learning/);
+ const normal=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{...data.source,controller:'caller-controller',controllerSha256:'ab'.repeat(32)}}}]});await settle();
+ assert.notEqual(normal.ids.get('run-view').hidden,true);assert.equal(normal.projectCalls.length,0);assert.deepEqual(normal.openedReports,['fixture-report']);
+});
+
+test('URL inspection denial remains visible and a late source reply cannot replace a newer selection',async()=>{
+ const old=inspectedDefinition({name:'Old URL source'}),next=inspectedDefinition({revision:'ef'.repeat(32),name:'New native source'});
+ const denied=fixture('training',{ownOrigin:false,deniedDefinition:true,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects',...old.source}}}]});await settle();
+ assert.match(denied.ids.get('project-inspection').textContent,/unavailable or not readable/);
+ assert.equal(denied.openedReports.length,0);assert.equal(denied.projectCalls.length,1);
+ const app=fixture('motion',{ownOrigin:false,scenarioData:old,holdScenarioRead:true,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects',...old.source}}}]});await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:next.source});app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(next)});await settle();
+ app.releaseScenarioReads();await settle();
+ assert.match(app.ids.get('project-inspection').textContent,/New native source/);assert.doesNotMatch(app.ids.get('project-inspection').textContent,/Old URL source/);
+ assert.equal(app.ids.get('project-branch').value,'@'+next.source.revision);
 });

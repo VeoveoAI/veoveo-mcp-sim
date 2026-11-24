@@ -168,6 +168,7 @@ async fn grid_projection(
     let assets = assets.ok();
     let mut histories = histories.unwrap_or_else(|_| vec![None; 4]);
     let mut semantic_only = false;
+    let mut point_unavailable = false;
     if let Some(point) = point {
         let contains = |index: usize| {
             histories
@@ -179,22 +180,33 @@ async fn grid_projection(
             if let Some(sibling) = (0..4).find(|index| contains(*index)) {
                 active = sibling;
             } else {
-                let resolved = crate::history::inspect_review(
+                match crate::history::inspect_review(
                     report.clone(),
                     Some(point.to_owned()),
                     Some(&active_trial),
                     artifacts,
                 )
                 .await
-                .map_err(|_| anyhow::anyhow!("native point unavailable"))?;
-                semantic_only = !resolved.recorded_trajectory;
-                histories[active] = Some(resolved.history);
+                {
+                    Ok(resolved) => {
+                        semantic_only = !resolved.recorded_trajectory;
+                        histories[active] = Some(resolved.history);
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            phase = "native-history",
+                            "requested grid point did not open"
+                        );
+                        point_unavailable = true;
+                        histories[active] = None;
+                    }
+                }
             }
         }
     }
     let mut panels = Vec::new();
     for (index, media) in media.into_iter().enumerate() {
-        let media = if index == active && semantic_only {
+        let media = if index == active && (semantic_only || point_unavailable) {
             None
         } else {
             media
@@ -232,7 +244,7 @@ async fn grid_projection(
                 })
             });
         }
-        panels.push(json!({"report":report,"trial":trial,"assets":projected_assets,"history":history,"media":media,"focusNativeStep":focus,"semanticOnly":index == active && semantic_only}));
+        panels.push(json!({"report":report,"trial":trial,"assets":projected_assets,"history":history,"media":media,"focusNativeStep":focus,"semanticOnly":index == active && semantic_only,"pointUnavailable":index == active && point_unavailable}));
     }
     let mut bootstrap = panels[active].clone();
     bootstrap["trialsGrid"] = json!(panels);
@@ -332,7 +344,7 @@ async fn review_projection(
     });
     Ok(
         json!({"report":report,"trial":trial,"assets":assets,"history":history,"media":media,"focusNativeStep":focus_step,
-        "semanticOnly":point.is_some() && history.is_some() && !recorded_trajectory}),
+        "semanticOnly":point.is_some() && history.is_some() && !recorded_trajectory,"pointUnavailable":point.is_some() && history.is_none()}),
     )
 }
 fn distinct_comparison_subjects(left: &Value, right: &Value) -> Result<()> {

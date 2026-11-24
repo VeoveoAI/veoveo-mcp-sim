@@ -39,7 +39,7 @@
 'use strict';
 const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.getElementById('sim-review-data').textContent):null;
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
-let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=null,requestedSource=null,acceptScenarioResult=true;
+let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=null,requestedSource=null,acceptScenarioResult=true,sourceEntryRead=false,sourceLinkStarted=null;
 let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null,retentionEpoch=0,retentionTimer=null;
 function post(message){if(fullReview)return;parent.postMessage({jsonrpc:'2.0',...message},'*')}
 function notify(method,params){if(!closed)post({method,params})}
@@ -116,16 +116,27 @@ function resultScenario(result){
  if(!selections.length||!selections.every(selection=>typeof selection?.missionName==='string'&&typeof selection?.robot?.name==='string'&&selection.scenario?.repository===value.source.repository&&selection.scenario?.revision===value.source.revision&&selection.scenario?.path===value.source.scenario))return null;
  return value;
 }
-function selectSource(source,data=null){
- requestedSource=source;pushedScenario=data;pushedReport=null;acceptScenarioResult=true;openGeneration++;
- if(initialized)projects?.accept(source,data);
+function definitionUrl(source){
+ const pin=sourcePin(source);if(!pin)return null;
+ return '/apps/sim/runs?'+Object.entries({view:'projects',...pin}).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(value)).join('&');
 }
-function selectReport(report,trial){pushedReport=report;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report)}}
+function openSourceEntry(){
+ if(!requestedSource)return;
+ projects?.accept(requestedSource,pushedScenario);
+ if(sourceEntryRead&&!pushedScenario){sourceEntryRead=false;sourceLinkStarted=requestedSource;projects?.inspect(requestedSource.scenario)}
+}
+function selectSource(source,data=null,fromLink=false){
+ if(fromLink&&sameSource(sourceLinkStarted,source))return;
+ requestedSource=source;pushedScenario=data;pushedReport=null;acceptScenarioResult=true;sourceEntryRead=fromLink&&!data;openGeneration++;
+ if(initialized)openSourceEntry();
+}
+function selectReport(report,trial){pushedReport=report;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report)}}
 function selectToolInput(args){
  if(typeof args?.report==='string'){selectReport(args.report,args.trial);return}
- const source=sourcePin(args);
- if(!source||Object.keys(args).some(key=>!['repository','revision','scenario'].includes(key)))return;
- selectSource(source,sameSource(pushedScenario?.source,source)?pushedScenario:null);
+ const fromLink=args?.view==='projects',source=sourcePin(args);
+ const fields=fromLink?['view','repository','revision','scenario']:['repository','revision','scenario'];
+ if(!source||Object.keys(args).some(key=>!fields.includes(key)))return;
+ selectSource(source,sameSource(pushedScenario?.source,source)?pushedScenario:null,fromLink);
 }
 function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const report=resultReport(result);if(report){selectReport(report);return}const data=resultScenario(result);if(data&&acceptScenarioResult&&(!requestedSource||sameSource(requestedSource,data.source))&&!pushedReport)selectSource(data.source,data);else if(result?.isError&&requestedSource&&!pushedScenario&&initialized)projects?.failed()}
 /* app-entry:end */
@@ -413,7 +424,7 @@ function playbackFor(value){
  if(activePlayer?.report===value.report&&activePlayer.trial===selectedTrial)return activePlayer.element;
  const element=node('section'),title=node('h2','Recorded simulation'),status=node('p',undefined,'source-note');element.style.marginBottom='24px';element.append(title);
  const media=fullReview.media;
- if(!media){element.append(node('p',fullReview.semanticOnly?'This native branch has no matching retained recording. Its semantic history remains inspectable below.':'The recording or frame map is not currently readable. Other retained evidence remains below.','muted'));return element}
+ if(!media){element.append(node('p',fullReview.pointUnavailable?'The requested native point could not be opened. No recording frame was selected. Other retained evidence remains available.':fullReview.semanticOnly?'This native branch has no matching retained recording. Its semantic history remains inspectable below.':'The recording or frame map is not currently readable. Other retained evidence remains below.','muted'));return element}
  const video=node('video');video.controls=true;video.preload='metadata';video.src=media.video;video.style.cssText='display:block;width:100%;max-height:540px;background:#090d13;border-radius:8px;margin-top:12px';video.setAttribute('aria-label','Same-invocation native simulation recording');video.onerror=()=>{status.textContent='Playback is unavailable. Access to the report and media is checked on each request.'};element.append(video,status);activePlayer={report:value.report,trial:selectedTrial,element,video,status};return element;
 }
 /* observation-mapping:start */
@@ -609,7 +620,7 @@ function projectBrowser() {
   title.append(node('div',project?.name || 'Selected project','eyebrow'),node('h1',first.missionName));
   const robots = Object.entries(data.selections).map(([team,selection]) => (team === 'robot' ? '' : human(team)+': ')+selection.robot.name);
   title.append(node('p',[...robots,first.scene?.name || (first.nativeEnvironment ? 'Native Flat terrain' : null)].filter(Boolean).join(' · '),'run-identity'));
-  header.append(title); review.append(header,node('p','Pinned simulation definition · '+(state.branch||'revision '+data.source.revision.slice(0,12)),'source-note'));
+  header.append(title);const pinnedUrl=definitionUrl(data.source);if(pinnedUrl)header.append(link('Open this pinned definition ↗',pinnedUrl));review.append(header,node('p','Pinned simulation definition · '+(state.branch||'revision '+data.source.revision.slice(0,12)),'source-note'));
   if(data.control === 'train_velocity') {
    const start = node('button','Start native training','primary'); start.disabled = !!currentTask;
    start.onclick = () => { mode(false); runAgain(scenarioRequest(data.source)); }; review.append(start);
@@ -638,8 +649,11 @@ function projectBrowser() {
   state.scenario = path; state.inspection=null; message('Verifying the selected robot, environment and native mission source…');
   for(const button of definitions.children) button.setAttribute('aria-pressed',String(button.dataset.scenario === path));
   try {
-   const data = await tool('inspect_scenario',source);
+   const response = await tool('inspect_scenario',source);
    if(query !== state.query) return;
+   const data=response?.resultUri&&response?.metadata?response.metadata:response;
+   if(!sameSource(data?.source,source))throw Error('The inspection did not return the selected source revision.');
+   if(sameSource(requestedSource,source))pushedScenario=data;
    renderDefinition(data);
   } catch(failure) {
    if(query !== state.query) return;
@@ -677,7 +691,7 @@ $('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(
 if(!fullReview){comparisonButton=node('button','Compare selected runs (0/2)','comparison-start');comparisonButton.disabled=true;comparisonButton.onclick=openComparison;document.querySelector('.sidebar').append(comparisonButton)}
 if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to Simulation');back.onclick=()=>location.assign(new URL(runUrl(fullReview.report.report),fullReview.hubOrigin));document.querySelector('.app-nav').append(back)}
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.body.scrollHeight})).observe(document.body);
-(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedSource)projects?.accept(requestedSource,pushedScenario);await listing(false,!requestedSource);if(pushedReport)await open(pushedReport)}catch(e){error(e)}})();
+(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedSource)openSourceEntry();await listing(false,!requestedSource);if(pushedReport)await open(pushedReport)}catch(e){error(e)}})();
 })();
 </script>
 </body>
