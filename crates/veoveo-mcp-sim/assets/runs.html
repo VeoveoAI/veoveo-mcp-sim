@@ -39,7 +39,7 @@
 'use strict';
 const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.getElementById('sim-review-data').textContent):null;
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
-let selectedTrial=fullReview?.trial||null,requestedTrial=null;
+let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=null,requestedSource=null,acceptScenarioResult=true;
 let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null,retentionEpoch=0,retentionTimer=null;
 function post(message){if(fullReview)return;parent.postMessage({jsonrpc:'2.0',...message},'*')}
 function notify(method,params){if(!closed)post({method,params})}
@@ -50,7 +50,7 @@ addEventListener('message',event=>{
   if(m.method==='ui/resource-teardown'){closed=true;clearTimeout(pollTimer);clearTimeout(retentionTimer);for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('The view has closed'))}pending.clear();post({id:m.id,result:{}})}
   else if(m.method==='ping'&&m.id!==undefined)post({id:m.id,result:{}});
   else if(m.method==='ui/notifications/tool-result')selectToolResult(m.params);
-  else if(m.method==='ui/notifications/tool-input'&&typeof m.params?.arguments?.report==='string')selectReport(m.params.arguments.report,m.params.arguments.trial);
+  else if(m.method==='ui/notifications/tool-input')selectToolInput(m.params?.arguments);
   return;
  }
  const p=pending.get(m.id);if(!p)return;clearTimeout(p.timer);pending.delete(m.id);if(m.error){const error=Error(m.error.message||'Request failed');error.data=m.error.data;p.reject(error)}else p.resolve(m.result);
@@ -99,8 +99,36 @@ function link(text,url){const b=node('button',text,'link');b.onclick=()=>openLin
 /* tool-envelope:start */
 async function tool(name,args){const answer=await request('tools/call',{name,arguments:args});if(answer.isError)throw Error(answer.content?.find(x=>x.text)?.text||'The request was refused');if(!answer.structuredContent)throw Error('The server returned no structured result');return answer.structuredContent}
 /* tool-envelope:end */
-function selectReport(report,trial){pushedReport=report;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized)open(report)}
-function selectToolResult(params){const report=resultReport(params?.structuredContent?params:params?.result);if(report)selectReport(report)}
+/* app-entry:start */
+function sourcePin(source){
+ if(!source||!/^([0-9a-f]{32})$/.test(source.repository)||!/^([0-9a-f]{64})$/.test(source.revision)||typeof source.scenario!=='string')return null;
+ const path=source.scenario;
+ if(!path.length||path.length>4096||/[\\\x00-\x1f]/.test(path)||path.split('/').some(part=>!part||part==='.'||part==='..'))return null;
+ return {repository:source.repository,revision:source.revision,scenario:path};
+}
+function sameSource(left,right){return !!left&&!!right&&['repository','revision','scenario'].every(key=>left[key]===right[key])}
+function resultScenario(result){
+ if(result?.isError)return null;
+ const content=result?.structuredContent;
+ const value=content?.resultUri&&content?.metadata?content.metadata:content;
+ if(!sourcePin(value?.source)||typeof value?.control!=='string'||!value?.selections||Array.isArray(value.selections)||!Array.isArray(value.notices))return null;
+ const selections=Object.values(value.selections);
+ if(!selections.length||!selections.every(selection=>typeof selection?.missionName==='string'&&typeof selection?.robot?.name==='string'&&selection.scenario?.repository===value.source.repository&&selection.scenario?.revision===value.source.revision&&selection.scenario?.path===value.source.scenario))return null;
+ return value;
+}
+function selectSource(source,data=null){
+ requestedSource=source;pushedScenario=data;pushedReport=null;acceptScenarioResult=true;openGeneration++;
+ if(initialized)projects?.accept(source,data);
+}
+function selectReport(report,trial){pushedReport=report;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report)}}
+function selectToolInput(args){
+ if(typeof args?.report==='string'){selectReport(args.report,args.trial);return}
+ const source=sourcePin(args);
+ if(!source||Object.keys(args).some(key=>!['repository','revision','scenario'].includes(key)))return;
+ selectSource(source,sameSource(pushedScenario?.source,source)?pushedScenario:null);
+}
+function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const report=resultReport(result);if(report){selectReport(report);return}const data=resultScenario(result);if(data&&acceptScenarioResult&&(!requestedSource||sameSource(requestedSource,data.source))&&!pushedReport)selectSource(data.source,data);else if(result?.isError&&requestedSource&&!pushedScenario&&initialized)projects?.failed()}
+/* app-entry:end */
 function human(value){return String(value||'Simulation').replace(/^scenarios\//,'').replace(/\.json$/,'').replaceAll('-',' ').replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}
 function when(value){const date=new Date(value);if(!Number.isFinite(date.getTime()))return '';return new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(date)}
 /* run-launch:start */
@@ -247,11 +275,11 @@ async function listing(append=false,choose=false){
  try{
   const page=await tool('list_runs',{cursor:append?cursor:null});if(!append){$('reports').replaceChildren();rows.clear();comparisonSelections.clear();updateComparisonButton()}
   for(const item of page.reports){rows.set(item.report,item);const b=node('button',undefined,'run-item');b.dataset.report=item.report;b.setAttribute('aria-pressed',String(selected?.report===item.report));
-   b.append(node('strong',rowTitle(item,null)));const meta=node('small');meta.append(node('i',undefined,'status-dot '+(item.outcome||'')),document.createTextNode(`${item.outcome||'retained report'} · ${when(item.createdAt)}`));b.append(meta);if(item.recordingAvailable)b.append(node('small','Recording available'));b.onclick=()=>{projects?.mode(false);open(item.report)};const choice=node('input');choice.type='checkbox';choice.setAttribute('aria-label','Select '+[item.participant,human(item.scenario)].filter(Boolean).join(' · ')+' from '+when(item.createdAt)+' for comparison');choice.checked=comparisonSelections.has(item.report);choice.onchange=()=>{if(choice.checked){if(comparisonSelections.size>=2){choice.checked=false;return}comparisonSelections.add(item.report)}else comparisonSelections.delete(item.report);updateComparisonButton()};const wrapper=node('div',undefined,'comparison-select');wrapper.append(choice,b);$('reports').append(wrapper);
+   b.append(node('strong',rowTitle(item,null)));const meta=node('small');meta.append(node('i',undefined,'status-dot '+(item.outcome||'')),document.createTextNode(`${item.outcome||'retained report'} · ${when(item.createdAt)}`));b.append(meta);if(item.recordingAvailable)b.append(node('small','Recording available'));b.onclick=()=>selectReport(item.report);const choice=node('input');choice.type='checkbox';choice.setAttribute('aria-label','Select '+[item.participant,human(item.scenario)].filter(Boolean).join(' · ')+' from '+when(item.createdAt)+' for comparison');choice.checked=comparisonSelections.has(item.report);choice.onchange=()=>{if(choice.checked){if(comparisonSelections.size>=2){choice.checked=false;return}comparisonSelections.add(item.report)}else comparisonSelections.delete(item.report);updateComparisonButton()};const wrapper=node('div',undefined,'comparison-select');wrapper.append(choice,b);$('reports').append(wrapper);
   }
   markSelection();cursor=page.nextCursor;$('more').hidden=!cursor;$('page-status').textContent=!page.reports.length?(cursor?'Continue to earlier records.':'No further reports.'):'';
-  if(choose&&!selected&&!pushedReport){const first=preferredReport(page.reports);if(first)await open(first.report);else if(!cursor)empty()}
- }catch(e){error(e)}finally{$('more').disabled=false}
+  if(choose&&!selected&&!pushedReport&&!requestedSource){const first=preferredReport(page.reports);if(first)await open(first.report);else if(!cursor)empty()}
+ }catch(e){error(e)}finally{$('more').disabled=false;projects?.refreshRelated()}
 }
 function empty(){const root=$('inspection');root.replaceChildren(node('h1','No retained runs yet'));root.append(node('p','Your completed, failed and cancelled simulation reports will appear here.','muted'))}
 async function open(id){
@@ -466,7 +494,7 @@ function scenarioRequest(source) {
  return {repository:source.repository, revision:'@'+source.revision, scenario:source.scenario};
 }
 function projectBrowser() {
- const state = {repositories:[], branches:[], repository:null, branch:null, pin:null, scenario:null, query:0, active:false, focusedRun:null};
+ const state = {repositories:[], branches:[], repository:null, branch:null, pin:null, scenario:null, query:0, active:false, focusedRun:null, inspection:null};
  const projectSelect = $('project-repository'), branchSelect = $('project-branch');
  const definitions = $('project-scenarios'), review = $('project-inspection');
  function message(text) { review.replaceChildren(node('p', text, 'muted')); }
@@ -489,6 +517,7 @@ function projectBrowser() {
   if (active) for (const video of document.querySelectorAll('video')) video.pause();
  }
  async function repositories() {
+  acceptScenarioResult=false;state.inspection=null;
   const query = ++state.query;
   message('Reading projects you can access…');
   definitions.replaceChildren();
@@ -504,8 +533,9 @@ function projectBrowser() {
   } catch (failure) { if(query === state.query) message(failure.message); }
  }
  async function branches(repository) {
+  acceptScenarioResult=false;
   const query = ++state.query;
-  state.repository = repository; state.pin = null; state.scenario = null;
+  state.repository = repository; state.pin = null; state.scenario = null; state.inspection = null;
   definitions.replaceChildren(); options(branchSelect,[]); message('Reading project branches…');
   try {
    const data = await tool('list_projects', {repository});
@@ -520,8 +550,9 @@ function projectBrowser() {
   } catch(failure) { if(query === state.query) message(failure.message); }
  }
  async function selectBranch(branch) {
+  acceptScenarioResult=false;
   const query = ++state.query;
-  state.branch = branch; state.pin = null; state.scenario = null;
+  state.branch = branch; state.pin = null; state.scenario = null; state.inspection = null;
   definitions.replaceChildren(); message('Reading simulation definitions at this branch…');
   try {
    const data = await tool('list_projects', {repository:state.repository,branch});
@@ -557,24 +588,28 @@ function projectBrowser() {
   const matches = relatedScenarioRuns([...rows.values()],data.source);
   for(const item of matches) {
    const button = node('button',`${rowTitle(item,null)} · ${item.outcome || 'retained'} · ${when(item.createdAt)}`,'run-item');
-   button.onclick = () => { mode(false); open(item.report); }; section.append(button);
+   button.onclick = () => selectReport(item.report); section.append(button);
   }
   if(!matches.length) section.append(node('p','No matching run is on the currently loaded report pages.','muted'));
   if(cursor) {
    const more = node('button','Load earlier runs');
-   more.onclick = async () => { more.disabled = true; await listing(true,false); section.remove(); related(data,panel); };
+   more.onclick = async () => { more.disabled = true; await listing(true,false); };
    section.append(more,node('p','Additional accessible reports may be on earlier pages.','source-note'));
   }
   panel.append(section);
  }
+ function refreshRelated(){
+  if(!state.active||!state.inspection)return;
+  review.querySelector('.project-related')?.remove();related(state.inspection,review);
+ }
  function renderDefinition(data) {
   const first = Object.values(data.selections)[0], project = state.repositories.find(item => item.repository === data.source.repository);
-  review.replaceChildren();
+  state.inspection=data;review.replaceChildren();
   const header = node('div',undefined,'hero'), title = node('div');
   title.append(node('div',project?.name || 'Selected project','eyebrow'),node('h1',first.missionName));
   const robots = Object.entries(data.selections).map(([team,selection]) => (team === 'robot' ? '' : human(team)+': ')+selection.robot.name);
   title.append(node('p',[...robots,first.scene?.name || (first.nativeEnvironment ? 'Native Flat terrain' : null)].filter(Boolean).join(' · '),'run-identity'));
-  header.append(title); review.append(header,node('p','Pinned simulation definition · '+state.branch,'source-note'));
+  header.append(title); review.append(header,node('p','Pinned simulation definition · '+(state.branch||'revision '+data.source.revision.slice(0,12)),'source-note'));
   if(data.control === 'train_velocity') {
    const start = node('button','Start native training','primary'); start.disabled = !!currentTask;
    start.onclick = () => { mode(false); runAgain(scenarioRequest(data.source)); }; review.append(start);
@@ -597,9 +632,10 @@ function projectBrowser() {
   review.append(detail('Exact selected source',{...data.source,control:data.control,branch:state.branch}));
  }
  async function inspect(path) {
+  acceptScenarioResult=false;
   if(!state.pin) return;
   const query = ++state.query, source = {...state.pin,scenario:path};
-  state.scenario = path; message('Verifying the selected robot, environment and native mission source…');
+  state.scenario = path; state.inspection=null; message('Verifying the selected robot, environment and native mission source…');
   for(const button of definitions.children) button.setAttribute('aria-pressed',String(button.dataset.scenario === path));
   try {
    const data = await tool('inspect_scenario',source);
@@ -610,22 +646,38 @@ function projectBrowser() {
    message(failure.message); const retry = node('button','Retry pinned definition'); retry.onclick = () => inspect(path); review.append(retry);
   }
  }
+ function accept(source,data){
+  ++state.query;state.repository=source.repository;state.branch=null;state.pin={repository:source.repository,revision:source.revision};state.scenario=source.scenario;state.focusedRun=selected?.report;state.inspection=null;
+  const first=data?Object.values(data.selections)[0]:null;
+  state.repositories=[{repository:source.repository,name:first?.projectName||'Selected project'}];state.branches=[];
+  options(projectSelect,[{value:source.repository,label:state.repositories[0].name}],source.repository);
+  options(branchSelect,[{value:'@'+source.revision,label:'Revision '+source.revision.slice(0,12)}]);branchSelect.disabled=true;
+  definitions.replaceChildren();const choice=node('button',human(source.scenario),'run-item');choice.dataset.scenario=source.scenario;choice.setAttribute('aria-pressed','true');choice.onclick=()=>inspect(source.scenario);definitions.append(choice);
+  mode(true);
+  if(data)renderDefinition(data);
+  else {message('Waiting for the selected pinned definition’s inspection result…');const retry=node('button','Inspect this pinned definition');retry.onclick=()=>inspect(source.scenario);review.append(retry)}
+ }
+ function failed(){
+  if(state.inspection)return;
+  message('The selected pinned definition could not be opened for this request.');
+  const retry=node('button','Retry pinned definition');retry.onclick=()=>inspect(state.scenario);review.append(retry);
+ }
  projectSelect.onchange = () => branches(projectSelect.value);
  branchSelect.onchange = () => selectBranch(branchSelect.value);
  $('view-projects').onclick = () => {mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(!state.repositories.length)repositories();};
- $('view-runs').onclick = () => mode(false);
- return {state,mode,repositories,branches,selectBranch,inspect};
+ $('view-runs').onclick = () => {acceptScenarioResult=false;requestedSource=null;pushedScenario=null;++state.query;mode(false);if(!selected)listing(false,true);};
+ return {state,mode,repositories,branches,selectBranch,inspect,accept,failed,refreshRelated};
 }
 /* project-browser:end */
 
 const projects = fullReview ? null : projectBrowser();
 if(fullReview){canonicalReviewTrial();$('view-projects').hidden=true;$('view-runs').hidden=true;}
 $('cancel').onclick=()=>cancelAndRetain(currentTask);
-$('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(false,!selected);$('more').onclick=()=>listing(true,!selected);$('open').onclick=()=>open($('report-id').value.trim());$('report-id').onkeydown=e=>{if(e.key==='Enter')open($('report-id').value.trim())};$('library').onclick=()=>openLink('/apps/artifact/library');
+$('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(false,!selected);$('more').onclick=()=>listing(true,!selected);$('open').onclick=()=>selectReport($('report-id').value.trim());$('report-id').onkeydown=e=>{if(e.key==='Enter')selectReport($('report-id').value.trim())};$('library').onclick=()=>openLink('/apps/artifact/library');
 if(!fullReview){comparisonButton=node('button','Compare selected runs (0/2)','comparison-start');comparisonButton.disabled=true;comparisonButton.onclick=openComparison;document.querySelector('.sidebar').append(comparisonButton)}
 if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to Simulation');back.onclick=()=>location.assign(new URL(runUrl(fullReview.report.report),fullReview.hubOrigin));document.querySelector('.app-nav').append(back)}
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.body.scrollHeight})).observe(document.body);
-(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}await listing(false,true);if(pushedReport)await open(pushedReport)}catch(e){error(e)}})();
+(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedSource)projects?.accept(requestedSource,pushedScenario);await listing(false,!requestedSource);if(pushedReport)await open(pushedReport)}catch(e){error(e)}})();
 })();
 </script>
 </body>

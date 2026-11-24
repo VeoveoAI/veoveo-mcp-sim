@@ -118,6 +118,23 @@ training runs open through explicit retained references when present. Paging
 does not turn a partial result into an assertion that no related runs exist.
 Project discovery and inspection add no inventory database or authoring tools.
 
+Opening the App from a successful `inspect_scenario` result selects the exact
+returned source definition in Projects. The view consumes the typed inspection,
+including the SDK result-URI/metadata envelope when present, without repeating
+that optional source/preview read. A result arriving before initialization is
+held until the App is ready. A native source tool input selects its exact pin
+while awaiting the result, without choosing an unrelated recent run or issuing
+a second inspection. An explicit refresh remains a fresh caller-authorized read.
+The pinned revision is shown as a revision, never a guessed branch name.
+
+The same Projects renderer displays the returned robot, arena, governing source
+and explicit source ancestry. Related runs use the already-authorized report
+pages and retain pagination. Normal recent-run startup and native run-completion
+results still select runs. A newer source input fences mismatched late source
+results, and changing the selection invalidates pending project/read responses.
+Refused or malformed results cannot populate a source definition. No new App
+route, source inventory or editor is introduced.
+
 `list_projects` uses Repo's typed caller-bound `list_files` and `activity`
 contracts. It returns readable repositories, then branches, and freezes a chosen
 branch through the existing Lore tree boundary before listing scenario paths.

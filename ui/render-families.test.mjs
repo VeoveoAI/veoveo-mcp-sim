@@ -14,8 +14,9 @@ class Element {
   set textContent(value) { this.ownText = String(value); this.children = []; }
   get textContent() { return this.ownText + this.children.map(child => child.textContent ?? String(child)).join(''); }
   get childNodes() { return this.children; }
-  append(...children) { this.children.push(...children); }
-  prepend(...children) { this.children.unshift(...children); }
+  append(...children) { for(const child of children)if(child instanceof Element)child.parentElement=this;this.children.push(...children); }
+  prepend(...children) { for(const child of children)if(child instanceof Element)child.parentElement=this;this.children.unshift(...children); }
+  remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(child=>child!==this);this.parentElement=null;}
   replaceChildren(...children) { this.children = []; this.ownText = ''; this.append(...children); }
   setAttribute(key, value) { this.attributes[key] = String(value); }
   addEventListener() {}
@@ -30,7 +31,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportPages = null } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -91,11 +92,11 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
   const document = { body,getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
   const projectCalls=[];
-  const nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], reloads=[], openedReports=[],navigations=[];let messageHandler;
+  const nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], reloads=[], openedReports=[],navigations=[], heldRunReads=[];let messageHandler;
   const parent={postMessage(message){
     if(message.id===undefined)return;
     const respond=result=>queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,result}}));
-    if(message.method==='ui/initialize'){respond({});return;}
+    if(message.method==='ui/initialize'){for(const notification of beforeInitialize)messageHandler({source:parent,data:{jsonrpc:'2.0',...notification}});respond({});return;}
     if(message.method==='tasks/cancel'){
      nativeCalls.push(message);if(cancelPermanent||cancelPending-->0){queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,error:{code:-32603,message:cancelPermanent?'Current owner refused':'retention pending',data:cancelPermanent?{}:{reason:'simulation_retention_pending'}}}}));return;}respond({});return;
     }
@@ -117,8 +118,8 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
       respond({structuredContent:value,content:[]});return;
     }
     if(name==='run'){nativeCalls.push(message);respond({resultType:'task',taskId:'current-owner-opaque-task',pollIntervalMs:500});return;}
-    if(name==='list_runs')value={reports:projectsFixture?[]:listing||[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}],nextCursor:null};
-    else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value=report;}
+    if(name==='list_runs')value={reports:reportPages?.[message.params.arguments.cursor?'next':'initial']??(projectsFixture?[]:listing||[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}]),nextCursor:reportPages&&!message.params.arguments.cursor?'next-page':null};
+    else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);if(holdRunRead){heldRunReads.push(()=>respond({structuredContent:report,content:[]}));return;}value=report;}
     else if(name==='inspect_assets'){initialTitles.push(ids.get('inspection').querySelector('h1')?.textContent);if(deniedAssets){respond({isError:true,content:[{text:'Current source unavailable'}]});return;}value=assets;}
     else if(name==='inspect_history'){if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;}
     respond({structuredContent:value,content:[]});
@@ -126,7 +127,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report',assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(){},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data)=>selectedHistories.push(data),choose(){}}} });
   vm.runInContext(script,context);
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report}}}});
-  return {ids,body,calls,projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,report};
+  return {ids,body,calls,projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,report,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply())};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -414,4 +415,128 @@ test('combined review preserves walking links, native library pin, playback and 
  assert.equal(request.params.arguments.parentReport,'fixture-report');
  assert.deepEqual(request.params.arguments.expectedRuntime,app.report.replayArguments.expectedRuntime);
  assert.equal(request.params.arguments.revision,app.report.replayArguments.revision);
+});
+
+// Direct ScenarioInspection matches the actual two-Computer response envelope.
+// Values below are synthetic typed DTOs, not evidence of grants or rendered media.
+function inspectedDefinition({revision='cd'.repeat(32),scenario='scenarios/train-candidate.json',name='Selected candidate learning'}={}){
+ const source={repository:'ab'.repeat(16),revision,scenario};
+ const asset={repository:source.repository,revision,path:scenario,name:'Selected scenario',sha256:'ef'.repeat(32),viewUri:'/pinned/scenario'};
+ return {source,control:'train_velocity',selections:{robot:{scenario:asset,missionName:name,robot:{...asset,path:'robots/candidate.urdf',name:'Verified selected robot'},projectName:'Authorized source project',nativeEnvironment:{initialized:false,numEnvs:4096,maxIterations:5000,seed:17},governingMission:{manifest:{...asset,path:'missions/training/package.rhai'},files:[{...asset,path:'missions/training/ontologies/training.rhai'},{...asset,path:'missions/training/scripts/training.rhai'}]}}},ancestry:null,notices:[],library:null};
+}
+function scenarioResult(data,wrapped=false){return {isError:false,content:[],structuredContent:wrapped?{resultUri:'sim://inspection/result',metadata:data}:data}}
+
+test('source inspection result before initialization opens cached Projects definition at exact revision',async()=>{
+ const data=inspectedDefinition();
+ const related={report:'related-walk',scenario:data.source.scenario,outcome:'failed',createdAt:'2026-11-24T06:00:00Z',source:data.source};
+ const app=fixture('training',{ownOrigin:false,listing:[related],beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}}]});
+ await settle();
+ assert.equal(app.ids.get('project-view').hidden,false);assert.equal(app.ids.get('run-view').hidden,true);
+ assert.match(app.ids.get('project-inspection').textContent,/Selected candidate learning/);
+ assert.match(app.ids.get('project-inspection').textContent,/Verified selected robot/);
+ assert.match(app.ids.get('project-inspection').textContent,/Native Flat training environment/);
+ assert.match(app.ids.get('project-inspection').textContent,/4096 environments/);
+ assert.match(app.ids.get('project-inspection').textContent,/Ontology|Strategy/);
+ assert.match(app.ids.get('project-inspection').textContent,/revision cdcdcdcdcdcd/);
+ assert.doesNotMatch(app.ids.get('project-inspection').textContent,/definition · null|definition · main/);
+ assert.equal(app.ids.get('project-branch').value,'@'+data.source.revision);
+ assert.equal(app.ids.get('project-branch').disabled,true);
+ assert.equal(app.projectCalls.length,0);assert.equal(app.openedReports.length,0);
+ const match=app.ids.get('project-inspection').querySelector('.project-related').querySelector('button');
+ assert.ok(match);await match.onclick();await settle();
+ assert.deepEqual(app.openedReports,['related-walk']);assert.equal(app.ids.get('run-view').hidden,false);
+});
+
+test('wrapped source inspection after initialization adopts existing renderer without repeated source reads',async()=>{
+ const app=fixture('motion',{ownOrigin:false});await settle();
+ const data=inspectedDefinition({name:'New pinned definition'});
+ app.sendNotification('ui/notifications/tool-result',scenarioResult(data,true));await settle();
+ assert.equal(app.ids.get('project-view').hidden,false);
+ assert.match(app.ids.get('project-inspection').textContent,/New pinned definition/);
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,0);
+ assert.deepEqual(app.openedReports,['fixture-report']);
+ // Genuine normal run-completion envelopes retain their existing Recent runs path.
+ app.sendNotification('ui/notifications/tool-result',{result:{structuredContent:{metadata:{report:'completed-native-run'}}}});await settle();
+ assert.equal(app.ids.get('run-view').hidden,false);assert.equal(app.openedReports.at(-1),'completed-native-run');
+});
+
+test('source tool input waits without fanout and fences an older mismatched inspection result',async()=>{
+ const old=inspectedDefinition({name:'Stale source'}),current=inspectedDefinition({revision:'ef'.repeat(32),name:'Current exact source'});
+ const app=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:current.source}}]});await settle();
+ assert.equal(app.ids.get('project-view').hidden,false);
+ assert.match(app.ids.get('project-inspection').textContent,/Waiting for the selected pinned definition/);
+ assert.equal(app.projectCalls.length,0);assert.equal(app.openedReports.length,0);
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(old)});await settle();
+ assert.doesNotMatch(app.ids.get('project-inspection').textContent,/Stale source/);
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(current)});await settle();
+ assert.match(app.ids.get('project-inspection').textContent,/Current exact source/);
+ // A late same-pin input preserves the completed inspection rather than blanking it.
+ app.sendNotification('ui/notifications/tool-input',{arguments:current.source});await settle();
+ assert.match(app.ids.get('project-inspection').textContent,/Current exact source/);
+ assert.equal(app.projectCalls.length,0);
+});
+
+test('refused or malformed source results never populate a definition or display provider details',async()=>{
+ const data=inspectedDefinition();
+ const app=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:data.source}}]});await settle();
+ app.sendNotification('ui/notifications/tool-result',{result:{...scenarioResult(data),isError:true,content:[{text:'private provider information'}]}});await settle();
+ assert.match(app.ids.get('project-inspection').textContent,/could not be opened/);
+ assert.doesNotMatch(app.ids.get('project-inspection').textContent,/Selected candidate learning|private provider/);
+ const malformed={...data,selections:{}};
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(malformed)});await settle();
+ assert.doesNotMatch(app.ids.get('project-inspection').textContent,/Selected candidate learning/);
+ assert.equal(app.projectCalls.length,0);
+});
+
+test('late unrelated initial run read cannot overwrite a newer source inspection selection',async()=>{
+ const app=fixture('motion',{ownOrigin:false,holdRunRead:true});await settle();assert.deepEqual(app.openedReports,['fixture-report']);
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(inspectedDefinition())});await settle();
+ app.releaseRunReads();await settle();
+ assert.equal(app.ids.get('project-view').hidden,false);
+ assert.match(app.ids.get('project-inspection').textContent,/Selected candidate learning/);
+ assert.equal(app.calls.filter(call=>call==='inspect_assets').length,0);
+ assert.equal(app.ids.get('error').textContent,'');
+});
+
+test('explicit user navigation does not allow a late source notification to replace the chosen run',async()=>{
+ const data=inspectedDefinition();
+ const app=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}}]});await settle();
+ await app.ids.get('reports').querySelector('.run-item').onclick();await settle();
+ assert.equal(app.ids.get('run-view').hidden,false);
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(data)});await settle();
+ assert.equal(app.ids.get('run-view').hidden,false);assert.equal(app.ids.get('project-view').hidden,true);
+ // A fresh exact source input is a new native selection and allows its result.
+ app.sendNotification('ui/notifications/tool-input',{arguments:data.source});
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(data)});await settle();
+ assert.equal(app.ids.get('project-view').hidden,false);
+});
+
+test('paired source notification keeps both selected robots, composed arena and governing links in Projects',async()=>{
+ const data=inspectedDefinition({scenario:'scenarios/tag-selected-court.json',name:'Selected paired definition'});
+ const original=data.selections.robot;
+ const scene={...original.scenario,path:'selected-court.usda',name:'Authored court',viewUri:'/view/lore/authorized-project/@exact/selected-court.usda'};
+ data.control='virtual_tag';
+ data.selections={red:{...original,nativeEnvironment:null,robot:{...original.robot,name:'Red actual model'},scene},blue:{...original,nativeEnvironment:null,robot:{...original.robot,name:'Blue other model'},scene}};
+ const app=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data,true)}}]});await settle();
+ const root=app.ids.get('project-inspection');
+ assert.match(root.textContent,/Red: Red actual model/);assert.match(root.textContent,/Blue: Blue other model/);
+ assert.match(root.textContent,/Red participant/);assert.match(root.textContent,/Blue participant/);
+ assert.match(root.textContent,/Authored court/);assert.match(root.textContent,/Ontology/);assert.match(root.textContent,/Strategy/);
+ const open=root.querySelectorAll('button').find(button=>button.textContent==='Open composed USD ↗');
+ assert.ok(open);await open.onclick();await settle();
+ assert.equal(app.nativeCalls.find(call=>call.method==='ui/open-link').params.url,scene.viewUri);
+ assert.equal(app.projectCalls.length,0);
+});
+
+test('pinned-source related-run pagination refreshes one current section without repeating inspection',async()=>{
+ const data=inspectedDefinition();
+ const related={report:'older-related-run',scenario:data.source.scenario,outcome:'failed',createdAt:'2026-11-23T06:00:00Z',source:data.source};
+ const app=fixture('motion',{ownOrigin:false,reportPages:{initial:[],next:[related]},beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}}]});await settle();
+ const root=app.ids.get('project-inspection');
+ assert.equal(root.querySelectorAll('.project-related').length,1);
+ const more=root.querySelector('.project-related').querySelector('button');assert.equal(more.textContent,'Load earlier runs');
+ await more.onclick();await settle();
+ assert.equal(root.querySelectorAll('.project-related').length,1);
+ assert.equal(root.querySelector('.project-related').querySelectorAll('.run-item').length,1);
+ assert.equal(app.projectCalls.length,0);assert.match(root.textContent,/Selected candidate learning/);
 });
