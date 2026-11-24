@@ -554,7 +554,7 @@ function trialPicker(value,trials,current){
  other.value=trials.find(trial=>trial.trialId!==current.trialId)?.trialId||'';
  const compare=node('button','Compare trials');compare.disabled=!other.value;compare.onclick=()=>openTrialComparison(value,current.trialId,other.value);
  compareLabel.append(other,compare);panel.append(compareLabel);
- const grid=node('button','Review all four trials','primary');grid.onclick=async()=>{try{const admitted=assets?.reviewUri?assets:await tool('inspect_assets',{report:value.report,trial:current.trialId});if(!admitted.reviewUri)throw Error('Authenticated batch review is unavailable.');const url=new URL(admitted.reviewUri);url.searchParams.set('view','trials');url.searchParams.delete('compare');url.searchParams.delete('compareTrial');openLink(url.href)}catch(reason){error(reason)}};panel.append(grid);
+ const grid=node('button','Review all four trials','primary');grid.onclick=async()=>{try{const url=await trialReviewUrl(value,current.trialId);if(!url)return;url.searchParams.set('view','trials');url.searchParams.delete('compare');url.searchParams.delete('compareTrial');url.searchParams.delete('comparePoint');openLink(url.href)}catch(reason){error(reason)}};panel.append(grid);
 
 
  if(value.document.physical.mission.sharedAdversePolicy==='stop_all_trials_on_any_physical_adverse_outcome')panel.append(node('p','This proximity-tag integration stops the shared batch on any physical adverse outcome. Healthy sibling trials are interrupted, not declared fallen.','source-note'));

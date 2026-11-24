@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -123,6 +123,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   if(pointUnavailable&&bootstrap.trialsGrid){
    bootstrap.trialsGrid[2]={...bootstrap.trialsGrid[2],media:null,history:null,focusNativeStep:null,pointUnavailable:true};
   }
+  if(ownOrigin&&ownAssetsWithoutReviewUri)delete assets.reviewUri;
   if(modelIdentity){assets.selection.robot={...assets.selection.robot,...modelIdentity};if(assets.participants)for(const role of ['red','blue'])assets.participants[role].robot={...assets.participants[role].robot,...modelIdentity};}
   const body = new Element('body'), ids = new Map();
   for (const id of ['refresh','library','error','task','cancel','task-status','retention-status','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
@@ -176,7 +177,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     else if(name==='inspect_history'){if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nativeHeads&&family==='game'){const id=message.params.arguments.trial??'trial-0000',row=mission.trials.find(row=>row.trialId===id),point=row.point.run+':'+row.point.step;value={...history,point:message.params.arguments.point??point,recordedPoint:point,ancestors:[...history.ancestors.slice(0,4),point]};}}
     respond({structuredContent:value,content:[]});
   }};
-  const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report',assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data)=>selectedHistories.push(data),choose(){}}} });
+  const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report'+(locationPoint?'?point='+encodeURIComponent(locationPoint):''),assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data)=>selectedHistories.push(data),choose(){}}} });
   vm.runInContext(script,context);
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report}}}});
   return {ids,body,calls,readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
@@ -1241,4 +1242,43 @@ test('Projects retains an unavailable authored seat without guessing its robot o
  assert.match(text,/Red participant/);assert.match(text,/Robot source details are unavailable/);
  assert.doesNotMatch(text,/Red: Readable Blue model/);
  assert.equal(app.projectCalls.length,0);
+});
+
+test('own-origin recorded trial buttons use native local review routes when bootstrap assets omit MCP reviewUri',async()=>{
+ const point='run-fixture-native:65';
+ const app=fixture('game',{ownAssetsWithoutReviewUri:true,trial:'trial-0002',locationPoint:point});await settle();
+ assert.equal(app.assetData.reviewUri,undefined);
+ const root=app.ids.get('inspection'),other=root.querySelectorAll('select').find(select=>select.attributes['aria-label']==='Another recorded trial');
+ other.value='trial-0001';await root.querySelectorAll('button').find(button=>button.textContent==='Compare trials').onclick();await settle();
+ const comparison=new URL(app.openedWindows.at(-1)[0]);
+ assert.equal(comparison.origin,'https://sim.example');assert.equal(comparison.pathname,'/review/fixture-report');assert.equal(comparison.searchParams.get('trial'),'trial-0002');assert.equal(comparison.searchParams.get('compareTrial'),'trial-0001');assert.equal(comparison.searchParams.get('compare'),'fixture-report');assert.equal(comparison.searchParams.has('point'),false);
+ await root.querySelectorAll('button').find(button=>button.textContent==='Review all four trials').onclick();await settle();
+ const grid=new URL(app.openedWindows.at(-1)[0]);assert.equal(grid.origin,'https://sim.example');assert.equal(grid.searchParams.get('view'),'trials');assert.equal(grid.searchParams.get('trial'),'trial-0002');assert.equal(grid.searchParams.get('point'),point);assert.equal(grid.searchParams.has('compare'),false);assert.equal(grid.searchParams.has('compareTrial'),false);
+ assert.equal(app.ids.get('error').textContent,'');assert.equal(app.calls.filter(name=>name==='inspect_assets').length,0);
+});
+test('embedded recorded trial buttons retain caller-authorized matching URI and denied assets do not get an own-origin fallback',async()=>{
+ const app=fixture('game',{ownOrigin:false,explicitReport:true});await settle();
+ const root=app.ids.get('inspection'),current=root.querySelectorAll('select').find(select=>select.attributes['aria-label']==='Recorded paired trial').value,other=root.querySelectorAll('select').find(select=>select.attributes['aria-label']==='Another recorded trial');
+ other.value=current==='trial-0001'?'trial-0002':'trial-0001';await root.querySelectorAll('button').find(button=>button.textContent==='Compare trials').onclick();await settle();
+ const open=app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1),url=new URL(open.params.url);assert.equal(url.searchParams.get('trial'),current);assert.equal(url.searchParams.get('compareTrial'),other.value);
+ const denied=fixture('game',{ownOrigin:false,deniedAssets:true});await settle();
+ await denied.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Review all four trials').onclick();await settle();
+ assert.equal(denied.nativeCalls.filter(call=>call.method==='ui/open-link').length,0);assert.match(denied.ids.get('error').textContent,/Current source unavailable/);
+});
+
+test('a stale embedded trial button reply cannot open the previous run after navigation',async()=>{
+ const app=fixture('game',{ownOrigin:false,holdAssetsRead:true});await settle();
+ const root=app.ids.get('inspection'),button=root.querySelectorAll('button').find(button=>button.textContent==='Compare trials');
+ const pending=button.onclick();await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:{report:'another-readable-report'}});await settle();
+ app.releaseAssetRead(1);await pending;await settle();
+ assert.equal(app.nativeCalls.filter(call=>call.method==='ui/open-link').length,0);assert.equal(app.ids.get('error').textContent,'');
+ app.releaseAssetRead(0);app.releaseAssetRead(0);await settle();
+});
+test('own-origin trial navigation remains available from its authorized report when optional source assets are absent',async()=>{
+ const app=fixture('game',{deniedAssets:true,trial:'trial-0002'});await settle();
+ const root=app.ids.get('inspection'),other=root.querySelectorAll('select').find(select=>select.attributes['aria-label']==='Another recorded trial');other.value='trial-0001';
+ await root.querySelectorAll('button').find(button=>button.textContent==='Compare trials').onclick();await settle();
+ assert.equal(new URL(app.openedWindows.at(-1)[0]).searchParams.get('compareTrial'),'trial-0001');
+ other.value='trial-0009';const count=app.openedWindows.length;await root.querySelectorAll('button').find(button=>button.textContent==='Compare trials').onclick();await settle();assert.equal(app.openedWindows.length,count);
 });

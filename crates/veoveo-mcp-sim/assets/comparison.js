@@ -189,15 +189,30 @@ function comparisonTrialPicker(projection,index){
  };
  panel.append(picker);return panel;
 }
+function recordedTrial(value,trial){return /^trial-000[0-3]$/.test(trial||'')&&value?.document?.physical?.mission?.trials?.filter(row=>row.trialId===trial).length===1}
+async function trialReviewUrl(value,current){
+ if(selected?.report!==value?.report||selectedTrial!==current||!recordedTrial(value,current))return null;
+ if(fullReview){
+  if(fullReview.report?.report!==value.report)return null;
+  const url=new URL('/review/'+encodeURIComponent(value.report),location.href),point=new URL(location.href).searchParams.get('point');
+  url.searchParams.set('trial',current);if(point)url.searchParams.set('point',point);
+  return url;
+ }
+ const generation=openGeneration;let admitted;
+ try{admitted=assets?.report===value.report&&assets?.trial===current&&assets?.reviewUri?assets:await tool('inspect_assets',{report:value.report,trial:current})}catch(reason){if(generation!==openGeneration||selected?.report!==value.report||selectedTrial!==current)return null;throw reason}
+ if(generation!==openGeneration||selected?.report!==value.report||selectedTrial!==current)return null;
+ if(admitted.report!==value.report||admitted.trial!==current||!admitted.reviewUri)throw Error('Authenticated trial review is unavailable for this server.');
+ return new URL(admitted.reviewUri);
+}
 async function openTrialComparison(value,current,other){
- if(current===other)return;
+ if(current===other||!recordedTrial(value,other))return;
  try{
-  const admitted=selected?.report===value.report&&selectedTrial===current&&assets?.reviewUri?assets:await tool('inspect_assets',{report:value.report,trial:current});
-  if(!admitted.reviewUri)throw Error('Authenticated comparison is unavailable for this server.');
-  const url=new URL(admitted.reviewUri);url.searchParams.set('trial',current);url.searchParams.set('compare',value.report);url.searchParams.set('compareTrial',other);
+  const url=await trialReviewUrl(value,current);if(!url)return;
+  url.searchParams.set('trial',current);url.searchParams.set('compare',value.report);url.searchParams.set('compareTrial',other);
   url.searchParams.delete('point');url.searchParams.delete('comparePoint');await request('ui/open-link',{url:url.href});
  }catch(reason){error(reason)}
 }
+
 function renderComparison(){
  const gridReview=Array.isArray(fullReview.trialsGrid),projections=gridReview?fullReview.trialsGrid:[fullReview,fullReview.comparison],root=$('inspection');root.replaceChildren();
  const title=node('h1',gridReview?'Four recorded trials':'Compare simulation runs');root.append(title,node('p',gridReview?'Ended recordings hold their final verified frame. Other independent recordings continue, while aligned players pause together at the first recording end.':'Each recording keeps its own clock. Select a shared native event to align recorded frames.','muted'));

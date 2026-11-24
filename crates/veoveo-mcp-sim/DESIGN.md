@@ -263,6 +263,14 @@ steps. CAS commits and process messages are not one transaction and do not provi
 exactly-once physics. An uncertain dispatch or worker crash is interrupted, with
 no automatic replay or implicit recovery from latest source.
 
+In an authenticated own-origin review, trial comparison and the four-trial grid
+navigate through the existing local review route for the already validated report
+and literal recorded trial IDs. They do not require the MCP-only review URI in
+source-asset metadata. The destination reauthorizes the report, each selected
+history and media independently. Embedded App actions still require their normal
+caller-authorized asset result and its matching report/trial review URI. A stale
+selection or an unknown trial cannot open a substitute recording.
+
 ## Same-invocation native recording
 
 The pinned worker records its actual live Newton model/state on CUDA and encodes
