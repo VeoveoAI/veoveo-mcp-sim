@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
+    future::Future,
     path::{Component, Path, PathBuf},
     time::Duration,
 };
@@ -39,6 +40,29 @@ pub(crate) fn check_read_status(status: reqwest::StatusCode) -> Result<()> {
         "caller-bound Lore read failed with HTTP {status}"
     );
     Ok(())
+}
+
+/// Retry only the observed idempotent 503 failure, under the caller's deadline.
+async fn retry_unavailable<T, F, Fut>(
+    mut read: F,
+    phase: ReadPhase,
+) -> Result<(reqwest::StatusCode, T)>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<(reqwest::StatusCode, T)>>,
+{
+    let first = read().await?;
+    if first.0 != reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        return Ok(first);
+    }
+    drop(first);
+    tracing::info!(
+        phase = phase.as_str(),
+        http_status = 503,
+        attempt = 2,
+        "retrying caller-bound Lore read"
+    );
+    read().await
 }
 
 #[derive(Clone, Copy)]
@@ -611,23 +635,33 @@ impl Reader {
         phase: ReadPhase,
         max_bytes: usize,
     ) -> Result<(reqwest::header::HeaderMap, Vec<u8>)> {
-        let mut status = None;
-        let mut failure_stage = ReadFailureStage::Credential;
-        let result = async {
-            let bearer = self.caller.hub_bearer().await?;
-            failure_stage = ReadFailureStage::Transport;
-            let mut response = self
-                .http
-                .get(url)
-                .bearer_auth(bearer.expose())
-                .timeout(Duration::from_secs(120))
-                .send()
-                .await
-                .map_err(|e| e.without_url())?;
-            status = Some(response.status().as_u16());
-            failure_stage = ReadFailureStage::Status;
+        let diagnostic = std::sync::Mutex::new((None, ReadFailureStage::Credential));
+        // Includes both attempts and the bounded response body. Existing outer
+        // projection/admission deadlines can cancel this future sooner.
+        let result = tokio::time::timeout(Duration::from_secs(120), async {
+            let (_, mut response) = retry_unavailable(
+                || async {
+                    *diagnostic.lock().expect("read diagnostic") =
+                        (None, ReadFailureStage::Credential);
+                    let bearer = self.caller.hub_bearer().await?;
+                    diagnostic.lock().expect("read diagnostic").1 = ReadFailureStage::Transport;
+                    let response = self
+                        .http
+                        .get(url.clone())
+                        .bearer_auth(bearer.expose())
+                        .send()
+                        .await
+                        .map_err(|error| error.without_url())?;
+                    diagnostic.lock().expect("read diagnostic").0 =
+                        Some(response.status().as_u16());
+                    diagnostic.lock().expect("read diagnostic").1 = ReadFailureStage::Status;
+                    Ok((response.status(), response))
+                },
+                phase,
+            )
+            .await?;
             check_read_status(response.status())?;
-            failure_stage = ReadFailureStage::Response;
+            diagnostic.lock().expect("read diagnostic").1 = ReadFailureStage::Response;
             let headers = response.headers().clone();
             ensure!(
                 response
@@ -636,7 +670,11 @@ impl Reader {
                 "Lore response exceeds bound"
             );
             let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|error| error.without_url())?
+            {
                 ensure!(
                     bytes.len().saturating_add(chunk.len()) <= max_bytes,
                     "Lore response exceeds bound"
@@ -644,9 +682,11 @@ impl Reader {
                 bytes.extend_from_slice(&chunk);
             }
             anyhow::Ok((headers, bytes))
-        }
-        .await;
+        })
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("Lore read deadline exceeded")));
         result.map_err(|error| {
+            let (status, failure_stage) = *diagnostic.lock().expect("read diagnostic");
             tracing::warn!(phase = phase.as_str(), failure_stage=failure_stage.as_str(), http_status = ?status, "caller-bound Lore read failed");
             error.context(format!("caller-bound Lore {} read failed", phase.as_str()))
         })
@@ -1850,6 +1890,84 @@ mod tests {
             "prims":1,"types":[],"cameras":[],"variantSets":[],"payloads":[],"truncated":false,
             "startTimeCode":0.0,"endTimeCode":0.0,"timeCodesPerSecond":24.0
         })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn idempotent_source_retry_is_one_503_only_and_keeps_the_outer_deadline() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let (status, value) = retry_unavailable(
+            || async {
+                let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                Ok((
+                    if attempt == 0 {
+                        reqwest::StatusCode::SERVICE_UNAVAILABLE
+                    } else {
+                        reqwest::StatusCode::OK
+                    },
+                    "same pinned bytes",
+                ))
+            },
+            ReadPhase::File,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, reqwest::StatusCode::OK);
+        assert_eq!(value, "same pinned bytes");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        for status in [
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::NOT_FOUND,
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        ] {
+            calls.store(0, Ordering::SeqCst);
+            let (actual, ()) = retry_unavailable(
+                || async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok((status, ()))
+                },
+                ReadPhase::File,
+            )
+            .await
+            .unwrap();
+            assert_eq!(actual, status);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+        calls.store(0, Ordering::SeqCst);
+        let (status, ()) = retry_unavailable(
+            || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok((reqwest::StatusCode::SERVICE_UNAVAILABLE, ()))
+            },
+            ReadPhase::File,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        calls.store(0, Ordering::SeqCst);
+        let failed = retry_unavailable::<(), _, _>(
+            || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("credential or transport unavailable")
+            },
+            ReadPhase::File,
+        )
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let bounded = tokio::time::timeout(
+            Duration::from_millis(5),
+            retry_unavailable(
+                || async {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Ok((reqwest::StatusCode::SERVICE_UNAVAILABLE, ()))
+                },
+                ReadPhase::File,
+            ),
+        )
+        .await;
+        assert!(bounded.is_err());
     }
 
     #[test]

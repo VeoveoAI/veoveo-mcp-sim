@@ -124,6 +124,7 @@ async fn inspect_sources(
     let mut selections = BTreeMap::new();
     let mut notices = Vec::new();
     let groups = projection_groups(&scenario, &control)?;
+    let projection = crate::assets::SourceProjection::new(reader, artifacts);
     let project_group = |index: usize| {
         tokio::time::timeout(
             Duration::from_secs(35),
@@ -132,8 +133,7 @@ async fn inspect_sources(
                 &project,
                 &request.scenario,
                 None,
-                reader,
-                artifacts,
+                &projection,
                 groups[index].participant,
             ),
         )

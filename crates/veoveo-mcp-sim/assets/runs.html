@@ -76,6 +76,15 @@ async function fullRequest(method,params){
  }
  throw Error('This read-only review does not start work. Return to Simulation.');
 }
+function canonicalReviewTrial(){
+ if(!fullReview)return;
+ const url=new URL(location.href);
+ let changed=false;
+ for(const [key,projection] of [['trial',fullReview],['compareTrial',fullReview.comparison]]){
+  if(projection?.trial&&url.searchParams.get(key)!==projection.trial){url.searchParams.set(key,projection.trial);changed=true}
+ }
+ if(changed)window.history.replaceState(null,'',url);
+}
 function resultReport(result){
  if(result?.isError)return null;
  const content=result?.structuredContent;
@@ -376,7 +385,7 @@ function playbackFor(value){
  if(activePlayer?.report===value.report&&activePlayer.trial===selectedTrial)return activePlayer.element;
  const element=node('section'),title=node('h2','Recorded simulation'),status=node('p',undefined,'source-note');element.style.marginBottom='24px';element.append(title);
  const media=fullReview.media;
- if(!media){element.append(node('p','The recording or frame map is not currently readable. Other retained evidence remains below.','muted'));return element}
+ if(!media){element.append(node('p',fullReview.semanticOnly?'This native branch has no matching retained recording. Its semantic history remains inspectable below.':'The recording or frame map is not currently readable. Other retained evidence remains below.','muted'));return element}
  const video=node('video');video.controls=true;video.preload='metadata';video.src=media.video;video.style.cssText='display:block;width:100%;max-height:540px;background:#090d13;border-radius:8px;margin-top:12px';video.setAttribute('aria-label','Same-invocation native simulation recording');video.onerror=()=>{status.textContent='Playback is unavailable. Access to the report and media is checked on each request.'};element.append(video,status);activePlayer={report:value.report,trial:selectedTrial,element,video,status};return element;
 }
 /* observation-mapping:start */
@@ -610,7 +619,7 @@ function projectBrowser() {
 /* project-browser:end */
 
 const projects = fullReview ? null : projectBrowser();
-if(fullReview){$('view-projects').hidden=true;$('view-runs').hidden=true;}
+if(fullReview){canonicalReviewTrial();$('view-projects').hidden=true;$('view-runs').hidden=true;}
 $('cancel').onclick=()=>cancelAndRetain(currentTask);
 $('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(false,!selected);$('more').onclick=()=>listing(true,!selected);$('open').onclick=()=>open($('report-id').value.trim());$('report-id').onkeydown=e=>{if(e.key==='Enter')open($('report-id').value.trim())};$('library').onclick=()=>openLink('/apps/artifact/library');
 if(!fullReview){comparisonButton=node('button','Compare selected runs (0/2)','comparison-start');comparisonButton.disabled=true;comparisonButton.onclick=openComparison;document.querySelector('.sidebar').append(comparisonButton)}

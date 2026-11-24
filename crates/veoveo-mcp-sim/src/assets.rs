@@ -11,7 +11,87 @@ use base64::Engine as _;
 use rmcp::{RoleServer, service::RequestContext};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, future::Future, time::Duration};
+
+/// One caller request owns this projection. It is never reused across requests.
+pub(crate) struct SourceProjection<'a> {
+    reader: &'a Reader,
+    artifacts: &'a ArtifactClient,
+    scene: tokio::sync::OnceCell<ScenePreview>,
+}
+
+#[derive(Clone)]
+struct ScenePreview {
+    binding: crate::api::Digest,
+    asset: Option<VerifiedAsset>,
+    picture: Option<String>,
+    issues: Vec<String>,
+}
+
+impl<'a> SourceProjection<'a> {
+    pub(crate) fn new(reader: &'a Reader, artifacts: &'a ArtifactClient) -> Self {
+        Self {
+            reader,
+            artifacts,
+            scene: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    async fn scene(&self, input: &InputFile, files: &[InputFile]) -> Result<ScenePreview> {
+        // Bind the shared result to the entire immutable composition closure.
+        let binding = crate::admission::digest(&serde_json::to_vec(&(input, files))?);
+        shared_scene(&self.scene, &binding, || async {
+            let mut asset = reference(input).ok();
+            let mut issues = Vec::new();
+            let verified = self.reader.verified_input(input).await
+                .is_ok_and(|bytes| !bytes.is_empty());
+            let picture = if verified {
+                if let Some(asset) = asset.as_mut() {
+                    let preview = tokio::time::timeout(
+                        Duration::from_secs(8),
+                        scene_presentation(self.reader, self.artifacts, input, files, asset),
+                    ).await;
+                    match preview {
+                        Ok(Ok(picture)) => picture,
+                        _ => {
+                            issues.push("The native stage preview is unavailable for this request. Verified source links remain usable.".into());
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            } else {
+                asset = None;
+                issues.push("The selected scene is unavailable for this request. Readable model and governing source remain usable.".into());
+                None
+            };
+            ScenePreview {
+                binding: binding.clone(),
+                asset,
+                picture,
+                issues,
+            }
+        }).await
+    }
+}
+
+async fn shared_scene<F, Fut>(
+    cell: &tokio::sync::OnceCell<ScenePreview>,
+    binding: &crate::api::Digest,
+    initialize: F,
+) -> Result<ScenePreview>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = ScenePreview>,
+{
+    let preview = cell.get_or_init(initialize).await;
+    ensure!(
+        &preview.binding == binding,
+        "request scene projection binding differs"
+    );
+    Ok(preview.clone())
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("asset source phase failed")]
@@ -161,10 +241,11 @@ pub(crate) async fn inspect_report_trial(
         .pointer("/frameTimeMap/artifact")
         .cloned()
         .and_then(|id| serde_json::from_value::<ArtifactId>(id).ok());
+    let projection = SourceProjection::new(&reader, artifacts);
     let (selection, controller, video, checkpoint, blue, related_runs, library) = tokio::join!(
         tokio::time::timeout(
             Duration::from_secs(30),
-            selected(&report.document, &reader, artifacts, None)
+            selected(&report.document, &projection, None)
         ),
         async {
             if let Some(id) = controller {
@@ -195,7 +276,7 @@ pub(crate) async fn inspect_report_trial(
             if trial_index.is_some() {
                 tokio::time::timeout(
                     Duration::from_secs(30),
-                    selected(&report.document, &reader, artifacts, Some("blue")),
+                    selected(&report.document, &projection, Some("blue")),
                 )
                 .await
                 .ok()
@@ -289,8 +370,7 @@ fn file<'a>(files: &'a [InputFile], logical: &str) -> Result<&'a InputFile> {
 
 async fn selected(
     report: &Value,
-    reader: &Reader,
-    artifacts: &ArtifactClient,
+    projection: &SourceProjection<'_>,
     participant: Option<&str>,
 ) -> Result<(VerifiedRunSelection, Vec<String>)> {
     let files: Vec<InputFile> = serde_json::from_value(report["inputs"]["files"].clone())?;
@@ -332,8 +412,7 @@ async fn selected(
         &project,
         path,
         report.pointer("/physical/mission/trainingInputs"),
-        reader,
-        artifacts,
+        projection,
         participant,
     )
     .await
@@ -344,10 +423,11 @@ pub(crate) async fn selected_source(
     project: &SourceIdentity,
     path: &str,
     training_inputs: Option<&Value>,
-    reader: &Reader,
-    artifacts: &ArtifactClient,
+    projection: &SourceProjection<'_>,
     participant: Option<&str>,
 ) -> Result<(VerifiedRunSelection, Vec<String>)> {
+    let reader = projection.reader;
+    let artifacts = projection.artifacts;
     ensure!(files.len() <= 4096, "source inventory exceeds bound");
     let scenario_input = file(files, path)?;
     ensure!(
@@ -407,35 +487,17 @@ pub(crate) async fn selected_source(
         "invalid selected robot source size"
     );
     let mut robot_asset = reference(robot)?;
-    let mut scene_asset = scene.map(reference).transpose()?;
+    let mut scene_asset = None;
     let mut issues = Vec::new();
-    if scenario.scene.is_some() && scene.is_none() {
-        issues.push("The selected scene is unavailable for this request. Readable model and governing source remain usable.".into());
-    }
-    let scene_picture = if let (Some(scene), Some(asset)) = (scene, scene_asset.as_mut()) {
-        if reader
-            .verified_input(scene)
-            .await
-            .is_ok_and(|bytes| !bytes.is_empty())
-        {
-            match tokio::time::timeout(
-                Duration::from_secs(8),
-                scene_presentation(reader, artifacts, scene, files, asset),
-            )
-            .await
-            {
-                Ok(Ok(picture)) => picture,
-                _ => {
-                    issues.push("The native stage preview is unavailable for this request. Verified source links remain usable.".into());
-                    None
-                }
-            }
-        } else {
-            scene_asset = None;
-            issues.push("The selected scene is unavailable for this request. Readable model and governing source remain usable.".into());
-            None
-        }
+    let scene_picture = if let Some(scene) = scene {
+        let preview = projection.scene(scene, files).await?;
+        scene_asset = preview.asset;
+        issues.extend(preview.issues);
+        preview.picture
     } else {
+        if scenario.scene.is_some() {
+            issues.push("The selected scene is unavailable for this request. Readable model and governing source remain usable.".into());
+        }
         None
     };
     let native_environment = if training {
@@ -1082,6 +1144,36 @@ mod tests {
     use serde_json::json;
     fn input(model: &str, file: &str, digest: &str) -> InputFile {
         serde_json::from_value(json!({"logicalPath":format!("library/robots/vendor/{model}/{file}"),"source":{"repository":"ab".repeat(16),"revision":"cd".repeat(32),"path":"/"},"sourcePath":format!("robots/vendor/{model}/{file}"),"address":"recorded-address","sha256":digest.repeat(32),"size":1})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn same_request_participants_share_one_exact_scene_and_optional_failure() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cell = tokio::sync::OnceCell::new();
+        let calls = AtomicUsize::new(0);
+        let binding = crate::admission::digest(b"same scene and full pinned closure");
+        let initialize = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            ScenePreview {
+                binding: binding.clone(),
+                asset: None,
+                picture: None,
+                issues: vec!["The native stage preview is unavailable for this request.".into()],
+            }
+        };
+        let (red, blue) = tokio::join!(
+            shared_scene(&cell, &binding, initialize),
+            shared_scene(&cell, &binding, initialize)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(red.unwrap().issues, blue.unwrap().issues);
+        let changed = crate::admission::digest(b"different contributor or scene");
+        assert!(shared_scene(&cell, &changed, initialize).await.is_err());
+        // Another caller request owns another cell and performs its own reads.
+        let fresh = tokio::sync::OnceCell::new();
+        shared_scene(&fresh, &binding, initialize).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]

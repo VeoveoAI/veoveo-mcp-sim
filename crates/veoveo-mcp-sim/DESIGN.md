@@ -829,7 +829,8 @@ status and response/body validation, alongside the existing operation phase.
 They log only closed phase labels and an optional numeric HTTP status, never
 URLs, tokens, provider bodies or source identifiers. A transport failure does not
 establish credential expiry. This removes measured unused catalog reads without
-adding retries, alias fallback or a second source registry.
+alias fallback or a second source registry. The bounded HTTP 503 retry policy
+below applies to the same idempotent reads.
 
 ## Ordinary motion measurement boundary
 
@@ -1001,3 +1002,28 @@ Files view keeps the exact branch selector. The reader can browse models such as
 humanoids that have authored source but no runnable scenario or trusted binding.
 The link adds no model catalog, mutable status or inferred qualifying run. Existing
 ordinary walking evidence and explicit parent-run links remain separate products.
+
+## Request-scoped scene previews and native branch navigation
+
+A saved run or authored scenario resolves each selected scene once per caller
+request, shared across its participants only when the exact scene input and
+complete recorded source closure agree. Robot identities stay independent. The
+shared optional result includes both a verified source link and any native USD
+thumbnail or neutral unavailable notice. It is discarded after the request and
+never carries source or Artifact authority into another request.
+
+An idempotent caller-bound Lore GET may retry one HTTP 503 within its existing
+read deadline. Each attempt acquires current caller credentials and reads the
+same URL and immutable input binding. Denials, missing inputs, credential errors,
+other statuses and transport failures are not retried. Diagnostics name only the
+operation, closed failure class, numeric status and attempt, without provider
+bodies or source identifiers. There is no substituted preview or wider timeout.
+
+Selecting a native history point preserves the current trial when the point is
+on its actual native ancestry. Otherwise the viewer checks the recorded sibling
+heads with Engine::ancestor and selects the corresponding trial before admitting
+that trial's own media. A native point in the package that belongs to no recorded
+trial remains inspectable as semantic-only history, with no borrowed movie or
+frame mapping. Shared ancestors prefer the current trial. Each navigation and
+media range reauthorizes the containing report, shared snapshot and selected
+movie/map independently. No trial is inferred from a step number or wall clock.

@@ -148,7 +148,7 @@ async fn grid_projection(
     let report = crate::runs::inspect_report(id, artifacts)
         .await
         .map_err(|_| anyhow::anyhow!("report refused"))?;
-    let active = crate::history::trial_index(&report.document, trial)
+    let mut active = crate::history::trial_index(&report.document, trial)
         .map_err(|_| anyhow::anyhow!("trial refused"))?
         .context("grid requires a paired batch")?;
     let active_trial = format!("trial-{active:04}");
@@ -166,9 +166,39 @@ async fn grid_projection(
         }
     );
     let assets = assets.ok();
-    let histories = histories.unwrap_or_else(|_| vec![None; 4]);
+    let mut histories = histories.unwrap_or_else(|_| vec![None; 4]);
+    let mut semantic_only = false;
+    if let Some(point) = point {
+        let contains = |index: usize| {
+            histories
+                .get(index)
+                .and_then(Option::as_ref)
+                .is_some_and(|history| history.ancestors.iter().any(|ancestor| ancestor == point))
+        };
+        if !contains(active) {
+            if let Some(sibling) = (0..4).find(|index| contains(*index)) {
+                active = sibling;
+            } else {
+                let resolved = crate::history::inspect_review(
+                    report.clone(),
+                    Some(point.to_owned()),
+                    Some(&active_trial),
+                    artifacts,
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("native point unavailable"))?;
+                semantic_only = !resolved.recorded_trajectory;
+                histories[active] = Some(resolved.history);
+            }
+        }
+    }
     let mut panels = Vec::new();
     for (index, media) in media.into_iter().enumerate() {
+        let media = if index == active && semantic_only {
+            None
+        } else {
+            media
+        };
         let trial = format!("trial-{index:04}");
         let history = histories.get(index).cloned().flatten();
         let focus = if index == active {
@@ -202,7 +232,7 @@ async fn grid_projection(
                 })
             });
         }
-        panels.push(json!({"report":report,"trial":trial,"assets":projected_assets,"history":history,"media":media,"focusNativeStep":focus}));
+        panels.push(json!({"report":report,"trial":trial,"assets":projected_assets,"history":history,"media":media,"focusNativeStep":focus,"semanticOnly":index == active && semantic_only}));
     }
     let mut bootstrap = panels[active].clone();
     bootstrap["trialsGrid"] = json!(panels);
@@ -225,25 +255,74 @@ async fn review_projection(
         .map_err(|_| anyhow::anyhow!("report refused"))?;
     let index = crate::history::trial_index(&report.document, trial)
         .map_err(|_| anyhow::anyhow!("trial refused"))?;
-    let trial = index.map(|index| format!("trial-{index:04}"));
-    let mut history_report = report.clone();
-    crate::history::select_trial(&mut history_report.document, trial.as_deref())
-        .map_err(|_| anyhow::anyhow!("trial refused"))?;
-    let (assets, history, media) = tokio::join!(
-        crate::assets::inspect_report_trial(report.clone(), reader, artifacts, trial.as_deref()),
-        crate::history::inspect_report(history_report, None, artifacts),
-        recording(&report, artifacts, trial.as_deref())
+    let requested_trial = index.map(|index| format!("trial-{index:04}"));
+    // Native ancestry resolves the point before choosing independently authorized
+    // media. A sibling never borrows the previous trial's movie or frame map.
+    let (resolved, initial) = tokio::join!(
+        crate::history::inspect_review(
+            report.clone(),
+            point.map(str::to_owned),
+            requested_trial.as_deref(),
+            artifacts
+        ),
+        async {
+            if point.is_none() {
+                Some(tokio::join!(
+                    crate::assets::inspect_report_trial(
+                        report.clone(),
+                        reader.clone(),
+                        artifacts,
+                        requested_trial.as_deref()
+                    ),
+                    async {
+                        recording(&report, artifacts, requested_trial.as_deref())
+                            .await
+                            .ok()
+                    }
+                ))
+            } else {
+                None
+            }
+        }
     );
-    let history = match history {
-        Ok(history) => Some(history),
+    let (history, trial, recorded_trajectory) = match resolved {
+        Ok(resolved) => (
+            Some(resolved.history),
+            resolved.trial,
+            resolved.recorded_trajectory,
+        ),
         Err(_) => {
             tracing::warn!(
                 phase = "native-history",
                 "native history did not load for this request"
             );
-            None
+            (None, requested_trial, point.is_none())
         }
     };
+    let (assets, media) = if let Some(initial) = initial {
+        initial
+    } else {
+        tokio::join!(
+            crate::assets::inspect_report_trial(
+                report.clone(),
+                reader,
+                artifacts,
+                trial.as_deref()
+            ),
+            async {
+                if recorded_trajectory {
+                    recording(&report, artifacts, trial.as_deref()).await.ok()
+                } else {
+                    None
+                }
+            }
+        )
+    };
+    let mut assets = assets.ok();
+    if !recorded_trajectory && let Some(assets) = assets.as_mut() {
+        assets.video = None;
+        assets.review_uri = None;
+    }
     let focus_step = point.and_then(|point| {
         history
             .as_ref()?
@@ -251,12 +330,9 @@ async fn review_projection(
             .iter()
             .position(|at| at == point)
     });
-    ensure!(
-        point.is_none() || history.is_none() || focus_step.is_some(),
-        "selected point not on recorded trajectory"
-    );
     Ok(
-        json!({"report":report,"trial":trial,"assets":assets.ok(),"history":history,"media":media.ok(),"focusNativeStep":focus_step}),
+        json!({"report":report,"trial":trial,"assets":assets,"history":history,"media":media,"focusNativeStep":focus_step,
+        "semanticOnly":point.is_some() && history.is_some() && !recorded_trajectory}),
     )
 }
 fn distinct_comparison_subjects(left: &Value, right: &Value) -> Result<()> {

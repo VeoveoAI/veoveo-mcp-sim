@@ -107,6 +107,99 @@ pub(crate) async fn inspect_report(
     .map_err(|_| refused("native snapshot inspection could not complete"))?
 }
 
+/// Read a package point and bind media only to a recorded native trajectory.
+pub(crate) struct ReviewHistory {
+    pub(crate) history: RunHistory,
+    pub(crate) trial: Option<String>,
+    pub(crate) recorded_trajectory: bool,
+}
+
+pub(crate) async fn inspect_review(
+    mut report: crate::api::RunInspection,
+    selected_point: Option<String>,
+    selected_trial: Option<&str>,
+    artifacts: &ArtifactClient,
+) -> Result<ReviewHistory, ToolError> {
+    let preferred = trial_index(&report.document, selected_trial)?;
+    select_trial(&mut report.document, selected_trial)?;
+    let (snapshot, expected, recorded) = binding(&report.document)?;
+    let point = selected_point
+        .map(|point| {
+            point
+                .parse::<axionomy_studio_api::PointId>()
+                .map(|point| point.point())
+                .map_err(|_| refused("invalid native semantic point"))
+        })
+        .transpose()?
+        .unwrap_or(recorded);
+    if point.step > MAX_STEPS {
+        return Err(refused("native history exceeds this viewer's step limit"));
+    }
+    let heads = if preferred.is_some() {
+        (0..4)
+            .map(|index| {
+                let mut document = report.document.clone();
+                select_trial(&mut document, Some(&format!("trial-{index:04}")))?;
+                binding(&document).map(|(_, _, point)| point)
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        vec![recorded]
+    };
+    let bytes = snapshot_bytes(snapshot, &expected, artifacts).await?;
+    let permit = INSPECTIONS
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| refused("native history inspection is busy; retry shortly"))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let result = || -> anyhow::Result<ReviewHistory> {
+            let engine = Engine::new(Store::from_bytes(&bytes)?)?;
+            let trajectory = recorded_trajectory(&engine, &heads, preferred.unwrap_or(0), point);
+            let index = trajectory.unwrap_or(preferred.unwrap_or(0));
+            let history = project_engine(
+                &engine,
+                report.report,
+                snapshot,
+                expected,
+                heads[index],
+                point,
+                bytes.len(),
+            )?;
+            Ok(ReviewHistory {
+                history,
+                trial: preferred.map(|_| format!("trial-{index:04}")),
+                recorded_trajectory: trajectory.is_some(),
+            })
+        };
+        result().map_err(|_| {
+            refused("native snapshot does not contain the report's inspectable history")
+        })
+    })
+    .await
+    .map_err(|_| refused("native snapshot inspection could not complete"))?
+}
+
+fn recorded_trajectory(
+    engine: &Engine,
+    heads: &[Point],
+    preferred: usize,
+    point: Point,
+) -> Option<usize> {
+    let contains = |index: usize| {
+        heads.get(index).is_some_and(|head| {
+            point.step <= head.step
+                && engine
+                    .ancestor(*head, point.step)
+                    .is_ok_and(|ancestor| ancestor == point)
+        })
+    };
+    if contains(preferred) {
+        return Some(preferred);
+    }
+    (0..heads.len()).find(|index| contains(*index))
+}
+
 async fn snapshot_bytes(
     snapshot: ArtifactId,
     expected: &Digest,
@@ -227,8 +320,28 @@ fn project(
     bytes: &[u8],
 ) -> anyhow::Result<RunHistory> {
     let engine = Engine::new(Store::from_bytes(bytes)?)?;
+    project_engine(
+        &engine,
+        report,
+        snapshot,
+        expected,
+        recorded,
+        point,
+        bytes.len(),
+    )
+}
+
+fn project_engine(
+    engine: &Engine,
+    report: ArtifactId,
+    snapshot: ArtifactId,
+    expected: Digest,
+    recorded: Point,
+    point: Point,
+    snapshot_bytes: usize,
+) -> anyhow::Result<RunHistory> {
     engine.reach(point)?;
-    let package = axionomy_studio_api::packages(&engine)
+    let package = axionomy_studio_api::packages(engine)
         .map_err(|_| anyhow::anyhow!("native packages unavailable"))?
         .packages
         .into_iter()
@@ -239,7 +352,7 @@ fn project(
                 .any(|reference| reference.point.point() == recorded)
         })
         .ok_or_else(|| anyhow::anyhow!("recorded point has no native package ref"))?;
-    let histories = axionomy_studio_api::histories(&engine, &package.name)
+    let histories = axionomy_studio_api::histories(engine, &package.name)
         .map_err(|_| anyhow::anyhow!("native history unavailable"))?;
     anyhow::ensure!(
         histories.segments.len() <= 4 * (MAX_STEPS as usize + 1),
@@ -269,7 +382,7 @@ fn project(
         report,
         snapshot,
         snapshot_sha256: expected,
-        snapshot_bytes: bytes.len() as u64,
+        snapshot_bytes: snapshot_bytes as u64,
         engine_revision: crate::facts::AXIONOMY_REVISION
             .to_owned()
             .try_into()
@@ -373,6 +486,26 @@ mod tests {
         engine
             .refer(&path!("fixture/alternative"), alternative)
             .unwrap();
+        // Native sibling selection preserves a shared ancestor in the current
+        // trial, resolves an actual sibling, and leaves unrecorded branches semantic-only.
+        assert_eq!(
+            recorded_trajectory(&engine, &[final_point, alternative], 0, alternative),
+            Some(1)
+        );
+        assert_eq!(
+            recorded_trajectory(&engine, &[final_point, alternative], 1, initial),
+            Some(1)
+        );
+        assert_eq!(
+            recorded_trajectory(&engine, &[final_point], 0, alternative),
+            None
+        );
+        let mut missing_point = alternative;
+        missing_point.step += 100;
+        assert_eq!(
+            recorded_trajectory(&engine, &[final_point, alternative], 0, missing_point),
+            None
+        );
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("snapshot.redb");
         let exported = Store::open(&file).unwrap();

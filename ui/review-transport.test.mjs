@@ -85,3 +85,28 @@ test('real notification selector and Task polling consume the native Product wra
   await context.poll();
   assert.deepEqual(opened, ['from-task-product']);
 });
+
+test('server-resolved sibling trials become canonical without guessing from native step IDs', async () => {
+  const changes = [];
+  const {context, navigations} = fixture({trial:'trial-0000',comparison:{trial:'trial-0003'},
+    report:{report:'authorized-report',document:{physical:{mission:{trials:[0,1,2,3].map(index=>({trialId:'trial-000'+index}))}}}},
+    history:{point:'native-sibling:8',ancestors:['actual-initial','native-sibling:8']},focusNativeStep:1});
+  context.location.href='https://sim.example/review/authorized-report?trial=trial-0002&point=native-sibling%3A8&compare=other&compareTrial=trial-0001';
+  context.window.history={replaceState:(_state,_title,url)=>changes.push(new URL(url))};
+  context.canonicalReviewTrial();
+  assert.equal(changes.length,1);
+  assert.equal(changes[0].searchParams.get('trial'),'trial-0000');
+  assert.equal(changes[0].searchParams.get('compareTrial'),'trial-0003');
+  assert.equal(changes[0].searchParams.get('point'),'native-sibling:8');
+  assert.equal((await context.tool('inspect_history',{report:'authorized-report',trial:'trial-0000'})).focusStep,1);
+  await assert.rejects(context.tool('inspect_history',{report:'authorized-report',trial:'trial-0000',point:'other-native-ref:7'}),/Opening the selected native point/);
+  // Trial remains a preference. The server resolves native ancestry and
+  // independently authorizes the next movie, rather than JS inferring an ID.
+  assert.equal(navigations[0],'/review/authorized-report?point=other-native-ref%3A7&trial=trial-0000');
+});
+
+test('semantic-only branches do not manufacture authorized media from a readable history', async () => {
+  const {context,fullReview}=fixture({semanticOnly:true,media:null,history:{point:'unrecorded-native-ref:3',document:{frames:[1,2,3]}},focusNativeStep:3});
+  assert.equal((await context.tool('inspect_history',{report:'authorized-report'})).focusStep,3);
+  assert.equal(fullReview.media,null);
+});
