@@ -3,7 +3,7 @@ use crate::{
     admission::{InputFile, Reader, SourceIdentity, safe_relative},
     api::{
         AssetViewLink, GoverningMission, InspectAssetsRequest, InspectRunRequest,
-        NativeTrainingEnvironment, RunAssets, VerifiedAsset, VerifiedRunSelection,
+        NativeTrainingEnvironment, RunAssets, SourceLibrary, VerifiedAsset, VerifiedRunSelection,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -161,7 +161,7 @@ pub(crate) async fn inspect_report_trial(
         .pointer("/frameTimeMap/artifact")
         .cloned()
         .and_then(|id| serde_json::from_value::<ArtifactId>(id).ok());
-    let (selection, controller, video, checkpoint, blue) = tokio::join!(
+    let (selection, controller, video, checkpoint, blue, related_runs, library) = tokio::join!(
         tokio::time::timeout(
             Duration::from_secs(30),
             selected(&report.document, &reader, artifacts, None)
@@ -204,6 +204,18 @@ pub(crate) async fn inspect_report_trial(
                 None
             }
         },
+        crate::relationships::inspect(&report.document, artifacts),
+        async {
+            let source = serde_json::from_value::<SourceIdentity>(
+                report.document["inputs"]["library"].clone(),
+            )
+            .ok()?;
+            tokio::time::timeout(Duration::from_secs(8), reader.readable_source(&source))
+                .await
+                .ok()?
+                .ok()?;
+            library_link(&source).ok()
+        },
     );
     let (selection, unavailable) = match selection {
         Ok(Ok((selection, issues))) => (
@@ -241,7 +253,30 @@ pub(crate) async fn inspect_report_trial(
         participants,
         trial,
         review_uri: None,
+        related_runs,
+        library,
     })
+}
+
+pub(crate) fn library_link(source: &SourceIdentity) -> Result<SourceLibrary> {
+    if source.path != "/" {
+        safe_relative(&source.path)?;
+    }
+    Ok(SourceLibrary {
+        repository: source.repository.clone(),
+        revision: source.revision.clone(),
+        path: source.path.clone(),
+        view_uri: format!(
+            "/apps/repo/activity?repository={}&branch=%40{}&revision={}",
+            source.repository.as_str(),
+            source.revision.as_str(),
+            source.revision.as_str()
+        ),
+    })
+}
+
+fn projected_scene<'a>(files: &'a [InputFile], path: Option<&str>) -> Option<&'a InputFile> {
+    path.and_then(|path| file(files, path).ok())
 }
 
 fn file<'a>(files: &'a [InputFile], logical: &str) -> Result<&'a InputFile> {
@@ -361,11 +396,8 @@ pub(crate) async fn selected_source(
         !training || scenario.scene.is_none(),
         "native Flat training must not claim a project USD stage"
     );
-    let scene = scenario
-        .scene
-        .as_deref()
-        .map(|path| file(files, path))
-        .transpose()?;
+    // Partial source review grants no execution and does not require a scene grant.
+    let scene = projected_scene(files, scenario.scene.as_deref());
     let robot_bytes = reader
         .verified_input(robot)
         .await
@@ -377,23 +409,31 @@ pub(crate) async fn selected_source(
     let mut robot_asset = reference(robot)?;
     let mut scene_asset = scene.map(reference).transpose()?;
     let mut issues = Vec::new();
+    if scenario.scene.is_some() && scene.is_none() {
+        issues.push("The selected scene is unavailable for this request. Readable model and governing source remain usable.".into());
+    }
     let scene_picture = if let (Some(scene), Some(asset)) = (scene, scene_asset.as_mut()) {
-        let bytes = reader
+        if reader
             .verified_input(scene)
             .await
-            .context(SelectionPhase("scene"))?;
-        ensure!(!bytes.is_empty(), "selected stage is empty");
-        match tokio::time::timeout(
-            Duration::from_secs(8),
-            scene_presentation(reader, artifacts, scene, files, asset),
-        )
-        .await
+            .is_ok_and(|bytes| !bytes.is_empty())
         {
-            Ok(Ok(picture)) => picture,
-            _ => {
-                issues.push("The native stage preview is unavailable for this request. Verified source links remain usable.".into());
-                None
+            match tokio::time::timeout(
+                Duration::from_secs(8),
+                scene_presentation(reader, artifacts, scene, files, asset),
+            )
+            .await
+            {
+                Ok(Ok(picture)) => picture,
+                _ => {
+                    issues.push("The native stage preview is unavailable for this request. Verified source links remain usable.".into());
+                    None
+                }
             }
+        } else {
+            scene_asset = None;
+            issues.push("The selected scene is unavailable for this request. Readable model and governing source remain usable.".into());
+            None
         }
     } else {
         None
@@ -649,7 +689,7 @@ fn reference(input: &InputFile) -> Result<VerifiedAsset> {
     })
 }
 
-fn human_name(value: &str) -> String {
+pub(crate) fn human_name(value: &str) -> String {
     let stem = value
         .rsplit_once('.')
         .map_or(value, |(stem, _)| stem)
@@ -1042,6 +1082,42 @@ mod tests {
     use serde_json::json;
     fn input(model: &str, file: &str, digest: &str) -> InputFile {
         serde_json::from_value(json!({"logicalPath":format!("library/robots/vendor/{model}/{file}"),"source":{"repository":"ab".repeat(16),"revision":"cd".repeat(32),"path":"/"},"sourcePath":format!("robots/vendor/{model}/{file}"),"address":"recorded-address","sha256":digest.repeat(32),"size":1})).unwrap()
+    }
+
+    #[test]
+    fn native_library_navigation_keeps_both_revision_and_file_branch_pinned() {
+        let model = input("candidate", "urdf/candidate.urdf", "ab");
+        let linked = library_link(&model.source).unwrap();
+        let url = url::Url::parse(&format!("https://hub.example{}", linked.view_uri)).unwrap();
+        assert_eq!(url.path(), "/apps/repo/activity");
+        let query = url.query_pairs().collect::<BTreeMap<_, _>>();
+        assert_eq!(query["repository"], model.source.repository.as_str());
+        assert_eq!(
+            query["branch"],
+            format!("@{}", model.source.revision.as_str())
+        );
+        assert_eq!(query["revision"], model.source.revision.as_str());
+        assert_eq!(linked.path, "/");
+    }
+    #[test]
+    fn optional_scene_projection_does_not_require_private_contributors_to_read_public_sources() {
+        let robot = input("test_model", "urdf/test.urdf", "ab");
+        let mut ontology = robot.clone();
+        ontology.logical_path = "missions/tag/ontologies/tag.rhai".into();
+        let files = vec![robot.clone(), ontology.clone()];
+        assert!(projected_scene(&files, Some("team-layer/private.usda")).is_none());
+        assert_eq!(file(&files, &robot.logical_path).unwrap(), &robot);
+        assert_eq!(file(&files, &ontology.logical_path).unwrap(), &ontology);
+        assert!(reference(file(&files, &robot.logical_path).unwrap()).is_ok());
+        let mut public_scene = robot;
+        public_scene.logical_path = "OpenCourt.usda".into();
+        let mut public_files = files;
+        public_files.push(public_scene.clone());
+        assert_eq!(
+            projected_scene(&public_files, Some("OpenCourt.usda")),
+            Some(&public_scene)
+        );
+        assert!(projected_scene(&public_files, None).is_none());
     }
     #[test]
     fn materialized_package_root_and_mixed_native_origins_do_not_reject_ordinary_inputs() {

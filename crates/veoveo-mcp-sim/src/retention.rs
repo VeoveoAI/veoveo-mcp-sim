@@ -356,6 +356,9 @@ where
                 }
             }
         }
+        if let Some(id) = report.pointer("/parentReport/artifact") {
+            controller.insert(serde_json::from_value(id.clone())?);
+        }
         if report["physical"].is_object() {
             match read(&parent.join("semantic-export.redb"), 128 * 1024 * 1024).await {
                 Ok(bytes) => {
@@ -597,6 +600,9 @@ where
     };
     let report: Value = serde_json::from_slice(&bytes)?;
     let mut derived = BTreeSet::new();
+    if let Some(id) = report.pointer("/parentReport/artifact") {
+        derived.insert(serde_json::from_value(id.clone())?);
+    }
     if let Some(id) = report
         .pointer("/controller/artifact")
         .filter(|id| !id.is_null())
@@ -834,6 +840,38 @@ mod tests {
     }
     fn deadline() -> tokio::time::Instant {
         tokio::time::Instant::now() + Duration::from_secs(5)
+    }
+
+    #[tokio::test]
+    async fn explicit_parent_is_retained_in_report_and_native_artifact_derivation() {
+        let (dir, access, controller) = fixture().await;
+        let parent = ArtifactId::new();
+        let mut report = ready(dir.path(), access.task).await.unwrap().unwrap();
+        report["parentReport"] = json!({"artifact":parent,"sha256":digest(b"synthetic parent")});
+        atomic(
+            &dir.path().join(READY),
+            &serde_json::to_vec(&report).unwrap(),
+        )
+        .await
+        .unwrap();
+        let provider = Arc::new(Provider::default());
+        let uploader = Fake::new(provider.clone(), "current-owner");
+        publish(
+            dir.path(),
+            &access,
+            &uploader,
+            || std::future::ready(Ok(access.clone())),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        let calls = provider.calls.lock().unwrap();
+        assert_eq!(calls[0].derived, BTreeSet::from([controller, parent]));
+        assert!(calls.last().unwrap().derived.contains(&parent));
+        assert!(calls.iter().all(|call| call.access == access));
+        let records = provider.records.lock().unwrap();
+        let retained: Value = serde_json::from_slice(&records["report"].1).unwrap();
+        assert_eq!(retained["parentReport"]["artifact"], json!(parent));
     }
 
     #[test]

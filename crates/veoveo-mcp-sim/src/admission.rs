@@ -156,7 +156,7 @@ pub struct SelectedRobot {
 struct Tree {
     entries: Vec<Entry>,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct Entry {
     path: String,
     #[serde(rename = "type")]
@@ -167,6 +167,144 @@ struct Entry {
     address: Option<String>,
 }
 type WantedFile = (String, SourceIdentity, Entry);
+
+struct Catalog {
+    project: SourceIdentity,
+    library: SourceIdentity,
+    wanted: Vec<WantedFile>,
+    mounts: Vec<String>,
+}
+
+fn merge_stage_inputs(wanted: &mut Vec<WantedFile>, layers: Vec<WantedFile>) -> Result<()> {
+    for layer in layers {
+        if let Some(existing) = wanted.iter().find(|(logical, _, _)| logical == &layer.0) {
+            ensure!(existing == &layer, "composed source identity disagrees");
+        } else {
+            wanted.push(layer);
+        }
+    }
+    ensure!(
+        wanted.len() <= MAX_FILES,
+        "composed input closure exceeds file bound"
+    );
+    wanted.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(())
+}
+
+fn stage_inspection_error(error: veoveo_hub_sdk::client::CallError) -> anyhow::Error {
+    use veoveo_hub_sdk::client::CallError;
+    let (failure_stage, rpc_code, input_unavailable) = match error {
+        CallError::Refused { .. } | CallError::NoCallerBearer => {
+            ("credential_acquisition", None, true)
+        }
+        CallError::Rejected { code, .. } => ("rpc_status", Some(code), code != -32603),
+        CallError::Tool { .. } => ("provider_result", None, true),
+        CallError::Transport(_) => ("http_transport", None, false),
+        CallError::Timeout(_) => ("request_timeout", None, false),
+        CallError::Decode(_) | CallError::Content { .. } => ("response_validation", None, false),
+        _ => ("provider_contract", None, false),
+    };
+    tracing::warn!(
+        phase = "stage-inspection",
+        failure_stage,
+        rpc_code,
+        "native scene inspection failed"
+    );
+    if input_unavailable {
+        SourceUnavailable.into()
+    } else {
+        anyhow::anyhow!("native scene inspection request could not complete")
+    }
+}
+
+/// Native USD supplied these paths. StagePath distinguishes required layers
+/// from inspection-only omissions without parsing or interpreting USD source.
+fn stage_dependency_paths(
+    report: &veoveo_mcp_usd::contract::StageReport,
+    project: &SourceIdentity,
+    scene: &str,
+    root: &Entry,
+) -> Result<Vec<String>> {
+    use veoveo_mcp_usd::contract::{STAGE_FORMAT, StagePath};
+    ensure!(
+        report.format == STAGE_FORMAT
+            && report.repository.as_str() == project.repository.as_str()
+            && report.branch.as_str() == format!("@{}", project.revision.as_str())
+            && report.path.as_str() == scene
+            && root
+                .address
+                .as_ref()
+                .is_some_and(|address| address.trim_matches('"') == report.address)
+            && !report.truncated
+            && report.layers.len() + report.missing.len() <= MAX_FILES
+            && report.layers.iter().any(|layer| layer == scene),
+        "native stage inspection disagrees with the selected source"
+    );
+    ensure!(
+        report
+            .missing
+            .iter()
+            .all(|path| StagePath::parse(path).is_err()),
+        UnadmittedInput
+    );
+    let mut paths = report
+        .layers
+        .iter()
+        .chain(&report.missing)
+        .cloned()
+        .collect::<Vec<_>>();
+    for path in &paths {
+        safe_relative(path)?;
+    }
+    paths.sort();
+    ensure!(
+        paths.windows(2).all(|pair| pair[0] != pair[1]),
+        "duplicate native stage dependency"
+    );
+    Ok(paths)
+}
+
+fn layer_mount<'a>(mounts: &'a [String], path: &'a str) -> Result<(&'a str, &'a str)> {
+    safe_relative(path)?;
+    let mut found = mounts.iter().filter_map(|mount| {
+        path.strip_prefix(mount.as_str())?
+            .strip_prefix('/')
+            .map(|relative| (mount.as_str(), relative))
+    });
+    let (mount, relative) = found.next().ok_or(UnadmittedInput)?;
+    ensure!(found.next().is_none(), UnadmittedInput);
+    safe_relative(mount)?;
+    safe_relative(relative)?;
+    Ok((mount, relative))
+}
+
+fn mounted_stage_file(
+    logical: &str,
+    relative: &str,
+    source: &SourceIdentity,
+    tree: &Tree,
+) -> Result<WantedFile> {
+    safe_relative(logical)?;
+    safe_relative(relative)?;
+    let path = if source.path == "/" {
+        relative.to_owned()
+    } else {
+        safe_relative(&source.path)?;
+        format!("{}/{relative}", source.path)
+    };
+    ensure!(
+        !tree.entries.iter().any(|entry| entry.kind == Kind::Link
+            && (entry.path == path || path.starts_with(&format!("{}/", entry.path)))),
+        UnadmittedInput
+    );
+    let mut matching = tree
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == Kind::File && entry.path == path);
+    let entry = matching.next().ok_or(UnadmittedInput)?;
+    ensure!(matching.next().is_none(), "duplicate target file");
+    Ok((logical.to_owned(), source.clone(), entry.clone()))
+}
 
 /// Select complete native directories by logical mount identity, without
 /// conflating a directory with a similarly prefixed sibling.
@@ -657,6 +795,26 @@ impl Reader {
         })
     }
 
+    /// A source link is optional review data, never authority carried by an old report.
+    pub(crate) async fn readable_source(&self, source: &SourceIdentity) -> Result<()> {
+        if source.path != "/" {
+            safe_relative(&source.path)?;
+        }
+        let (_, tree) = self
+            .tree(
+                &source.repository,
+                &format!("@{}", source.revision.as_str()),
+            )
+            .await?;
+        ensure!(
+            source.path == "/"
+                || tree.entries.iter().any(|entry| entry.path == source.path
+                    || entry.path.starts_with(&format!("{}/", source.path))),
+            SourceUnavailable
+        );
+        Ok(())
+    }
+
     async fn download_checkpoint(
         &self,
         id: veoveo_mcp_artifact::contract::ArtifactId,
@@ -685,12 +843,8 @@ impl Reader {
         Ok(bytes)
     }
 
-    /// Freeze and authorize the existing one-mount source composition without execution.
-    async fn catalog(
-        &self,
-        repository: &RepositoryId,
-        selector: &str,
-    ) -> Result<(SourceIdentity, SourceIdentity, Vec<WantedFile>)> {
+    /// Freeze and authorize the required library composition without following unused mounts.
+    async fn catalog(&self, repository: &RepositoryId, selector: &str) -> Result<Catalog> {
         let (revision, project_tree) = self.tree(repository, selector).await?;
         let project = SourceIdentity {
             repository: repository.clone(),
@@ -733,6 +887,12 @@ impl Reader {
                 .any(|entry| entry.kind == Kind::Link && entry.path == "library"),
             "project has no native library link"
         );
+        let mounts = project_tree
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == Kind::Link)
+            .map(|entry| entry.path.clone())
+            .collect();
         let mut wanted = Vec::new();
         for entry in project_files(project_tree.entries)? {
             wanted.push((entry.path.clone(), project.clone(), entry));
@@ -767,7 +927,106 @@ impl Reader {
             wanted.len() <= MAX_FILES,
             "composed input closure exceeds file bound"
         );
-        Ok((project, library, wanted))
+        Ok(Catalog {
+            project,
+            library,
+            wanted,
+            mounts,
+        })
+    }
+
+    async fn linked_stage_file(
+        &self,
+        project: &SourceIdentity,
+        mounts: &[String],
+        logical: &str,
+        resolved: &mut std::collections::BTreeMap<String, (SourceIdentity, Tree)>,
+    ) -> Result<WantedFile> {
+        let (mount, relative) = layer_mount(mounts, logical)?;
+        if !resolved.contains_key(mount) {
+            let (_, bytes) = self
+                .get(
+                    self.route(
+                        &project.repository,
+                        "links",
+                        &format!("@{}", project.revision.as_str()),
+                        mount,
+                    )?,
+                    ReadPhase::Links,
+                    MAX_FILE_BYTES,
+                )
+                .await?;
+            let link: Link = serde_json::from_slice(&bytes)?;
+            ensure!(
+                link.repository == project.repository
+                    && link.revision == project.revision
+                    && link.path == mount,
+                "stage mount disagrees with the selected project"
+            );
+            if link.target.path != "/" {
+                safe_relative(&link.target.path)?;
+            }
+            let (revision, tree) = self
+                .tree(
+                    &link.target.repository,
+                    &format!("@{}", link.target.revision.as_str()),
+                )
+                .await?;
+            ensure!(
+                revision == link.target.revision,
+                "stage mount target changed its pinned revision"
+            );
+            resolved.insert(mount.to_owned(), (link.target, tree));
+        }
+        let (source, tree) = resolved
+            .get(mount)
+            .context("resolved stage mount missing")?;
+        mounted_stage_file(logical, relative, source, tree)
+    }
+
+    async fn stage_inputs(
+        &self,
+        project: &SourceIdentity,
+        mounts: &[String],
+        wanted: &[WantedFile],
+        scene: &str,
+    ) -> Result<Vec<WantedFile>> {
+        use veoveo_mcp_usd::contract::{
+            BranchName, InspectStageRequest, RepositoryId as UsdRepositoryId, StagePath,
+        };
+        safe_relative(scene)?;
+        let mut resolved = std::collections::BTreeMap::new();
+        let root = match wanted.iter().find(|(logical, _, _)| logical == scene) {
+            Some(root) => root.clone(),
+            None => {
+                self.linked_stage_file(project, mounts, scene, &mut resolved)
+                    .await?
+            }
+        };
+        let inspected = self
+            .caller
+            .call(InspectStageRequest {
+                repository: UsdRepositoryId::parse(project.repository.as_str())?,
+                branch: BranchName::parse(format!("@{}", project.revision.as_str()))?,
+                path: StagePath::parse(scene)?,
+            })
+            .timeout(Duration::from_secs(30))
+            .await
+            .map_err(stage_inspection_error)?;
+        let paths = stage_dependency_paths(&inspected, project, scene, &root.2)?;
+        let mut files = Vec::new();
+        for path in paths {
+            let file = if path == scene {
+                root.clone()
+            } else if let Some(file) = wanted.iter().find(|(logical, _, _)| logical == &path) {
+                file.clone()
+            } else {
+                self.linked_stage_file(project, mounts, &path, &mut resolved)
+                    .await?
+            };
+            files.push(file);
+        }
+        Ok(files)
     }
 
     pub(crate) async fn scenario_paths(
@@ -795,13 +1054,18 @@ impl Reader {
         repository: &RepositoryId,
         revision: &Revision,
         path: &str,
-    ) -> Result<(SourceIdentity, Vec<InputFile>, Vec<u8>)> {
+    ) -> Result<(SourceIdentity, SourceIdentity, Vec<InputFile>, Vec<u8>)> {
         safe_relative(path)?;
         ensure!(
             path.starts_with("scenarios/") && path.ends_with(".json"),
             "not a simulation definition"
         );
-        let (project, _, wanted) = self
+        let Catalog {
+            project,
+            library,
+            mut wanted,
+            mounts,
+        } = self
             .catalog(repository, &format!("@{}", revision.as_str()))
             .await?;
         let entry = wanted
@@ -846,48 +1110,18 @@ impl Reader {
         let mut stages = Vec::new();
         if let Some(scene) = scene {
             safe_relative(scene)?;
-            let scene_entry = wanted
-                .iter()
-                .find(|(logical, _, _)| logical == scene)
-                .ok_or(UnadmittedInput)?;
-            stages.push(scene.to_owned());
-            use veoveo_mcp_usd::contract::{
-                BranchName, InspectStageRequest, RepositoryId as UsdRepositoryId, StagePath,
-            };
-            let selector = format!("@{}", scene_entry.1.revision.as_str());
-            let request = InspectStageRequest {
-                repository: UsdRepositoryId::parse(scene_entry.1.repository.as_str())?,
-                branch: BranchName::parse(&selector)?,
-                path: StagePath::parse(&scene_entry.2.path)?,
-            };
-            // Optional discovery never turns a whole gallery into this definition's inputs.
-            // The independently verified selected root remains usable if native composition fails.
-            if let Ok(inspected) = self
-                .caller
-                .call(request)
-                .timeout(Duration::from_secs(8))
-                .await
-                && inspected.repository.as_str() == scene_entry.1.repository.as_str()
-                && inspected.branch.as_str() == selector
-                && inspected.path.as_str() == scene_entry.2.path
-                && inspected.layers.len() + inspected.missing.len() <= 64
+            if let Ok(Ok(stage_files)) = tokio::time::timeout(
+                Duration::from_secs(8),
+                self.stage_inputs(&project, &mounts, &wanted, scene),
+            )
+            .await
             {
-                for layer in inspected.layers.iter().chain(inspected.missing.iter()) {
-                    if safe_relative(layer).is_err() {
-                        continue;
-                    }
-                    if let Some((logical, _, _)) = wanted.iter().find(|(logical, source, entry)| {
-                        if scene_entry.1.repository == project.repository {
-                            logical == layer
-                        } else {
-                            source.repository == scene_entry.1.repository
-                                && source.revision == scene_entry.1.revision
-                                && entry.path == *layer
-                        }
-                    }) {
-                        stages.push(logical.clone());
-                    }
-                }
+                stages.extend(stage_files.iter().map(|(logical, _, _)| logical.clone()));
+                merge_stage_inputs(&mut wanted, stage_files)?;
+            } else if wanted.iter().any(|(logical, _, _)| logical == scene) {
+                // Optional discovery keeps the independently readable root usable
+                // without treating a failed composition as complete.
+                stages.push(scene.to_owned());
             }
         }
         stages.sort();
@@ -911,7 +1145,7 @@ impl Reader {
             files.push(input);
         }
         files.sort_by(|a, b| a.logical_path.cmp(&b.logical_path));
-        Ok((project, files, bytes))
+        Ok((project, library, files, bytes))
     }
 
     pub(crate) async fn source_ancestry(&self, project: &SourceIdentity) -> Result<SourceIdentity> {
@@ -960,7 +1194,12 @@ impl Reader {
             || request.revision.clone(),
             |inputs| format!("@{}", inputs.project.revision.as_str()),
         );
-        let (project, library, mut wanted) = self.catalog(&request.repository, &selected).await?;
+        let Catalog {
+            project,
+            library,
+            mut wanted,
+            mounts,
+        } = self.catalog(&request.repository, &selected).await?;
         // Verify the selected composed scenario before it can select complete
         // native training directories. Other capabilities keep the full closure.
         safe_relative(request.scenario_path())?;
@@ -972,6 +1211,14 @@ impl Reader {
         let scenario = parse_scenario(&scenario_bytes)?;
         if let Scenario::TrainVelocity(training) = &scenario {
             wanted = training_closure(wanted, request.scenario_path(), training)?;
+        } else {
+            let scene = match &scenario {
+                Scenario::WaypointNavigation(s) | Scenario::BodyVelocity(s) => &s.scene,
+                Scenario::VirtualTag(s) => &s.scene,
+                Scenario::TrainVelocity(_) => unreachable!(),
+            };
+            let stage_files = self.stage_inputs(&project, &mounts, &wanted, scene).await?;
+            merge_stage_inputs(&mut wanted, stage_files)?;
         }
         ensure!(
             wanted.len() <= MAX_FILES,
@@ -1572,6 +1819,285 @@ pub(crate) async fn verify_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stage_test_source(repository: &str, revision: &str, path: &str) -> SourceIdentity {
+        SourceIdentity {
+            repository: repository.repeat(16).try_into().unwrap(),
+            revision: revision.repeat(32).try_into().unwrap(),
+            path: path.into(),
+        }
+    }
+
+    fn stage_test_entry(path: &str) -> Entry {
+        Entry {
+            path: path.into(),
+            kind: Kind::File,
+            address: Some("native-address".into()),
+            size: Some(1),
+        }
+    }
+
+    fn stage_test_report(
+        project: &SourceIdentity,
+        scene: &str,
+        layers: &[&str],
+        missing: &[&str],
+    ) -> veoveo_mcp_usd::contract::StageReport {
+        serde_json::from_value(serde_json::json!({
+            "format":veoveo_mcp_usd::contract::STAGE_FORMAT,
+            "repository":project.repository.as_str(),"branch":format!("@{}",project.revision.as_str()),"path":scene,
+            "address":"native-address","layers":layers,"missing":missing,"bytes":5,
+            "prims":1,"types":[],"cameras":[],"variantSets":[],"payloads":[],"truncated":false,
+            "startTimeCode":0.0,"endTimeCode":0.0,"timeCodesPerSecond":24.0
+        })).unwrap()
+    }
+
+    #[test]
+    fn native_five_layer_plan_preserves_each_real_source_and_ignores_private_siblings() {
+        let project = stage_test_source("ab", "cd", "/");
+        let library = stage_test_source("ef", "12", "/");
+        let overlay = stage_test_source("34", "56", "court");
+        let scene = "OpenCourtTeam.usda";
+        let report = stage_test_report(
+            &project,
+            scene,
+            &[
+                scene,
+                "OpenCourt.usda",
+                "library/OpenCourt/OpenCourt.usda",
+                "team-layer/court.usda",
+                "team-layer/marks.usda",
+            ],
+            &[],
+        );
+        let paths =
+            stage_dependency_paths(&report, &project, scene, &stage_test_entry(scene)).unwrap();
+        let mut wanted = vec![
+            (scene.into(), project.clone(), stage_test_entry(scene)),
+            (
+                "OpenCourt.usda".into(),
+                project.clone(),
+                stage_test_entry("OpenCourt.usda"),
+            ),
+            (
+                "library/OpenCourt/OpenCourt.usda".into(),
+                library,
+                stage_test_entry("OpenCourt/OpenCourt.usda"),
+            ),
+        ];
+        let mounts = vec![
+            "library".into(),
+            "team-layer".into(),
+            "private-sibling".into(),
+            "upstream-mission".into(),
+        ];
+        let tree = Tree {
+            entries: vec![
+                stage_test_entry("court/court.usda"),
+                stage_test_entry("court/marks.usda"),
+            ],
+        };
+        let mut required_mounts = std::collections::BTreeSet::new();
+        for path in paths {
+            if wanted.iter().any(|(logical, _, _)| logical == &path) {
+                continue;
+            }
+            let (mount, relative) = layer_mount(&mounts, &path).unwrap();
+            required_mounts.insert(mount.to_owned());
+            let file = mounted_stage_file(&path, relative, &overlay, &tree).unwrap();
+            merge_stage_inputs(&mut wanted, vec![file]).unwrap();
+        }
+        assert_eq!(
+            required_mounts,
+            std::collections::BTreeSet::from(["team-layer".to_owned()])
+        );
+        assert_eq!(wanted.len(), 5);
+        assert_eq!(
+            wanted
+                .iter()
+                .find(|(path, _, _)| path == "team-layer/marks.usda")
+                .unwrap()
+                .2
+                .path,
+            "court/marks.usda"
+        );
+        assert_eq!(
+            wanted
+                .iter()
+                .filter(|(_, source, _)| source == &overlay)
+                .count(),
+            2
+        );
+        // The public root does not declare either private sibling as a dependency.
+        let public = stage_test_report(
+            &project,
+            "OpenCourt.usda",
+            &["OpenCourt.usda", "library/OpenCourt/OpenCourt.usda"],
+            &[],
+        );
+        assert!(
+            stage_dependency_paths(
+                &public,
+                &project,
+                "OpenCourt.usda",
+                &stage_test_entry("OpenCourt.usda")
+            )
+            .unwrap()
+            .iter()
+            .all(|path| wanted.iter().any(|(known, _, _)| known == path))
+        );
+    }
+
+    #[test]
+    fn native_inspection_omissions_preserve_texture_reads_but_never_accept_missing_layers() {
+        let project = stage_test_source("ab", "cd", "/");
+        let mut report = stage_test_report(
+            &project,
+            "scene.usda",
+            &["scene.usda"],
+            &["team-layer/paint.png"],
+        );
+        let root = stage_test_entry("scene.usda");
+        assert_eq!(
+            stage_dependency_paths(&report, &project, "scene.usda", &root).unwrap(),
+            ["scene.usda", "team-layer/paint.png"]
+        );
+        let overlay = stage_test_source("ef", "12", "/");
+        assert!(
+            mounted_stage_file(
+                "team-layer/paint.png",
+                "paint.png",
+                &overlay,
+                &Tree { entries: vec![] }
+            )
+            .is_err()
+        );
+        assert!(
+            mounted_stage_file(
+                "team-layer/paint.png",
+                "paint.png",
+                &overlay,
+                &Tree {
+                    entries: vec![stage_test_entry("paint.png")]
+                }
+            )
+            .is_ok()
+        );
+        for missing in [
+            "team-layer/missing.usda",
+            "team-layer/missing.USDC",
+            "../outside.png",
+        ] {
+            report.missing = vec![missing.into()];
+            assert!(stage_dependency_paths(&report, &project, "scene.usda", &root).is_err());
+        }
+        report.missing = vec!["team-layer/restricted.usda".into()];
+        assert!(
+            stage_dependency_paths(&report, &project, "scene.usda", &root)
+                .unwrap_err()
+                .is::<UnadmittedInput>()
+        );
+        report.missing.clear();
+        report.truncated = true;
+        assert!(stage_dependency_paths(&report, &project, "scene.usda", &root).is_err());
+        report.truncated = false;
+        report.address = "changed-native-address".into();
+        assert!(stage_dependency_paths(&report, &project, "scene.usda", &root).is_err());
+    }
+
+    #[test]
+    fn execution_uses_existing_file_bound_rather_than_optional_discovery_limit() {
+        let project = stage_test_source("ab", "cd", "/");
+        let mut report = stage_test_report(&project, "scene.usda", &["scene.usda"], &[]);
+        report
+            .layers
+            .extend((0..65).map(|index| format!("layers/{index}.usda")));
+        assert_eq!(
+            stage_dependency_paths(
+                &report,
+                &project,
+                "scene.usda",
+                &stage_test_entry("scene.usda")
+            )
+            .unwrap()
+            .len(),
+            66
+        );
+        report
+            .layers
+            .extend((65..MAX_FILES).map(|index| format!("layers/{index}.usda")));
+        assert!(
+            stage_dependency_paths(
+                &report,
+                &project,
+                "scene.usda",
+                &stage_test_entry("scene.usda")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn stage_refusal_is_private_and_service_outage_keeps_a_distinct_diagnostic_class() {
+        use veoveo_hub_sdk::client::CallError;
+        let refusal = stage_inspection_error(CallError::Tool {
+            message: "private URL and target title".into(),
+        });
+        assert!(refusal.is::<SourceUnavailable>());
+        assert!(!format!("{refusal:#}").contains("private"));
+        let outage = stage_inspection_error(CallError::Transport("private URL".into()));
+        assert!(!outage.is::<SourceUnavailable>());
+        assert!(!format!("{outage:#}").contains("private"));
+    }
+
+    #[test]
+    fn native_mount_mapping_refuses_prefix_collisions_nested_links_and_unadmitted_files() {
+        let mounts = vec!["team-layer".into(), "upstream-mission".into()];
+        for path in [
+            "team-layer-copy/a.usda",
+            "private/a.usda",
+            "team-layer/../a.usda",
+            "team-layer//a.usda",
+        ] {
+            assert!(layer_mount(&mounts, path).is_err());
+        }
+        let source = stage_test_source("ab", "cd", "/");
+        let tree = Tree {
+            entries: vec![Entry {
+                kind: Kind::Link,
+                ..stage_test_entry("nested")
+            }],
+        };
+        assert!(
+            mounted_stage_file("team-layer/nested/a.usda", "nested/a.usda", &source, &tree)
+                .is_err()
+        );
+        let mut original = vec![(
+            "team-layer/a.usda".into(),
+            source.clone(),
+            stage_test_entry("a.usda"),
+        )];
+        let changed = stage_test_source("ab", "ef", "/");
+        assert!(
+            merge_stage_inputs(
+                &mut original,
+                vec![(
+                    "team-layer/a.usda".into(),
+                    changed,
+                    stage_test_entry("a.usda")
+                )]
+            )
+            .is_err()
+        );
+        assert_eq!(
+            check_read_status(reqwest::StatusCode::FORBIDDEN)
+                .unwrap_err()
+                .downcast_ref::<SourceUnavailable>()
+                .unwrap()
+                .to_string(),
+            SourceUnavailable.to_string()
+        );
+    }
 
     #[tokio::test]
     async fn materialized_absolute_participant_checkpoints_share_the_ordinary_bounded_verifier() {

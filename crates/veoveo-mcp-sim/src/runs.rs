@@ -342,7 +342,8 @@ pub(crate) async fn inspect_report(
         }
         let document: Value = serde_json::from_slice(&bytes)
             .map_err(|_| rejected("report does not contain valid JSON"))?;
-        let replay_arguments = validate(&document, &identified.task_id)?;
+        let mut replay_arguments = validate(&document, &identified.task_id)?;
+        replay_arguments.parent_report = Some(report);
         Ok(RunInspection {
             report,
             name: identified.name,

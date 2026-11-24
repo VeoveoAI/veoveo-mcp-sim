@@ -223,7 +223,7 @@ function renderComparison(){
   if(m?.trialId){if(!gridReview)section.append(comparisonTrialPicker(projection,index));section.append(node('p',`${m.trialId} · seed ${m.seed} · Red score ${m.redScore} · Blue score ${m.blueScore}`,'comparison-source-name'))}
   const identity=node('div',undefined,'comparison-identity');
   if(selection?.thumbnailDataUri){const thumbnail=node('img');thumbnail.src=selection.thumbnailDataUri;thumbnail.alt=selection.robot.name+' static source-model preview';identity.append(thumbnail)}
-  if(m?.trialId){for(const team of ['red','blue'])identity.append(node('span',human(team)+': '+(projection.assets?.participants?.[team]?.robot?.name||r.selection?.participants?.[team]?.name||'Selected model not verified')))}else identity.append(node('span',selection?.robot?.name||'Selected robot not verified'));
+  if(m?.trialId){for(const team of ['red','blue']){const participant=node('div');participant.append(node('span',human(team)+': '+(projection.assets?.participants?.[team]?.robot?.name||r.selection?.participants?.[team]?.name||'Selected model not verified')));const walking=relatedRun(team,projection.assets?.relatedRuns||{});if(walking)participant.append(walking);identity.append(participant)}}else identity.append(node('span',selection?.robot?.name||'Selected robot not verified'));
   if(selection?.scene)identity.append(link(selection.scene.name+' environment ↗',selection.scene.viewUri));section.append(identity);
 
   pane.clock=node('p','Independent media clock.','comparison-clock');

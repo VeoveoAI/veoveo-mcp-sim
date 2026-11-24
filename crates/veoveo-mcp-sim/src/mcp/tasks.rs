@@ -50,7 +50,9 @@ fn internal(error: impl std::fmt::Display) -> McpError {
 }
 
 fn admission_error(error: anyhow::Error) -> McpError {
-    if error.is::<crate::admission::SourceUnavailable>() {
+    if error.is::<crate::relationships::ParentUnavailable>() {
+        McpError::invalid_params(crate::relationships::ParentUnavailable.to_string(), None)
+    } else if error.is::<crate::admission::SourceUnavailable>() {
         McpError::invalid_params(crate::admission::SourceUnavailable.to_string(), None)
     } else if error.is::<crate::admission::UnadmittedInput>() {
         McpError::invalid_params(crate::admission::UnadmittedInput.to_string(), None)
@@ -260,6 +262,19 @@ mod tests {
             "a selected simulation reference is outside the admitted source inputs"
         );
         assert!(!wire.to_string().contains("upstream-mission"));
+    }
+
+    #[test]
+    fn inaccessible_parent_is_a_normal_input_error_without_provider_details() {
+        let wire = serde_json::to_value(admission_error(
+            crate::relationships::ParentUnavailable.into(),
+        ))
+        .unwrap();
+        assert_eq!(wire["code"], -32602);
+        assert_eq!(
+            wire["message"],
+            crate::relationships::ParentUnavailable.to_string()
+        );
     }
 
     use super::*;

@@ -30,7 +30,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -42,6 +42,8 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   if(failedProjection)report.document=failedProjection;
   const assets = { selection: family === 'training' ? { missionName:'Native A1 learning',robot:{name:'Unitree A1',viewUri:'/model'},nativeEnvironment:{numEnvs:256,seed:17,maxIterations:25} } : { missionName:'Go2 locomotion gates',robot:{name:'Unitree Go2',viewUri:'/model'},scene:{name:'Open Court',viewUri:'/scene'} }, video:family === 'training'?null:{viewUri:'/private-video'},reviewUri:'https://sim.example/review/fixture-report' };
   const history = { point:'native:0',package:{name:family},document:{source:{key:family},frames:[]} };
+  assets.relatedRuns=relatedRuns;
+  assets.library=library;
   assets.selection.projectName = family==='training'?'Bioma native learner':'Alex authored source';
   assets.selection.seed = 27183;
   assets.selection.startHeadingDegrees = family==='training'?null:90;
@@ -98,7 +100,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
      nativeCalls.push(message);if(cancelPermanent||cancelPending-->0){queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,error:{code:-32603,message:cancelPermanent?'Current owner refused':'retention pending',data:cancelPermanent?{}:{reason:'simulation_retention_pending'}}}}));return;}respond({});return;
     }
     if(message.method==='tasks/get'){nativeCalls.push(message);respond({status:'cancelled',statusMessage:'exact Artifact name: simulation-019a5b30-0000-7000-8000-000000000001-report.json'});return;}
-    if(message.method!=='tools/call'){respond({});return;}
+    if(message.method!=='tools/call'){if(message.method==='ui/open-link')nativeCalls.push(message);respond({});return;}
     const {name}=message.params;calls.push(name);let value;
     if(name==='list_projects'){
       const args=message.params.arguments;projectCalls.push({name,args});
@@ -111,10 +113,10 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     if(name==='inspect_scenario'){
       const args=message.params.arguments;projectCalls.push({name,args});
       if(deniedDefinition){respond({isError:true,content:[{text:'The selected project or simulation source is unavailable or not readable for this request.'}]});return;}
-      value={source:args,control:projectPairs?'virtual_tag':'body_velocity',selections:projectPairs?{red:assets.selection,blue:{...assets.selection,robot:{...assets.selection.robot,name:'Source Blue robot'}}}:{robot:assets.selection},notices:[],ancestry:{mount:'upstream-mission',name:'Original source project',path:'missions/locomotion',viewUri:'/pinned/source/mission'}};
+      value={source:args,control:projectPairs?'virtual_tag':'body_velocity',selections:projectPairs?{red:assets.selection,blue:{...assets.selection,robot:{...assets.selection.robot,name:'Source Blue robot'}}}:{robot:assets.selection},notices:[],library,ancestry:{mount:'upstream-mission',name:'Original source project',path:'missions/locomotion',viewUri:'/pinned/source/mission'}};
       respond({structuredContent:value,content:[]});return;
     }
-    if(name==='run'){respond({resultType:'task',taskId:'current-owner-opaque-task',pollIntervalMs:500});return;}
+    if(name==='run'){nativeCalls.push(message);respond({resultType:'task',taskId:'current-owner-opaque-task',pollIntervalMs:500});return;}
     if(name==='list_runs')value={reports:projectsFixture?[]:listing||[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}],nextCursor:null};
     else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value=report;}
     else if(name==='inspect_assets'){initialTitles.push(ids.get('inspection').querySelector('h1')?.textContent);if(deniedAssets){respond({isError:true,content:[{text:'Current source unavailable'}]});return;}value=assets;}
@@ -124,7 +126,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report',assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(){},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data)=>selectedHistories.push(data),choose(){}}} });
   vm.runInContext(script,context);
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report}}}});
-  return {ids,body,calls,projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations};
+  return {ids,body,calls,projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,report};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -360,4 +362,56 @@ test('a retained null-physical failure surfaces its literal diagnostic without i
  assert.match(text,/Retained diagnostic: post-run path escaped its input root/);
  assert.match(text,/Read the retained report/);assert.doesNotMatch(text,/pre-launch|before the worker started/);
  assert.doesNotMatch(text,/0.0 simulated seconds/);
+});
+
+// Authorized DTO fixtures exercise the actual complete controller. Relation
+// authorization and digest matching are covered in Rust, not by these labels.
+test('paired review links only the independently projected walking reports beside each participant',async()=>{
+ const app=fixture('game',{relatedRuns:{red:{title:'Red actual walk',outcome:'completed',createdAt:'2026-11-24T04:00:00Z',reviewUri:'/apps/sim/runs?report=red-walk'}}});await settle();
+ const text=app.ids.get('inspection').textContent;
+ assert.match(text,/Walking evidence: Red actual walk/);
+ assert.doesNotMatch(text,/Blue actual walk|private provider/);
+ const relation=app.ids.get('inspection').querySelector('.related-run');
+ assert.ok(relation);assert.match(relation.textContent,/completed/);
+});
+test('Run again explicitly selects the current report as parent without changing pinned replay inputs',async()=>{
+ const app=fixture('motion',{ownOrigin:false});await settle();
+ await app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run the pinned simulation again').onclick();
+ const request=app.nativeCalls.find(call=>call.method==='tools/call'&&call.params.name==='run');
+ assert.equal(request.params.arguments.parentReport,'fixture-report');
+ assert.equal(request.params.arguments.scenario,'scenarios/locomotion.json');
+});
+test('independent historical review has no inferred parent and explicit parent uses its authorized title',async()=>{
+ const independent=fixture('motion');await settle();assert.equal(independent.ids.get('inspection').querySelector('.related-run'),null);
+ const derived=fixture('motion',{relatedRuns:{parent:{title:'Actual selected parent',createdAt:'2026-11-24T04:00:00Z',reviewUri:'/apps/sim/runs?report=parent'}}});await settle();
+ assert.match(derived.ids.get('inspection').textContent,/Parent run: Actual selected parent/);
+});
+
+test('readable pinned library is native navigation, while an unavailable library has no source link',async()=>{
+ const library={repository:'ab'.repeat(16),revision:'cd'.repeat(32),path:'/',viewUri:'/apps/repo/activity?repository='+('ab'.repeat(16))+'&branch=%40'+('cd'.repeat(32))+'&revision='+('cd'.repeat(32))};
+ const app=fixture('motion',{ownOrigin:false,library});await settle();
+ const link=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Browse pinned robot and scene library ↗');
+ assert.ok(link);await link.onclick();await settle();
+ assert.equal(app.nativeCalls.find(call=>call.method==='ui/open-link').params.url,library.viewUri);
+ const denied=fixture('motion');await settle();assert.equal(denied.ids.get('inspection').querySelector('.source-library'),null);
+ const project=fixture('motion',{ownOrigin:false,projectsFixture:true,library});await settle();await project.ids.get('view-projects').onclick();await settle();
+ await project.ids.get('project-scenarios').querySelector('button').onclick();await settle();
+ assert.match(project.ids.get('project-inspection').textContent,/Browse pinned robot and scene library/);
+ assert.doesNotMatch(project.ids.get('project-inspection').textContent,/certified|qualified humanoid/i);
+});
+
+test('combined review preserves walking links, native library pin, playback and explicit repeat constraints',async()=>{
+ const library={viewUri:'/apps/repo/activity?repository=source&branch=%40recorded&revision=recorded'};
+ const app=fixture('game',{ownOrigin:false,library,relatedRuns:{red:{title:'Recorded Red walk',reviewUri:'/apps/sim/runs?report=red-walk'},parent:{title:'Intentional parent',reviewUri:'/apps/sim/runs?report=parent'}}});await settle();
+ assert.match(app.ids.get('inspection').textContent,/Walking evidence: Recorded Red walk/);
+ assert.match(app.ids.get('inspection').textContent,/Parent run: Intentional parent/);
+ assert.ok(app.ids.get('inspection').querySelector('.source-library'));
+ assert.ok(app.ids.get('inspection').querySelectorAll('button').some(button=>button.textContent==='Review recording'));
+ app.report.replayArguments.expectedRuntime={runtimeImage:'immutable-fixture-image',serverRevision:'cd'.repeat(32)};
+ app.report.replayArguments.repository='ab'.repeat(16);app.report.replayArguments.revision='@'+('ef'.repeat(32));
+ await app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run the pinned simulation again').onclick();
+ const request=app.nativeCalls.find(call=>call.method==='tools/call'&&call.params.name==='run');
+ assert.equal(request.params.arguments.parentReport,'fixture-report');
+ assert.deepEqual(request.params.arguments.expectedRuntime,app.report.replayArguments.expectedRuntime);
+ assert.equal(request.params.arguments.revision,app.report.replayArguments.revision);
 });

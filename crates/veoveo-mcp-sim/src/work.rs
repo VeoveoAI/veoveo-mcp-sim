@@ -49,6 +49,8 @@ pub struct Admitted {
     pub selection: SelectedInputs,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participant_evidence: Option<crate::PairParticipants<crate::prerequisite::MotionEvidence>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_report: Option<crate::relationships::ParentRun>,
 }
 
 pub struct Work {
@@ -72,6 +74,11 @@ impl Work {
             return Err(ExecutionUnavailable.into());
         }
         self.facts.admit(request.expected_runtime.as_ref())?;
+        let parent_report = crate::relationships::admit(
+            request.parent_report,
+            &ArtifactClient::new(caller.clone(), self.http.clone()),
+        )
+        .await?;
         let root = tempfile::tempdir_in(&self.root)?;
         let materialized = Reader::new(self.hub.clone(), self.http.clone(), caller, profile)
             .materialize(&request, root.path(), None, &self.facts)
@@ -99,6 +106,7 @@ impl Work {
             inputs: materialized.inputs,
             selection: materialized.selection,
             participant_evidence,
+            parent_report,
         })
     }
 
@@ -159,6 +167,11 @@ impl Work {
             })
         };
         let physical = async {
+            crate::relationships::reauthorize(
+                admitted.parent_report.as_ref(),
+                &ArtifactClient::new(caller.clone(), self.http.clone()),
+            )
+            .await?;
             let materialized =
                 Reader::new(self.hub.clone(), self.http.clone(), caller.clone(), profile)
                     .materialize(
@@ -252,6 +265,7 @@ impl Work {
         // Controller identity and exact source pins remain explicit in the typed
         // report, not overloaded into Artifact's Artifact-ID-only lineage field.
         let replay = RunRequest {
+            parent_report: admitted.request.parent_report,
             participants: admitted.request.participants.clone(),
             scenario: admitted.request.scenario.clone(),
             repository: admitted.inputs.project.repository.clone(),
@@ -269,6 +283,7 @@ impl Work {
             "format":"https://veoveo.ai/formats/simulation-run", "taskId":task, "invocationId":invocation,
             "inputs":admitted.inputs, "selection":admitted.selection, "controller":controller,
             "participants":admitted.request.participants, "participantEvidence":admitted.participant_evidence,
+            "parentReport":admitted.parent_report,
             "executables":*self.facts, "physical":physical.as_ref().ok(), "infrastructureError":infrastructure_error,
             "executionGateClosed":execution_gate_closed,
             "outputs":published, "incompleteOutputs":incomplete_outputs,

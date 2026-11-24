@@ -112,7 +112,7 @@ async fn inspect_sources(
     artifacts: &ArtifactClient,
 ) -> Result<ScenarioInspection> {
     safe_relative(&request.scenario)?;
-    let (project, files, bytes) = reader
+    let (project, library, files, bytes) = reader
         .scenario_sources(&request.repository, &request.revision, &request.scenario)
         .await?;
     let scenario: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -213,6 +213,7 @@ async fn inspect_sources(
         selections,
         ancestry,
         notices,
+        library: Some(crate::assets::library_link(&library)?),
     })
 }
 

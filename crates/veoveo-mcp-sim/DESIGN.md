@@ -330,11 +330,12 @@ current independent authorization. It adds no fetch surface or new HTTP API.
 
 The run request names a project repository/branch or exact revision and a controller
 Artifact ID plus expected digest. Admission freezes the project revision once and
-resolves its one `library` mount through the Hub's generic authenticated exact-link
+resolves its required `library` mount through the Hub's generic authenticated exact-link
 route. The target repository, revision and source subtree are independently
 authorized as the current caller. A mount is not assumed to name the target root.
-Other or nested links fail closed in this slice. Tree and byte reads use exact
-revisions. The admitted file closure carries logical paths, native source addresses
+Additional declared project mounts are admitted only for actual selected USD
+dependencies, as described below. Nested links remain unsupported and fail closed.
+Tree and byte reads use exact revisions. The admitted file closure carries logical paths, native source addresses
 and SHA-256 digests. Reauthorization during Task materialization prevents an old
 admission or report from granting a later read. No latest-pusher materialization
 or arbitrary Python from project content is executed.
@@ -623,9 +624,9 @@ only its actual finite execution, not convergence or the full learning budget.
 
 Unused native project links, including `upstream-mission`, remain source ancestry
 metadata. Admission neither traverses them nor requests their target credentials.
-Only the required `library` mount is independently authorized and materialized.
-Selected scenario, mission subtree, robot and stage must be present in the actual
-admitted file set. A selected reference through any unadmitted mount is a normal
+The required `library` mount and actual contributing selected-stage mounts are
+independently authorized and materialized. Selected scenario, mission subtree,
+robot and stage must be present in the actual admitted file set. A selected reference through any unadmitted mount is a normal
 invalid-input rejection. Native scene/model dependency preflight also requires all
 consumed dependencies to remain inside the frozen private closure. An unused link
 never grants execution, source access or robot participation.
@@ -914,3 +915,89 @@ branch tip when one exists, before falling back to the ordinary caller catalog.
 Native participant keys label Red and Blue. A null-physical report surfaces its
 retained diagnostic and a link to the original report; an old unphased error is
 not retroactively classified as a pre-launch failure.
+
+## Explicit retained-run relationships
+
+A participant links to the ordinary walking report actually named in its launch
+binding. The read-only projection reopens that report under the current caller,
+validates its Sim producer and recorded SHA against the retained participant
+proof, and only then exposes its title, outcome and review link. An unavailable
+reference reveals no provider error or inaccessible title. Review does not
+requalify historical evidence against a newer worker.
+The at most three distinct referenced reports are read concurrently under a
+bounded request. Shared Red/Blue evidence is read once and checked against each
+role's own recorded SHA. Retained human mission names take precedence over a
+readable scenario filename in link labels.
+
+`run.parentReport` is an optional, explicit Artifact ID selected by the caller.
+Admission reads and validates the retained Sim report before creating the Task,
+freezes its Artifact ID and SHA, and checks current access and that immutable
+binding again before physics. The child records that parent binding and includes
+its ID in existing Artifact `derived_from` provenance. A request without a parent
+remains independent even when its inputs match another run. The current report's
+Run again action supplies that report as the explicit parent while preserving all
+existing exact runtime/source constraints. A deliberate variation can choose new
+inputs under the existing contract, with an explicit parent identifying intent.
+
+The relationship describes retained products, not a common native economic
+ancestor. Every new invocation retains its own Axionomy history. Neither report
+access nor Artifact derivation grants access to source, referenced reports,
+controllers, media or snapshots. Existing cancellation, labels, bounded reads and
+idempotent output publication apply without a new index or relationship store.
+
+## Caller-authorized composed stage inputs
+
+Before admitting a physical scene, Sim asks the existing native USD inspector for
+the selected root's actual contributing layers at the frozen project revision.
+The root identity, bounded complete layer list and content address must agree with
+that pinned input. Missing required USD layers, truncated or unsupported
+composition fail closed. Native inspection intentionally omits non-layer assets
+such as textures. Its named non-layer dependencies are separately authorized and
+read through the same pinned Lore file boundary, rather than treating them as
+missing layers or silently omitting their bytes. Native Flat training does not ask for or stage USD. Sim does not parse USD source
+or invent dependency paths.
+
+For each required layer absent from the project/library closure, Sim identifies
+the declared project mount containing that logical path. The existing exact-link
+route supplies the native target repository, revision and subtree under the
+current caller. Sim independently reads that exact target tree and stages only
+the referenced ordinary file. Every file retains its logical composition path,
+actual native source identity, native address, size and digest. One-hop project
+mounts are supported. A dependency crossing another unresolved mount is refused.
+The existing canonical path, file count, aggregate byte, size and digest bounds
+apply to the combined input set.
+
+Task materialization repeats native composition, target authorization and exact
+byte reads, then compares the complete Inputs binding before any physics. An old
+admission, report or retained thumbnail grants no later source access. Unused
+links, including source ancestry and private overlays not selected by a scenario,
+are neither traversed nor downloaded. A caller who can read the scenario shell
+but not an actually contributing layer receives the normal non-disclosing input
+refusal before Task creation. There is no copied overlay, alternate stage or new
+source registry.
+
+Read-only scenario browsing treats scene composition as an optional bounded
+projection. A currently readable scenario, governing package and model remain
+browsable if the selected scene or a contributing layer cannot be read. The
+response carries a generic unavailable scene/preview notice and no unreadable
+contributor details. This partial read result cannot admit a Task. Execution uses
+the existing MAX_FILES input bound and the native truncation/completeness flags,
+not the smaller optional gallery-discovery budget. Native service failures keep
+a sanitized failure class in server diagnostics, distinct from a missing required
+input's normal refusal.
+
+## Navigating the pinned source library
+
+Project definitions and retained reviews expose a link to the actual currently
+readable native library pin. The definition uses the library identity already
+authorized while reading its source catalog. Report review independently checks
+the retained library identity with current caller authority. An inaccessible
+library has no navigation link. This optional source link is not an execution,
+controller or fitness claim and does not change historical input identities.
+
+The link opens the existing native Repo App with repository, branch=`@revision`
+and revision query values. Hub forwards them as MCP App tool input, and Repo's
+Files view keeps the exact branch selector. The reader can browse models such as
+humanoids that have authored source but no runnable scenario or trusted binding.
+The link adds no model catalog, mutable status or inferred qualifying run. Existing
+ordinary walking evidence and explicit parent-run links remain separate products.

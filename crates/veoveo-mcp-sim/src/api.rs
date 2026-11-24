@@ -62,6 +62,9 @@ pub struct RunRequest {
     /// Two selected simulator participants, each with exact controller and readable motion evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participants: Option<MatchParticipants>,
+    /// Explicit retained parent selected for Run again or an intentional variation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_report: Option<ArtifactId>,
     /// Replay constraints from a retained report; any mismatch fails before physics.
     #[serde(default)]
     pub expected_runtime: Option<ExpectedRuntime>,
@@ -276,6 +279,30 @@ pub struct RunAssets {
     pub trial: Option<String>,
     #[serde(default)]
     pub review_uri: Option<String>,
+    /// Independently readable retained products. These links grant no input access.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub related_runs: BTreeMap<String, RelatedRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<SourceLibrary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RelatedRun {
+    pub report: ArtifactId,
+    pub title: String,
+    pub outcome: Option<String>,
+    pub created_at: String,
+    pub review_uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceLibrary {
+    pub repository: RepositoryId,
+    pub revision: Revision,
+    pub path: String,
+    pub view_uri: String,
 }
 
 /// Caller-readable source projects, or the branches/scenarios of one selected repository.
@@ -353,6 +380,8 @@ pub struct ScenarioInspection {
     pub selections: BTreeMap<String, VerifiedRunSelection>,
     pub ancestry: Option<SourceAncestry>,
     pub notices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<SourceLibrary>,
 }
 
 pub struct SimProvider;
