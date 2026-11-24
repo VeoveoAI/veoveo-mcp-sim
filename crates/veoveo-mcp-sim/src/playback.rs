@@ -127,7 +127,16 @@ async fn review_projection(
         crate::history::inspect_report(report.clone(), None, artifacts),
         recording(&report, artifacts)
     );
-    let history = history.ok();
+    let history = match history {
+        Ok(history) => Some(history),
+        Err(_) => {
+            tracing::warn!(
+                phase = "native-history",
+                "native history did not load for this request"
+            );
+            None
+        }
+    };
     let focus_step = point.and_then(|point| {
         history
             .as_ref()?

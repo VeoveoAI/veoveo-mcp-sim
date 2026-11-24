@@ -79,6 +79,54 @@ fn candidate(record: &ArtifactRecord) -> Option<RunCandidate> {
     })
 }
 
+/// Use an explicit retained selection or actual initialized learner binding, never inventory guesses.
+pub(crate) fn participant(document: &Value) -> Option<String> {
+    if let Some(name) = document
+        .pointer("/selection/robot/name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty() && name.len() <= 128)
+    {
+        return Some(name.to_owned());
+    }
+    let native = document.pointer("/physical/mission/trainingInputs")?;
+    if native["physicsBackend"] != "newton_mujoco_warp"
+        || native["terrain"] != "native_registered_flat_plane"
+        || native["projectUsdSceneConsumed"] != false
+    {
+        return None;
+    }
+    let digest = native["robotUrdfSha256"].as_str()?;
+    crate::api::Digest::try_from(digest.to_owned()).ok()?;
+    let matched = document
+        .pointer("/inputs/files")?
+        .as_array()?
+        .iter()
+        .filter(|file| {
+            file["sha256"].as_str() == Some(digest)
+                && file["logicalPath"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with(".urdf"))
+        })
+        .count();
+    if matched != 1 {
+        return None;
+    }
+    let task = native["nativeTask"].as_str()?;
+    let suffix = task.strip_prefix("RobotLab-Isaac-Velocity-Flat-")?;
+    let (name, version) = suffix.rsplit_once("-v")?;
+    if name.is_empty()
+        || name.len() > 128
+        || version.is_empty()
+        || !version.bytes().all(|byte| byte.is_ascii_digit())
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return None;
+    }
+    Some(name.replace('-', " "))
+}
+
 /// The native cursor stays bound to Artifact's caller/filter/page-size policy.
 pub async fn list(
     request: ListRunsRequest,
@@ -167,6 +215,8 @@ pub async fn list(
             report.scenario = path.to_owned();
         }
         report.details_unavailable = false;
+        report.participant =
+            participant(&inspection.document).or_else(|| report.participant.take());
         report.recording_available = recording;
     }
     // Dropping JoinSet cancels pending HTTP reads; it never carries authority beyond this request.
@@ -307,6 +357,30 @@ pub(crate) fn browser_exact(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn learner_identity_requires_an_actual_selected_binding_not_the_mounted_library() {
+        let digest = "ab".repeat(32);
+        let mut report = serde_json::json!({"physical":{"mission":{"trainingInputs":{
+            "robotUrdfSha256":digest,"nativeTask":"RobotLab-Isaac-Velocity-Flat-Unitree-A1-v0",
+            "physicsBackend":"newton_mujoco_warp","terrain":"native_registered_flat_plane",
+            "projectUsdSceneConsumed":false}}},"inputs":{"files":[
+                {"logicalPath":"library/robots/a1/model.urdf","sha256":digest},
+                {"logicalPath":"library/robots/go2/model.urdf","sha256":"ef".repeat(32)}]}});
+        assert_eq!(super::participant(&report).as_deref(), Some("Unitree A1"));
+        report["physical"]["mission"]["trainingInputs"]["robotUrdfSha256"] =
+            serde_json::json!("11".repeat(32));
+        assert!(super::participant(&report).is_none());
+        report["physical"]["mission"] = serde_json::json!({"status":"completed","observations":[]});
+        assert!(super::participant(&report).is_none());
+    }
+
+    #[test]
+    fn scenario_filename_does_not_establish_a_selected_robot() {
+        let report = serde_json::json!({"replay":{"arguments":{"scenario":"scenarios/go2-inspection.json"}},
+            "inputs":{"files":[{"logicalPath":"library/go2.urdf","sha256":"ab".repeat(32)}]}});
+        assert!(super::participant(&report).is_none());
+    }
+
     #[tokio::test]
     async fn list_recording_marker_requires_both_current_member_grants() {
         let video = veoveo_mcp_artifact::contract::ArtifactId::new();

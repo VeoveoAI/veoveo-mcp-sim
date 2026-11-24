@@ -165,11 +165,7 @@ fn output_metadata(access: &Access, kind: &str, bytes: &[u8]) -> Result<Artifact
             .and_then(Value::as_str)
             .unwrap_or("infrastructure_failed");
         metadata.insert("outcome".into(), json!(outcome));
-        if let Some(participant) = report
-            .pointer("/selection/robot/name")
-            .and_then(Value::as_str)
-            .or_else(|| (scenario == "scenarios/go2-inspection.json").then_some("Go2"))
-        {
+        if let Some(participant) = crate::runs::participant(&report) {
             metadata.insert("participant".into(), json!(participant));
         }
     }

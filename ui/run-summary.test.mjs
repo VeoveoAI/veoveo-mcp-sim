@@ -44,3 +44,12 @@ test('native training counts completed iterations and never calls a checkpoint a
  assert.equal(describe({...trained,status:'cancelled',completedIterations:'7'}),'The learning run was cancelled after 7 confirmed learning iterations.');
  assert.equal(describe({...trained,status:'interrupted',completedIterations:'0',observations:[],unreportedLearnerTailKnown:false}), 'The learning run was interrupted with 0 confirmed learning iterations. Unreported learner work remains unknown.');
 });
+
+test('insufficient declared slow-upright dwell is distinct from a physical fall',()=>{
+ const failed={status:'failed',physicsDtNs:5000000,completedPhysicsSteps:'1000',observations:[{action:'stand',outcome:'completed',semanticRate:'observe/stand/fail',uprightSlowDwellSteps:28,fell:false}]};
+ const selection={robot:{name:'Unitree A1'},uprightSlowDwellPhysicsSteps:200};
+ assert.equal(describe(failed,selection),'Unitree A1 failed the standing check at 5.0 simulated seconds. It had been upright and slow for 0.14 s of the required 1.00 s.');
+ const fallen={...failed,observations:[{...failed.observations[0],outcome:'fall',fell:true}]};
+ assert.equal(describe(fallen,selection),'Unitree A1 fell during the stand command after 5.0 simulated seconds.');
+ assert.match(describe(failed,null),/did not meet the stand criterion/);
+});

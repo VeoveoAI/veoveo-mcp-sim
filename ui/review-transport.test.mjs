@@ -39,7 +39,7 @@ test('recording starts at initial native state unless an explicit point selected
 test('absent grants, changed report and operational methods do not gain authority from bootstrap', async () => {
   const { context, navigations } = fixture({ assets: null, history: null });
   await assert.rejects(context.tool('inspect_assets', { report: 'authorized-report' }), /not currently accessible/);
-  await assert.rejects(context.tool('inspect_history', { report: 'authorized-report' }), /not currently readable/);
+  await assert.rejects(context.tool('inspect_history', { report: 'authorized-report' }), /did not load for this request/);
   await assert.rejects(context.tool('inspect_run', { report: 'another-report' }), /Opening the selected report/);
   assert.deepEqual(navigations, ['/review/another-report']);
   await assert.rejects(context.fullRequest('tasks/cancel', { taskId: 'x' }), /Return to Simulation/);

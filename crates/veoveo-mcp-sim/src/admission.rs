@@ -46,6 +46,7 @@ enum ReadPhase {
     Tree,
     Links,
     File,
+    Repositories,
 }
 
 impl ReadPhase {
@@ -54,6 +55,7 @@ impl ReadPhase {
             Self::Tree => "tree",
             Self::Links => "links",
             Self::File => "file",
+            Self::Repositories => "repositories",
         }
     }
 }
@@ -256,6 +258,44 @@ impl Reader {
             ])
             .extend(path.split('/').filter(|part| !part.is_empty()));
         Ok(url)
+    }
+
+    /// Native, current-caller-readable repository names. This grants no source access.
+    pub(crate) async fn repository_name(&self, wanted: &RepositoryId) -> Result<String> {
+        #[derive(Deserialize)]
+        struct NamedRepository {
+            id: RepositoryId,
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Repositories {
+            repositories: Vec<NamedRepository>,
+        }
+        let mut url = self.base.clone();
+        url.set_query(None);
+        url.set_fragment(None);
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("Hub origin has no path"))?
+            .clear()
+            .extend(["lore", self.profile.as_str(), "repositories"]);
+        let (_, bytes) = self.get(url, ReadPhase::Repositories, 1024 * 1024).await?;
+        let result: Repositories = serde_json::from_slice(&bytes)?;
+        ensure!(
+            result.repositories.len() <= 4096,
+            "repository listing exceeds bound"
+        );
+        let mut matches = result
+            .repositories
+            .into_iter()
+            .filter(|entry| &entry.id == wanted);
+        let entry = matches
+            .next()
+            .context("selected repository is not currently readable")?;
+        ensure!(
+            matches.next().is_none() && !entry.name.trim().is_empty() && entry.name.len() <= 256,
+            "invalid native repository name"
+        );
+        Ok(entry.name)
     }
 
     async fn get(

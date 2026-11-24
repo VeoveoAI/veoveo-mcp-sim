@@ -36,14 +36,25 @@ function comparisonClockDrift(event,leftTime,rightTime,leftPeriod,rightPeriod){
  const left=leftTime-event.left.cue.videoTimeSeconds,right=rightTime-event.right.cue.videoTimeSeconds;
  return {left,right,difference:Math.abs(left-right),tolerance:Math.max(leftPeriod,rightPeriod)*1.5};
 }
+
+function governingSourceKey(projection){
+ const mission=projection?.assets?.selection?.governingMission;
+ if(!mission?.manifest?.path||!Array.isArray(mission.files)||!mission.files.length)return null;
+ const prefix=mission.manifest.path.slice(0,mission.manifest.path.lastIndexOf('/')+1),rows=[];
+ for(const file of mission.files){
+  if(!file.path?.startsWith(prefix)||!file.sha256||!file.viewUri)return null;
+  rows.push([file.path.slice(prefix.length),file.sha256]);
+ }
+ return JSON.stringify(rows.sort((a,b)=>a[0].localeCompare(b[0])));
+}
 function comparisonProvenance(left,right){
  const a=left?.report?.document,b=right?.report?.document;if(!a||!b)return [];
  const facts=[],same=(first,second)=>typeof first==='string'&&first.length>0&&first===second;
  if(same(a.inputs?.project?.repository,b.inputs?.project?.repository)&&same(a.inputs?.project?.revision,b.inputs?.project?.revision))facts.push('Same pinned project revision');
  else if(a.inputs?.project&&b.inputs?.project)facts.push('Different project inputs');
  if(same(left.assets?.selection?.robot?.sha256,right.assets?.selection?.robot?.sha256))facts.push('Same selected URDF digest');
- const rhai=report=>{const files=report.inputs?.files?.filter(file=>file.logicalPath?.endsWith('.rhai'));return files?.length?JSON.stringify(files.map(file=>[file.logicalPath,file.sha256]).sort((a,b)=>a[0].localeCompare(b[0]))):null};
- const first=rhai(a),second=rhai(b);if(first&&second)facts.push(first===second?'Same admitted Rhai source file set':'Admitted Rhai source file sets differ');
+ const first=governingSourceKey(left),second=governingSourceKey(right);
+ if(first&&second)facts.push(first===second?'Same governing mission source':'Governing mission source differs');
  if(same(a.controller?.sha256,b.controller?.sha256))facts.push('Reports record the same controller digest');
  if(same(a.executables?.runtimeImage,b.executables?.runtimeImage))facts.push('Same pinned runtime image');
  return facts;
@@ -90,7 +101,7 @@ function renderComparison(){
  const joint=node('label','Media seconds after selected event '),slider=node('input');slider.type='range';slider.step='0.01';slider.disabled=true;slider.min='0';slider.max='0';slider.value='0';slider.setAttribute('aria-label','Seek both recordings relative to selected event');
  const elapsed=node('output','0.00 s');joint.append(slider,elapsed);root.append(joint);
  const status=node('p',shared.length?'Choose a shared event, or use either player independently.':'No shared recorded semantic event is available. Use each recording’s own controls.','comparison-status');root.append(status);
- const facts=comparisonProvenance(...projections);if(facts.length)root.append(node('p',facts.join(' · '),'source-note'));
+ const facts=comparisonProvenance(...projections);
  const grid=node('div',undefined,'comparison-grid'),panes=[],state={alignment:null,updating:false,driftSince:null};root.append(grid);
  const pauseAll=()=>panes.forEach(pane=>{if(pane.video&&!pane.video.paused){pane.programmaticPause=true;pane.video.pause()}});
  function clearAlignment(){state.alignment=null;state.driftSince=null;events.value='';slider.disabled=true;status.textContent='Independent clocks. Each player and native history can be inspected separately.'}
@@ -120,13 +131,12 @@ function renderComparison(){
   heading.append(node('div',index===0?'First run':'Second run','eyebrow'),node('h2',runTitle(report,selection)));
   const published=node('time',comparisonCreatedAt(projection),'comparison-published');
   if(typeof report.createdAt==='string'&&Number.isFinite(new Date(report.createdAt).getTime()))published.dateTime=report.createdAt;
-  heading.append(published);header.append(heading,link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(report.report)));section.append(header);
+  heading.append(published);if(selection?.projectName)heading.append(node('div',selection.projectName,'comparison-source-name'));header.append(heading,link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(report.report)));section.append(header);
   const identity=node('div',undefined,'comparison-identity');
   if(selection?.thumbnailDataUri){const thumbnail=node('img');thumbnail.src=selection.thumbnailDataUri;thumbnail.alt=selection.robot.name+' static source-model preview';identity.append(thumbnail)}
   identity.append(node('span',selection?.robot?.name||'Selected robot not verified'));
   if(selection?.scene)identity.append(link(selection.scene.name+' environment ↗',selection.scene.viewUri));section.append(identity);
-  section.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),node('p',describeRun(m,selection),'comparison-narrative'));
-  const evidence=recordingEvidence(r,projection.assets);section.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
+
   pane.clock=node('p','Independent media clock.','comparison-clock');
   if(projection.media?.video){
    const video=node('video');video.controls=true;video.preload='metadata';video.src=projection.media.video;video.setAttribute('aria-label',(index===0?'First':'Second')+' run recording');section.append(video);pane.video=video;
@@ -141,16 +151,18 @@ function renderComparison(){
    video.addEventListener('ended',()=>{if(state.alignment){pauseAll();status.textContent='One recording ended. Use the individual controls to review any remaining footage.'}});
    video.addEventListener('timeupdate',()=>{if(state.alignment&&index===0&&!state.updating){const relative=video.currentTime-state.alignment.left.cue.videoTimeSeconds;slider.value=String(relative);elapsed.textContent=relative.toFixed(2)+' s'}});
   }else{const visual=sceneContext(m,selection);section.append(visual)}
-  section.append(pane.clock);
+  section.append(pane.clock,node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),node('p',describeRun(m,selection),'comparison-narrative'),sourceContext(selection));
+  const evidence=recordingEvidence(r,projection.assets);section.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
   const history=node('div');section.append(node('h3','Decisions and observations'),history);pane.history=history;
   if(projection.history){
    const evidence={...projection.history,focusStep:projection.focusNativeStep??0};
    window.SimNativeHistory.show(history,evidence,point=>{
     const url=new URL(location.href);url.searchParams.set(index===0?'point':'comparePoint',point);location.assign(url.href);
    },event=>chosen(pane,event));
-  }else history.append(node('p','The semantic snapshot is not currently readable. This recording keeps an independent clock.','muted'));
+  }else{const retry=node('button','Reload history','history-retry');retry.onclick=()=>location.reload();history.append(node('p','The native history did not load for this request. This recording keeps an independent clock.','muted'),retry)}
   const details=node('details',undefined,'technical');details.append(node('summary','Inputs and retained evidence'),detail('Verified selected assets',selection),detail('Original retained report',r));section.append(details);
  }
+ if(facts.length)root.append(node('p',facts.join(' · '),'source-note'));
  play.disabled=!panes.some(pane=>pane.video);pause.disabled=play.disabled;
  play.onclick=()=>{Promise.all(panes.filter(pane=>pane.video).map(pane=>pane.video.play())).catch(()=>{pauseAll();status.textContent='A recording could not play. Inspect its current access or use the available player independently.'})};
  pause.onclick=pauseAll;

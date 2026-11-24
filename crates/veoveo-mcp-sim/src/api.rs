@@ -212,6 +212,20 @@ pub struct VerifiedRunSelection {
     pub model: Option<AssetViewLink>,
     pub presentation_revision: Option<Revision>,
     pub scene_thumbnail_data_uri: Option<String>,
+    pub project_name: Option<String>,
+    pub seed: Option<u64>,
+    pub start_heading_degrees: Option<f64>,
+    pub governing_mission: Option<GoverningMission>,
+    pub upright_slow_dwell_physics_steps: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoverningMission {
+    /// Manifest at the independently authorized, exact source address.
+    pub manifest: VerifiedAsset,
+    /// Complete verified native source subtree, including script imports and tests.
+    pub files: Vec<VerifiedAsset>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

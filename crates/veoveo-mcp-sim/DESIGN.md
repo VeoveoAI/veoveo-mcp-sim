@@ -252,6 +252,12 @@ engine or background service. It never fabricates history from physical report
 observations. A missing or independently denied snapshot leaves the physical
 report inspectable with an explicit unavailable-history error.
 
+A history projection that fails for a request uses a neutral did-not-load message
+without inventing a permission, transport or storage cause. The opaque App can
+retry just that native history query. The read-only app-origin page offers Reload
+history through its existing page GET, preserving the selected run/point URL and
+current independent authorization. It adds no fetch surface or new HTTP API.
+
 ## Admission and execution wiring
 
 The run request names a project repository/branch or exact revision and a controller
@@ -434,6 +440,35 @@ both media members through the existing own-origin player and range routes.
 
 
 ## Comparing two retained runs
+
+Each run's source context uses the selected scenario's verified seed and requested
+spawn heading, with the labels Seed and Start heading. These are declared inputs,
+not inferred physical outcomes. The native current-caller repository collection
+can supply the project's current readable name; the recorded repository identity
+and exact execution revision remain separate. No owner name is guessed from an
+ID. Missing name metadata does not hide readable evidence.
+
+The governing mission projection reads only the selected scenario's native
+package subtree at its recorded source pins. It independently verifies each
+source file against the report's admitted digest before exposing manifest,
+ontology, laws, definitions or strategy-script links. A denied or incomplete
+package leaves that context unavailable without hiding the run. Source equality
+compares this exact package's relative paths and digests, not every Rhai file in
+the mounted project/library. Equal source is not a claim of equal physical
+behavior, scores, native history ancestry or seeds. Every source link remains a
+normal authenticated native file view. A native disclosure lists every verified
+source member and its count, including definitions, imports, instances and tests.
+Common ontology/strategy links are shortcuts, not a truncated source inventory.
+
+The paired review leads with its actual robot preview and retained video before
+long source/evidence details. A verified robot/environment subtitle, current native source names, seed/heading
+and governing rule links distinguish identically named simulations. Lists promote
+only participant metadata already admitted by Artifact and never fan out to
+source reads for naming. A completed stand/stop command with insufficient measured
+upright-slow duration is described against the verified scenario's declared dwell
+requirement, separately from an observed fall. Existing single-run links,
+independent media clocks, semantic-event alignment and accessible run selection
+remain in use; no additional relationship registry is created.
 
 Recent runs lets a caller select two actual authorized reports. Compare opens the
 existing authenticated app-origin review with the second report in its query.

@@ -2,8 +2,8 @@
 use crate::{
     admission::{InputFile, Reader, SourceIdentity, safe_relative},
     api::{
-        AssetViewLink, InspectAssetsRequest, InspectRunRequest, NativeTrainingEnvironment,
-        RunAssets, VerifiedAsset, VerifiedRunSelection,
+        AssetViewLink, GoverningMission, InspectAssetsRequest, InspectRunRequest,
+        NativeTrainingEnvironment, RunAssets, VerifiedAsset, VerifiedRunSelection,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -57,15 +57,19 @@ struct Scenario {
     acceptance: Option<Acceptance>,
     #[serde(default)]
     spawn_position_m: Option<[f64; 3]>,
+    #[serde(default)]
+    spawn_orientation_wxyz: Option<[f64; 4]>,
 }
 #[derive(Deserialize)]
 struct TrainingBudget {
     num_envs: u32,
     max_iterations: u64,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 struct Acceptance {
     arrival_radius_m: f64,
+    #[serde(default)]
+    dwell_physics_steps: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -356,6 +360,14 @@ async fn selected(
         model: None,
         presentation_revision: None,
         scene_thumbnail_data_uri: scene_picture,
+        project_name: None,
+        seed: scenario.seed,
+        start_heading_degrees: scenario.spawn_orientation_wxyz.and_then(start_heading),
+        governing_mission: None,
+        upright_slow_dwell_physics_steps: scenario
+            .acceptance
+            .and_then(|acceptance| acceptance.dwell_physics_steps)
+            .filter(|steps| *steps > 0 && *steps <= 12000),
     };
     let optional_robot = async {
         if let Ok((presentation, revision)) = presentation(reader, robot, &files).await {
@@ -394,18 +406,125 @@ async fn selected(
             }
         }
     };
-    if tokio::time::timeout(Duration::from_secs(8), optional_robot)
-        .await
-        .is_err()
-    {
+    let source_context = async {
+        tokio::join!(
+            tokio::time::timeout(
+                Duration::from_secs(8),
+                reader.repository_name(&project.repository)
+            ),
+            tokio::time::timeout(
+                Duration::from_secs(8),
+                governing_mission(reader, &files, &scenario.mission_package)
+            ),
+        )
+    };
+    let (robot_result, (name, governing)) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(8), optional_robot),
+        source_context,
+    );
+    if robot_result.is_err() {
         tracing::info!(
             phase = "robot-preview",
             "optional robot preview unavailable"
         );
         issues.push("The robot preview did not finish for this request. Verified source links remain usable.".into());
     }
+    selection.project_name = name.ok().and_then(Result::ok);
+    match governing {
+        Ok(Ok(governing)) => {
+            selection.governing_mission = Some(governing);
+        }
+        Ok(Err(_)) => {
+            issues.push("The governing mission source could not be read and verified for this request.".into());
+        }
+        Err(_) => issues.push("The source context did not finish for this request. Retry assets to check current access.".into()),
+    }
 
     Ok((selection, issues))
+}
+
+fn start_heading(quaternion: [f64; 4]) -> Option<f64> {
+    if !quaternion.iter().all(|value| value.is_finite())
+        || (quaternion.iter().map(|value| value * value).sum::<f64>() - 1.).abs() > 0.001
+    {
+        return None;
+    }
+    let [w, x, y, z] = quaternion;
+    Some(
+        (2. * (w * z + x * y))
+            .atan2(1. - 2. * (y * y + z * z))
+            .to_degrees(),
+    )
+}
+
+fn governing_inputs<'a>(files: &'a [InputFile], package: &str) -> Result<Vec<&'a InputFile>> {
+    safe_relative(package)?;
+    let logical_prefix = format!("{package}/");
+    let manifest = file(files, &format!("{logical_prefix}package.rhai"))?;
+    let native_prefix = manifest
+        .source_path
+        .strip_suffix("package.rhai")
+        .context("invalid native package manifest")?;
+    let mut result = Vec::new();
+    let mut total = 0_u64;
+    for input in files
+        .iter()
+        .filter(|input| input.logical_path.starts_with(&logical_prefix))
+    {
+        let relative = input
+            .logical_path
+            .strip_prefix(&logical_prefix)
+            .expect("filtered prefix");
+        relative.parse::<axionomy_engine::source::SourceFile>()?;
+        ensure!(
+            input.source.repository == manifest.source.repository
+                && input.source.revision == manifest.source.revision
+                && input.source_path == format!("{native_prefix}{relative}"),
+            "mission source address differs from its admitted native subtree"
+        );
+        total = total
+            .checked_add(input.size)
+            .context("mission source size overflow")?;
+        ensure!(
+            total <= 1024 * 1024 && result.len() < 64,
+            "mission projection exceeds bound"
+        );
+        result.push(input);
+    }
+    ensure!(!result.is_empty(), "governing mission has no source");
+    Ok(result)
+}
+
+async fn governing_mission(
+    reader: &Reader,
+    files: &[InputFile],
+    package: &str,
+) -> Result<GoverningMission> {
+    let inputs = governing_inputs(files, package)?;
+    let manifest_path = file(files, &format!("{package}/package.rhai"))?
+        .source_path
+        .clone();
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+    let mut jobs = tokio::task::JoinSet::new();
+    for input in inputs {
+        let (reader, input, slots) = (reader.clone(), input.clone(), slots.clone());
+        jobs.spawn(async move {
+            let _slot = slots.acquire_owned().await?;
+            reader.verified_input(&input).await?;
+            reference(&input)
+        });
+    }
+    let mut files = Vec::new();
+    while let Some(result) = jobs.join_next().await {
+        files.push(result??);
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let manifest = files
+        .iter()
+        .find(|file| file.path == manifest_path)
+        .context("verified source omitted its native package manifest")?
+        .clone();
+    Ok(GoverningMission { manifest, files })
 }
 
 fn reference(input: &InputFile) -> Result<VerifiedAsset> {
@@ -856,5 +975,54 @@ mod tests {
     fn native_view_links_keep_exact_pins_and_encode_each_path_segment() {
         let value = view_uri("lore", "repository", Some("@revision"), "folder/a b.usda").unwrap();
         assert_eq!(value, "/view/lore/repository/@revision/folder/a%20b.usda");
+    }
+
+    #[test]
+    fn requested_heading_uses_the_verified_wxyz_quaternion_and_rejects_invalid_values() {
+        assert_eq!(start_heading([1., 0., 0., 0.]), Some(0.));
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        assert!((start_heading([half, 0., 0., half]).unwrap() - 90.).abs() < 1e-9);
+        assert!(start_heading([0.; 4]).is_none());
+        assert!(start_heading([f64::NAN, 0., 0., 0.]).is_none());
+    }
+
+    fn mission_input(relative: &str) -> InputFile {
+        let path = format!("missions/locomotion/{relative}");
+        serde_json::from_value(
+            json!({"logicalPath":path,"source":{"repository":"ab".repeat(16),
+            "revision":"cd".repeat(32),"path":"/"},"sourcePath":path,
+            "address":"recorded-address","sha256":"ef".repeat(32),"size":16}),
+        )
+        .unwrap()
+    }
+    #[test]
+    fn governing_source_is_the_selected_native_subtree_and_excludes_other_missions() {
+        let mut files = vec![
+            mission_input("package.rhai"),
+            mission_input("scripts/locomotion.rhai"),
+        ];
+        let mut unrelated = mission_input("scripts/unrelated.rhai");
+        unrelated.logical_path = "missions/tag/scripts/tag.rhai".into();
+        files.push(unrelated);
+        let selected = governing_inputs(&files, "missions/locomotion").unwrap();
+        assert_eq!(selected.len(), 2);
+        assert!(
+            selected
+                .iter()
+                .all(|file| file.logical_path.starts_with("missions/locomotion/"))
+        );
+        files[1].source.revision = crate::api::Revision::try_from("11".repeat(32)).unwrap();
+        assert!(governing_inputs(&files, "missions/locomotion").is_err());
+    }
+    #[test]
+    fn governing_source_refuses_unrecognized_or_cross_subtree_paths() {
+        let mut files = vec![
+            mission_input("package.rhai"),
+            mission_input("scripts/locomotion.rhai"),
+        ];
+        files[1].source_path = "missions/tag/scripts/tag.rhai".into();
+        assert!(governing_inputs(&files, "missions/locomotion").is_err());
+        files[1] = mission_input("catalog.json");
+        assert!(governing_inputs(&files, "missions/locomotion").is_err());
     }
 }

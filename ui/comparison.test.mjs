@@ -49,7 +49,7 @@ test('provenance labels require established nonempty identities rather than equa
  assert.equal(context.comparisonProvenance(projection(),projection()).length,0);
  const left=projection(),right=projection();
  for(const value of [left,right])value.report.document.inputs={project:{repository:'same-repo',revision:'same-pin'},files:[{logicalPath:'missions/game/package.rhai',sha256:'same-source'}]};
- const facts=context.comparisonProvenance(left,right);assert.ok(facts.includes('Same pinned project revision'));assert.ok(facts.includes('Same admitted Rhai source file set'));
+ const facts=context.comparisonProvenance(left,right);assert.ok(facts.includes('Same pinned project revision'));assert.ok(!facts.some(value=>/Rhai|mission source/.test(value)));
  assert.ok(!facts.some(value=>/ancestor|branch|genealogy/.test(value)));
 });
 
@@ -60,4 +60,18 @@ test('identically named deep-linked reports retain distinct native publication t
  assert.match(context.comparisonCreatedAt(first),/2026/);
  assert.equal(context.comparisonCreatedAt({report:{report:'01a2099c-id-is-not-a-date'}}),'Publication time unavailable');
  assert.equal(context.comparisonCreatedAt({report:{createdAt:'invalid'}}),'Publication time unavailable');
+});
+
+test('only the verified governing package compares, excluding unrelated mounted Rhai',()=>{
+ const left=projection(),right=projection();
+ const files=[{path:'missions/locomotion/package.rhai',sha256:'manifest',viewUri:'/package'},
+              {path:'missions/locomotion/scripts/locomotion.rhai',sha256:'strategy',viewUri:'/strategy'}];
+ for(const value of [left,right])value.assets={selection:{governingMission:{manifest:files[0],files:structuredClone(files)}}};
+ left.report.document.inputs={files:[{logicalPath:'missions/unused/scripts/choice.rhai',sha256:'one'}]};
+ right.report.document.inputs={files:[{logicalPath:'missions/unused/scripts/choice.rhai',sha256:'different'}]};
+ assert.ok(context.comparisonProvenance(left,right).includes('Same governing mission source'));
+ right.assets.selection.governingMission.files[1].sha256='actually-changed';
+ assert.ok(context.comparisonProvenance(left,right).includes('Governing mission source differs'));
+ delete right.assets.selection.governingMission;
+ assert.ok(!context.comparisonProvenance(left,right).some(value=>/mission source/.test(value)));
 });
