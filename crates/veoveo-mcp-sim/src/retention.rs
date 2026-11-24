@@ -87,7 +87,7 @@ fn terminal_member_failure(error: &anyhow::Error) -> bool {
     )
 }
 
-fn incomplete(report: &mut Value, message: &'static str) -> Result<()> {
+fn incomplete(report: &mut Value, message: &str) -> Result<()> {
     report["incompleteOutputs"]
         .as_array_mut()
         .context("report incomplete outputs missing")?
@@ -152,12 +152,19 @@ fn output_metadata(access: &Access, kind: &str, bytes: &[u8]) -> Result<Artifact
             .pointer("/replay/arguments/scenario")
             .and_then(Value::as_str)
             .unwrap_or("scenarios/go2-inspection.json");
-        let name = scenario
+        let fallback_name = scenario
             .rsplit('/')
             .next()
             .unwrap_or(scenario)
             .trim_end_matches(".json")
             .replace('-', " ");
+        let name = report
+            .pointer("/selection/missionName")
+            .and_then(Value::as_str)
+            .filter(|name| {
+                !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
+            })
+            .unwrap_or(&fallback_name);
         metadata.insert("scenario".into(), json!(scenario));
         metadata.insert("scenarioName".into(), json!(name));
         let outcome = report
@@ -335,13 +342,20 @@ where
         let mut report = ready(parent, access.task)
             .await?
             .context("stopped evidence is not ready")?;
-        let controller: BTreeSet<ArtifactId> = report
+        let mut controller: BTreeSet<ArtifactId> = report
             .pointer("/controller/artifact")
             .filter(|id| !id.is_null())
             .map(|id| serde_json::from_value(id.clone()))
             .transpose()?
             .into_iter()
             .collect();
+        for team in ["red", "blue"] {
+            for field in ["controller", "evidenceReport"] {
+                if let Some(id) = report.pointer(&format!("/participants/{team}/{field}")) {
+                    controller.insert(serde_json::from_value(id.clone())?);
+                }
+            }
+        }
         if report["physical"].is_object() {
             match read(&parent.join("semantic-export.redb"), 128 * 1024 * 1024).await {
                 Ok(bytes) => {
@@ -502,6 +516,76 @@ where
                 }
             }
         }
+        // Trial films/maps remain independently granted members. The native
+        // semantic snapshot above contains the complete caller-owned batch.
+        for (id, video_kind, map_kind) in crate::recording::TRIAL_OUTPUTS {
+            let Some(index) = report["outputs"]["trials"]
+                .as_array()
+                .and_then(|rows| rows.iter().position(|row| row["trialId"] == id))
+            else {
+                continue;
+            };
+            for (field, kind, media, extension, limit) in [
+                (
+                    "video",
+                    video_kind,
+                    "video/mp4",
+                    "mp4",
+                    crate::recording::VIDEO_LIMIT,
+                ),
+                (
+                    "frameTimeMap",
+                    map_kind,
+                    "application/x-ndjson",
+                    "jsonl",
+                    crate::recording::FRAME_LIMIT,
+                ),
+            ] {
+                let bytes = read(&parent.join(format!("{kind}.{extension}")), limit).await;
+                let result = match bytes {
+                    Ok(bytes) => {
+                        ensure!(
+                            serde_json::to_value(digest(&bytes))?
+                                == report["outputs"]["trials"][index][field]["sha256"],
+                            "frozen trial evidence differs from stopped report"
+                        );
+                        let current = authorized(check, access).await?;
+                        Some(
+                            tokio::time::timeout_at(
+                                until,
+                                uploader.upload(&current, kind, media, bytes, controller.clone()),
+                            )
+                            .await
+                            .context("trial evidence publication deadline expired")?,
+                        )
+                    }
+                    Err(_) => None,
+                };
+                match result {
+                    Some(Ok(artifact)) => {
+                        report["outputs"]["trials"][index][field]["artifact"] = json!(artifact)
+                    }
+                    Some(Err(error)) => {
+                        authorized(check, access).await?;
+                        if !terminal_member_failure(&error) {
+                            return Err(error);
+                        }
+                        report["outputs"]["trials"][index]
+                            .as_object_mut()
+                            .context("trial outputs missing")?
+                            .remove(field);
+                        incomplete(&mut report, &format!("{id} {field} publication failed"))?;
+                    }
+                    None => {
+                        report["outputs"]["trials"][index]
+                            .as_object_mut()
+                            .context("trial outputs missing")?
+                            .remove(field);
+                        incomplete(&mut report, &format!("{id} frozen {field} unavailable"))?;
+                    }
+                }
+            }
+        }
         let bytes = serde_json::to_vec_pretty(&report)?;
         ensure!(
             bytes.len() <= REPORT_LIMIT,
@@ -519,6 +603,13 @@ where
     {
         derived.insert(serde_json::from_value(id.clone())?);
     }
+    for team in ["red", "blue"] {
+        for field in ["controller", "evidenceReport"] {
+            if let Some(id) = report.pointer(&format!("/participants/{team}/{field}")) {
+                derived.insert(serde_json::from_value(id.clone())?);
+            }
+        }
+    }
     for member in report["outputs"]
         .as_object()
         .context("report outputs missing")?
@@ -526,6 +617,13 @@ where
     {
         if let Some(id) = member.get("artifact") {
             derived.insert(serde_json::from_value(id.clone())?);
+        }
+    }
+    for trial in report["outputs"]["trials"].as_array().into_iter().flatten() {
+        for field in ["video", "frameTimeMap"] {
+            if let Some(id) = trial[field].get("artifact") {
+                derived.insert(serde_json::from_value(id.clone())?);
+            }
         }
     }
     let current = authorized(check, access).await?;
@@ -571,6 +669,13 @@ fn completed(id: ArtifactId, report: &Value) -> Result<Published> {
             .and_then(|member| member.get("artifact"))
         {
             members.push(serde_json::from_value(id.clone())?);
+        }
+    }
+    for trial in report["outputs"]["trials"].as_array().into_iter().flatten() {
+        for field in ["video", "frameTimeMap"] {
+            if let Some(id) = trial[field].get("artifact") {
+                members.push(serde_json::from_value(id.clone())?);
+            }
         }
     }
     Ok(Published {
@@ -960,6 +1065,81 @@ mod tests {
         assert_eq!(
             report["outputs"]["frameTimeMap"]["artifact"],
             json!(records["frame-map"].0)
+        );
+    }
+
+    #[tokio::test]
+    async fn paired_trial_members_retry_with_current_authority_and_keep_batch_snapshot_visibility()
+    {
+        let (dir, access, _) = fixture().await;
+        let mut report = ready(dir.path(), access.task).await.unwrap().unwrap();
+        let mut trials = Vec::new();
+        for (id, video, map) in crate::recording::TRIAL_OUTPUTS {
+            let movie = format!("synthetic compressed packets for {id}").into_bytes();
+            let frames = format!("synthetic frame metadata for {id}").into_bytes();
+            atomic(&dir.path().join(format!("{video}.mp4")), &movie)
+                .await
+                .unwrap();
+            atomic(&dir.path().join(format!("{map}.jsonl")), &frames)
+                .await
+                .unwrap();
+            trials.push(json!({"trialId":id,"video":{"sha256":digest(&movie)},"frameTimeMap":{"sha256":digest(&frames)}}));
+        }
+        report["outputs"]["trials"] = json!(trials);
+        report["physical"]["mission"]["semanticSnapshotVisibility"] =
+            json!("caller_owned_batch_all_four_live_refs");
+        atomic(
+            &dir.path().join(READY),
+            &serde_json::to_vec(&report).unwrap(),
+        )
+        .await
+        .unwrap();
+        let provider = Arc::new(Provider::default());
+        let first = Fake::new(provider.clone(), "first-current-owner");
+        *first.fail.lock().unwrap() = Some(("trial-0002-video", true));
+        assert!(
+            publish(
+                dir.path(),
+                &access,
+                &first,
+                || std::future::ready(Ok(access.clone())),
+                deadline()
+            )
+            .await
+            .is_err()
+        );
+        assert!(!dir.path().join(FINAL).exists());
+        let retry = Fake::new(provider.clone(), "retry-current-owner");
+        let completed = publish(
+            dir.path(),
+            &access,
+            &retry,
+            || std::future::ready(Ok(access.clone())),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        assert!(!completed.incomplete);
+        assert_eq!(completed.product.members.len(), 10);
+        let records = provider.records.lock().unwrap();
+        let retained: Value = serde_json::from_slice(&records["report"].1).unwrap();
+        assert_eq!(
+            retained["physical"]["mission"]["semanticSnapshotVisibility"],
+            "caller_owned_batch_all_four_live_refs"
+        );
+        for (index, (_, video, map)) in crate::recording::TRIAL_OUTPUTS.iter().enumerate() {
+            assert_eq!(
+                retained["outputs"]["trials"][index]["video"]["artifact"],
+                json!(records[video].0)
+            );
+            assert_eq!(
+                retained["outputs"]["trials"][index]["frameTimeMap"]["artifact"],
+                json!(records[map].0)
+            );
+        }
+        assert_eq!(
+            provider.calls.lock().unwrap().last().unwrap().kind,
+            "report"
         );
     }
 

@@ -652,3 +652,84 @@ remains available and `manifestMatchesPackage` records only precise pinned-manif
 geometry agreement, independently of a usable display name. This boolean is not
 a robot qualification status. Unproved package identity cannot satisfy match
 eligibility merely because the displayed model names agree.
+
+## Finite paired proximity-tag mission
+
+An ordinary `virtual_tag` scenario selects its exact stage, native Rhai package,
+two named participants and four declared trial seeds. The existing `run` Task
+owns admission, the single private worker, cancellation and evidence publication.
+It creates no game service, participant registry or alternate execution store.
+This first integration is a simulator-only proximity-tag check. Rhai selects
+bounded advance/hold/virtual-tag choices and scores accepted observations. It does
+not train targeting, expose physical hardware controls or tune impacts. Visible
+tag cues, Pillars occlusion and game-only recovery feedback remain a separate
+playable-game qualification, not a claim made by this proximity case.
+
+Each selected controller references an independently caller-readable ordinary
+locomotion report that completed the project gates. Admission requires exact
+selected model-package geometry and checkpoint identities plus the current
+runtime image manifest, not the historical Sim UI server revision. No mutable
+robot-level pass flag or compatibility registry replaces that evidence. Existing
+historical reports remain readable after releases. The evidence retains its own
+actual admitted environment. That environment need not equal the match court when
+the selected project eligibility rules accept it.
+
+Four independent native Axionomy live refs commit project-owned choices and
+ordered Red/Blue observations. One shared worker advances four isolated native
+worlds, two actual articulations per world on the same physical interval. No
+losing speculative semantic choice is sent to physics. Worker replies are fenced
+by invocation, trial ID, request sequence and start/end step. Rust retains both
+participants' outcomes and derived finite measurements. It applies both native
+observation exchanges atomically per trial and never owns game score or strategy.
+A cancelled or adverse batch retains every trial's last measured shared boundary,
+including participants that did not finish. The existing owned-child cleanup and
+current-caller evidence retention rules apply unchanged.
+
+The initial transport slice stops the shared batch on any physical adverse
+outcome. All native refs then record interruption, while the actual per-body
+flags identify which participant fell or left its court. A healthy sibling is
+interrupted by that batch boundary, never relabeled as having fallen. This
+limitation must remain visible in its report and review.
+
+Final mixed-outcome acceptance requires trial-specific cause/onset, terminal
+scoring and media boundaries. A trial that finishes or fails stops its own score
+and recording at its measured terminal, while healthy courts continue on the
+native shared clock. A caller cancellation interrupts all still-active trials.
+No semantic ref advances a terminal sibling, and remaining controller/clock
+steps are not presented as additional terminal-trial game work. This is a
+follow-up physical/semantic gate, not proved by the initial batch-stop fixtures.
+
+The private worker receives only frozen local assets, controller files and bounded
+body-velocity intervals. It receives no semantic store, database, Hub credentials,
+Rhai source evaluation or arbitrary executable. Every trial's camera uses the
+actual shared world, native selected-world visibility and the GPU-only recording
+pipeline. Exact per-frame trial/world/clock bindings and independent Artifact
+members remain necessary before individually readable trial films are published.
+The first transport qualification may explicitly report per-trial recording
+retention as incomplete. That is a component/server-mechanics boundary, not a
+complete match-media or viewer qualification.
+
+The semantic snapshot is one caller-owned batch product containing all four native
+live refs. Selecting a trial in the viewer does not hide the sibling refs in those
+same .redb bytes. It is shared as a unit. Each trial's movie and frame map are
+separate independently authorized Artifacts. The report names all native trial
+IDs/points and this batch visibility boundary explicitly. Run again reauthorizes
+the whole selected input closure and every referenced controller/evidence product.
+
+`inspect_history` selects a recorded trial head through its optional `trial`
+argument. Native `Engine::ancestor` supplies the actual per-step points, whose run
+IDs may change across steps. The selected trial never acquires a manufactured
+history by combining its final run ID with an earlier step. Inspection still
+authorizes the containing report and shared snapshot, not an imagined private
+slice of that database.
+
+After confirmed worker cleanup, Rust opens only the four fixed recording paths
+with bounded, non-following directory-relative reads. It checks each frame's
+trial/world, seeded reset, both selected model/controller identities, exact
+sampling clock and native singleton visibility evidence. Foreign or global
+geometry prevents that trial's film publication. Final observed poses must agree
+when they share the capture endpoint. Each validated movie/map is atomically
+frozen outside the worker subtree and then uploaded under the current caller
+with a distinct native idempotency key. Lost authority leaves the protected
+bytes retryable. The report is published last and explicitly lists any missing
+trial member. The ordinary report remains inspectable without a movie.

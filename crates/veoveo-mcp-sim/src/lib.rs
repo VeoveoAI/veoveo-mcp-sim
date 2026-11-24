@@ -5,6 +5,8 @@
 mod active;
 pub mod contract;
 #[cfg(feature = "engine")]
+pub mod game;
+#[cfg(feature = "engine")]
 pub mod mission;
 #[cfg(feature = "engine")]
 pub mod motion;
@@ -31,6 +33,8 @@ pub mod history;
 pub mod mcp;
 #[cfg(feature = "server")]
 mod playback;
+#[cfg(feature = "server")]
+mod prerequisite;
 #[cfg(feature = "server")]
 mod recording;
 #[cfg(feature = "server")]

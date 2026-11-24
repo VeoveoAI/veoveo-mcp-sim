@@ -23,14 +23,57 @@ pub async fn inspect(
     context: RequestContext<RoleServer>,
 ) -> Result<RunHistory, ToolError> {
     let artifacts = ArtifactClient::new(context.client()?, reqwest::Client::new());
-    let report = crate::runs::inspect(
+    let mut report = crate::runs::inspect(
         InspectRunRequest {
             report: request.report,
         },
         context,
     )
     .await?;
+    select_trial(&mut report.document, request.trial.as_deref())?;
     inspect_report(report, request.point, &artifacts).await
+}
+
+/// This modifies only a projection copy, choosing an actual recorded trial head.
+/// The original report/snapshot are retained together and expose the whole batch.
+pub(crate) fn trial_index(
+    document: &Value,
+    selected: Option<&str>,
+) -> Result<Option<usize>, ToolError> {
+    let Some(trials) = document["physical"]["mission"]["trials"].as_array() else {
+        if selected.is_some() {
+            return Err(refused("this simulation has no paired trial"));
+        }
+        return Ok(None);
+    };
+    if trials.len() != 4
+        || document["physical"]["mission"]["semanticSnapshotVisibility"]
+            != "caller_owned_batch_all_four_live_refs"
+    {
+        return Err(refused("paired semantic binding is incomplete"));
+    }
+    for (index, trial) in trials.iter().enumerate() {
+        if trial["trialId"] != format!("trial-{index:04}") {
+            return Err(refused("paired trial identity differs"));
+        }
+    }
+    let selected = selected.unwrap_or("trial-0000");
+    let index = trials
+        .iter()
+        .position(|trial| trial["trialId"] == selected)
+        .ok_or_else(|| refused("selected trial is not in this report"))?;
+    Ok(Some(index))
+}
+
+pub(crate) fn select_trial(document: &mut Value, selected: Option<&str>) -> Result<(), ToolError> {
+    let Some(index) = trial_index(document, selected)? else {
+        return Ok(());
+    };
+    let trial = &document["physical"]["mission"]["trials"][index];
+    let _: Point = serde_json::from_value(trial["point"].clone())
+        .map_err(|_| refused("trial has no recorded native point"))?;
+    document["physical"]["mission"]["point"] = trial["point"].clone();
+    Ok(())
 }
 
 pub(crate) async fn inspect_report(
@@ -142,7 +185,7 @@ fn project(
     let histories = axionomy_studio_api::histories(&engine, &package.name)
         .map_err(|_| anyhow::anyhow!("native history unavailable"))?;
     anyhow::ensure!(
-        histories.segments.len() <= MAX_STEPS as usize + 1,
+        histories.segments.len() <= 4 * (MAX_STEPS as usize + 1),
         "native history exceeds segment bound"
     );
     let belongs = histories.segments.iter().any(|segment| {
@@ -202,6 +245,37 @@ mod tests {
         json!({"executables":{"axionomyRevision":crate::facts::AXIONOMY_REVISION},
             "outputs":{"semanticSnapshot":{"artifact":"019a5b30-0000-7000-8000-000000000001","sha256":"ab".repeat(32)}},
             "physical":{"semanticSnapshotSha256":"ab".repeat(32),"mission":{"point":{"run":"run-00000000000000000000000000000001","step":2}}}})
+    }
+
+    #[test]
+    fn batch_trial_selection_uses_its_actual_recorded_head_without_hiding_siblings() {
+        let mut value = report();
+        let original = value["physical"]["mission"]["point"].clone();
+        value["physical"]["mission"]["semanticSnapshotVisibility"] =
+            json!("caller_owned_batch_all_four_live_refs");
+        value["physical"]["mission"]["trials"] = json!(
+            (0..4)
+                .map(|index| json!({
+                    "trialId":format!("trial-{index:04}"),
+                    "point":{"run":format!("run-{:032x}",index+1),"step":index+2}
+                }))
+                .collect::<Vec<_>>()
+        );
+        select_trial(&mut value, Some("trial-0003")).unwrap();
+        let (_, _, point) = binding(&value).unwrap();
+        assert_eq!(point.step, 5);
+        assert_ne!(value["physical"]["mission"]["point"], original);
+        assert_eq!(
+            value["physical"]["mission"]["trials"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert!(select_trial(&mut value, Some("trial-9999")).is_err());
+        let mut single = report();
+        assert!(select_trial(&mut single, Some("trial-0000")).is_err());
+        select_trial(&mut single, None).unwrap();
     }
 
     /// Synthetic economic fixture: proves native projection, not a physical simulation.

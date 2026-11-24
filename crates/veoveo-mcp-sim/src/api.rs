@@ -59,9 +59,26 @@ pub struct RunRequest {
     /// SHA-256 of the actual controller bytes, not the Artifact ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller_sha256: Option<Digest>,
+    /// Two selected simulator participants, each with exact controller and readable motion evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participants: Option<MatchParticipants>,
     /// Replay constraints from a retained report; any mismatch fails before physics.
     #[serde(default)]
     pub expected_runtime: Option<ExpectedRuntime>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MatchParticipants {
+    pub red: MatchController,
+    pub blue: MatchController,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MatchController {
+    pub controller: ArtifactId,
+    pub controller_sha256: Digest,
+    pub evidence_report: ArtifactId,
 }
 
 impl RunRequest {
@@ -149,6 +166,9 @@ pub struct RunInspection {
 #[veoveo_hub_sdk::tool(provider = SimProvider, output = RunHistory, name = "inspect_history")]
 pub struct InspectHistoryRequest {
     pub report: ArtifactId,
+    /// Native trial in a caller-owned paired batch. Omission selects its first recorded trial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<String>,
     /// Optional native point within the authorized snapshot's actual history tree.
     #[serde(default)]
     pub point: Option<String>,

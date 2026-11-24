@@ -12,6 +12,134 @@ const EVERY: u64 = 10;
 const FPS: u64 = 20;
 const MAX_STEPS: u64 = 240_000;
 
+pub(crate) const TRIAL_OUTPUTS: [(&str, &str, &str); 4] = [
+    ("trial-0000", "trial-0000-video", "trial-0000-frame-map"),
+    ("trial-0001", "trial-0001-video", "trial-0001-frame-map"),
+    ("trial-0002", "trial-0002-video", "trial-0002-frame-map"),
+    ("trial-0003", "trial-0003-video", "trial-0003-frame-map"),
+];
+
+/// Each independently readable movie must contain only its own native world.
+pub(crate) async fn freeze_pairs(
+    parent: &Path,
+    mission: &crate::game::GameBatchReport,
+    stopped: bool,
+) -> Value {
+    let mut trials = Vec::new();
+    for (index, (id, video_kind, map_kind)) in TRIAL_OUTPUTS.iter().enumerate() {
+        let result = async {
+            ensure!(stopped, "worker cleanup unconfirmed");
+            let root = parent.join("worker");
+            let capture: Value = serde_json::from_slice(
+                &read_worker_file(&root, &format!("recording/{id}/capture.json"), 128 * 1024).await?,
+            )?;
+            let frames = read_worker_file(&root, &format!("recording/{id}/frames.jsonl"), FRAME_LIMIT).await?;
+            validate_pair_map(&capture, &frames, mission, index)?;
+            let video = read_worker_file(&root, &format!("recording/{id}/live-camera.mp4"), VIDEO_LIMIT).await?;
+            validate_container(&video)?;
+            ensure!(capture.pointer("/encoder/compressedBytes").and_then(Value::as_u64)
+                .is_some_and(|bytes| bytes > 0 && bytes <= VIDEO_LIMIT as u64), "encoder byte evidence missing");
+            retention::atomic(&parent.join(format!("{video_kind}.mp4")), &video).await?;
+            retention::atomic(&parent.join(format!("{map_kind}.jsonl")), &frames).await?;
+            anyhow::Ok(json!({"trialId":id,"status":if capture["complete"] == true {"finalized"} else {"partial"},
+                "capture":capture,"videoSha256":digest(&video),"frameTimeMapSha256":digest(&frames)}))
+        }.await;
+        trials.push(result.unwrap_or_else(|_| {
+            tracing::warn!(phase="paired-recording-capture", trial=index, "native trial recording unavailable or inconsistent");
+            json!({"trialId":id,"status":"unavailable","reason":if stopped {"missing_or_inconsistent_native_capture"} else {"worker_cleanup_unconfirmed"}})
+        }));
+    }
+    json!({"status":if trials.iter().all(|trial| trial["status"] == "finalized") {"finalized"} else {"partial"},"trials":trials})
+}
+
+fn validate_pair_map(
+    capture: &Value,
+    bytes: &[u8],
+    mission: &crate::game::GameBatchReport,
+    index: usize,
+) -> Result<()> {
+    let ready = mission
+        .worker_inputs
+        .as_ref()
+        .context("paired readiness missing")?;
+    let trial = mission.trials.get(index).context("trial missing")?;
+    let native = &ready["membership"][index]["nativeWorld"];
+    let mut normalized = Vec::new();
+    let mut endpoint = None;
+    for line in std::str::from_utf8(bytes)?.lines() {
+        ensure!(line.len() <= 16 * 1024, "trial frame exceeds bound");
+        let mut row: Value = serde_json::from_str(line)?;
+        ensure!(
+            row["trialId"] == trial.trial_id
+                && &row["nativeWorld"] == native
+                && row["trialInitialization"] == ready["initial_conditions"][index]
+                && row["viewerAdditionalWorldOffsetM"] == json!([0.0, 0.0, 0.0]),
+            "trial frame identity differs"
+        );
+        let selection = &row["nativeRenderSelection"];
+        ensure!(
+            selection["visibleNativeWorlds"] == json!([native])
+                && integer(selection, "submittedOwnWorldShapes")? > 0
+                && integer(selection, "submittedForeignWorldShapes")? == 0
+                && integer(selection, "submittedGlobalShapes")? == 0,
+            "trial camera contains unselected geometry"
+        );
+        let members = row["participants"]
+            .as_array()
+            .filter(|rows| rows.len() == 2)
+            .context("trial frame participants missing")?;
+        let mut positions = [[0.; 3]; 2];
+        for (member, name) in ["red", "blue"].iter().enumerate() {
+            let body = &members[member];
+            ensure!(
+                body["name"] == *name
+                    && body["nativePrim"]
+                        == ready["initial_measurements"][index]["participants"][member]["nativePrim"]
+                    && body["robotUrdfSha256"] == ready["controllers"][name]["robotUrdfSha256"]
+                    && body["controllerSha256"] == ready["controllers"][name]["controllerSha256"],
+                "trial frame selected body differs"
+            );
+            positions[member] = vector(body, "positionTrialM")?;
+            vector::<3>(body, "positionWorldM")?;
+            vector::<3>(body, "linearVelocityMps")?;
+            let orientation = vector::<4>(body, "orientationWxyz")?;
+            ensure!(
+                (orientation.iter().map(|value| value * value).sum::<f64>() - 1.).abs() < 0.02,
+                "trial frame quaternion differs"
+            );
+        }
+        endpoint = Some(positions);
+        // Reuse the ordinary cadence/container telemetry contract. These are
+        // JSON subject coordinates only, never a pixel or regenerated image.
+        row["rootPositionM"] = serde_json::to_value(vector::<3>(&row, "cameraAnchorM")?)?;
+        row["rootOrientationWxyz"] = json!([1, 0, 0, 0]);
+        normalized.extend(serde_json::to_vec(&row)?);
+        normalized.push(b'\n');
+    }
+    validate_map(capture, &normalized, mission.physics_dt_ns, &[])?;
+    let actual = integer(capture, "actualPhysicsSteps")?;
+    let accepted = trial.completed_physics_steps.to_string().parse::<u64>()?;
+    ensure!(
+        accepted <= actual && actual <= 4800,
+        "trial capture contradicts accepted clock"
+    );
+    if actual == accepted
+        && integer(capture, "lastCapturedPhysicsStep")? == accepted
+        && let Some(last) = trial.observations.last()
+    {
+        let poses = endpoint.context("trial endpoint missing")?;
+        for (pose, body) in poses.iter().zip([&last.physical.red, &last.physical.blue]) {
+            ensure!(
+                pose.iter()
+                    .zip(body.position_m)
+                    .all(|(a, b)| (a - b).abs() < 1e-5),
+                "trial capture contradicts accepted body pose"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The child cannot reach this parent. Atomic copies precede READY and all upload.
 pub(crate) async fn freeze(parent: &Path, mission: &MissionEvidence, stopped: bool) -> Value {
     if !stopped {
@@ -281,6 +409,93 @@ fn validate_container(bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_frame_map_binds_native_world_geometry_seed_and_both_selected_bodies() {
+        use crate::game::{GameBatchReport, GameReport};
+        use axionomy::Quantity;
+        let point =
+            serde_json::from_value(json!({"run":"run-00000000000000000000000000000001","step":0}))
+                .unwrap();
+        let invocation = crate::InvocationId(uuid::Uuid::new_v4());
+        let init = json!({"trialId":"trial-0000","seed":17});
+        let contract =
+            json!({"robotUrdfSha256":"ab".repeat(32),"controllerSha256":"cd".repeat(32)});
+        let body = |name: &str| {
+            json!({"name":name,"nativePrim":format!("/World/envs/env_0/{name}"),
+            "positionTrialM":[0,0,0.32],"positionWorldM":[0,0,0.32],"orientationWxyz":[1,0,0,0],"linearVelocityMps":[0,0,0],
+            "robotUrdfSha256":"ab".repeat(32),"controllerSha256":"cd".repeat(32)})
+        };
+        let bodies = json!([body("red"), body("blue")]);
+        let mission = GameBatchReport {
+            invocation_id: invocation,
+            point,
+            status: crate::MissionStatus::Ready,
+            physics_dt_ns: 5_000_000,
+            completed_physics_steps: Quantity::ZERO,
+            trials: vec![GameReport {
+                invocation,
+                trial: 0,
+                trial_id: "trial-0000".into(),
+                seed: 17,
+                physics_dt_ns: 5_000_000,
+                point,
+                status: crate::MissionStatus::Ready,
+                red_score: Quantity::ZERO,
+                blue_score: Quantity::ZERO,
+                played_rounds: Quantity::ZERO,
+                completed_physics_steps: Quantity::ZERO,
+                observations: vec![],
+            }],
+            worker_inputs: Some(
+                json!({"membership":[{"nativeWorld":0}],"initial_conditions":[init],"initial_measurements":[{"participants":bodies}],"controllers":{"red":contract,"blue":contract}}),
+            ),
+            semantic_snapshot_visibility: "caller_owned_batch_all_four_live_refs",
+            shared_adverse_policy: "stop_all_trials_on_any_physical_adverse_outcome",
+            interruption_reason: None,
+            unreported_physical_tail_known: true,
+            last_measured_interval: None,
+        };
+        let capture = json!({"kind":"same-invocation-native-camera","nativeLiveModelState":true,"visualShapeLoading":true,
+            "renderer":"Newton ViewerGL headless EGL","geometryCudaInterop":"ALL","rawPixelHostTransfers":false,
+            "cpuVideoProcessing":false,"offlinePoseReanimation":false,"complete":true,"width":1280,"height":720,"fps":20,
+            "physicsDtNs":5000000,"actualPhysicsSteps":0,"lastCapturedPhysicsStep":0,"frames":1,"encoder":{"frames":1}});
+        let row = json!({"trialId":"trial-0000","nativeWorld":0,"trialInitialization":init,"participants":bodies,
+            "viewerAdditionalWorldOffsetM":[0.0,0.0,0.0],"nativeRenderSelection":{"visibleNativeWorlds":[0],"submittedOwnWorldShapes":128,"submittedForeignWorldShapes":0,"submittedGlobalShapes":0},
+            "frame":0,"physicsStep":0,"simulationTimeSeconds":0,"videoTimeSeconds":0,"terminalOffCadenceSample":false,
+            "cameraAnchorM":[0,0,0.32],"cameraPositionM":[5,-7,5],"cameraTargetM":[0,0,0.42],"cameraAndEncodeApiWallSeconds":0.1});
+        validate_pair_map(&capture, &serde_json::to_vec(&row).unwrap(), &mission, 0).unwrap();
+        for pointer in [
+            "/nativeRenderSelection/submittedForeignWorldShapes",
+            "/nativeRenderSelection/submittedGlobalShapes",
+            "/nativeWorld",
+            "/trialInitialization/seed",
+        ] {
+            let mut invalid = row.clone();
+            *invalid.pointer_mut(pointer).unwrap() = json!(1);
+            assert!(
+                validate_pair_map(
+                    &capture,
+                    &serde_json::to_vec(&invalid).unwrap(),
+                    &mission,
+                    0
+                )
+                .is_err(),
+                "{pointer}"
+            );
+        }
+        let mut invalid = row;
+        invalid["participants"][1]["controllerSha256"] = json!("ef".repeat(32));
+        assert!(
+            validate_pair_map(
+                &capture,
+                &serde_json::to_vec(&invalid).unwrap(),
+                &mission,
+                0
+            )
+            .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn known_output_reads_reject_links_directories_and_oversize_files() {

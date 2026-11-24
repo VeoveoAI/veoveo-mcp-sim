@@ -54,6 +54,8 @@ fn admission_error(error: anyhow::Error) -> McpError {
         McpError::invalid_params(crate::admission::SourceUnavailable.to_string(), None)
     } else if error.is::<crate::admission::UnadmittedInput>() {
         McpError::invalid_params(crate::admission::UnadmittedInput.to_string(), None)
+    } else if error.is::<crate::prerequisite::EvidenceUnavailable>() {
+        McpError::invalid_params(crate::prerequisite::EvidenceUnavailable.to_string(), None)
     } else if error.is::<crate::work::ExecutionUnavailable>() {
         McpError::internal_error(crate::work::ExecutionUnavailable.to_string(), None)
     } else {

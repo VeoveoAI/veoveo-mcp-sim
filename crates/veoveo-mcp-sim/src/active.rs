@@ -15,6 +15,7 @@ pub(crate) enum ActiveMission {
     Navigation(Mission),
     Motion(MotionMission),
     Training(TrainingMission),
+    Game(Box<crate::game::GameBatch>),
 }
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
@@ -22,6 +23,7 @@ pub enum MissionEvidence {
     Navigation(Box<MissionReport>),
     Motion(MotionReport),
     Training(TrainingReport),
+    Game(Box<crate::game::GameBatchReport>),
 }
 impl MissionEvidence {
     pub fn status(&self) -> MissionStatus {
@@ -29,6 +31,7 @@ impl MissionEvidence {
             Self::Navigation(r) => r.status,
             Self::Motion(r) => r.status,
             Self::Training(r) => r.status,
+            Self::Game(r) => r.status,
         }
     }
     pub fn recording(&self) -> (u64, Vec<(u64, [f64; 3])>) {
@@ -40,7 +43,7 @@ impl MissionEvidence {
                     .map(|o| (o.completed_physics_steps, o.position_m))
                     .collect(),
             ),
-            Self::Training(_) => (0, Vec::new()),
+            Self::Training(_) | Self::Game(_) => (0, Vec::new()),
             Self::Motion(r) => (
                 r.physics_dt_ns,
                 r.observations
@@ -60,6 +63,38 @@ impl ActiveMission {
         inputs: &Inputs,
     ) -> Result<Self, MissionError> {
         match physical {
+            PhysicalSpec::Pair(pair) => Ok(Self::Game(Box::new(crate::game::GameBatch::create(
+                files,
+                store,
+                invocation,
+                pair.world.clone(),
+                PairParticipants {
+                    red: pair
+                        .evidence
+                        .red
+                        .selected_robot
+                        .asset
+                        .sha256
+                        .as_str()
+                        .into(),
+                    blue: pair
+                        .evidence
+                        .blue
+                        .selected_robot
+                        .asset
+                        .sha256
+                        .as_str()
+                        .into(),
+                },
+                PairParticipants {
+                    red: pair.controllers.red.as_str().into(),
+                    blue: pair.controllers.blue.as_str().into(),
+                },
+                PairParticipants {
+                    red: pair.evidence.red.final_observation.clone(),
+                    blue: pair.evidence.blue.final_observation.clone(),
+                },
+            )?))),
             PhysicalSpec::World(world) => match world.control_mode {
                 ControlMode::WaypointNavigation => Ok(Self::Navigation(Mission::create(
                     files,
@@ -104,6 +139,7 @@ impl ActiveMission {
             Self::Navigation(m) => m.initialize(),
             Self::Motion(m) => m.initialize(),
             Self::Training(m) => m.initialize(),
+            Self::Game(m) => m.initialize(),
         }
     }
     pub fn ready(&mut self, reply: WorkerOutput) -> Result<(), MissionError> {
@@ -111,13 +147,15 @@ impl ActiveMission {
             Self::Navigation(m) => m.ready(reply),
             Self::Motion(m) => m.ready(reply),
             Self::Training(m) => m.ready(reply),
+            Self::Game(m) => m.ready(reply),
         }
     }
-    pub fn request(&mut self, max: u64) -> Result<WorkerInput, MissionError> {
+    pub fn request(&mut self, max: u64) -> Result<Option<WorkerInput>, MissionError> {
         match self {
-            Self::Navigation(m) => m.request(max),
-            Self::Motion(m) => m.request(max),
-            Self::Training(m) => m.request(max),
+            Self::Navigation(m) => m.request(max).map(Some),
+            Self::Motion(m) => m.request(max).map(Some),
+            Self::Training(m) => m.request(max).map(Some),
+            Self::Game(m) => m.request(max),
         }
     }
     pub fn accept(&mut self, reply: WorkerOutput) -> Result<Point, MissionError> {
@@ -125,6 +163,7 @@ impl ActiveMission {
             Self::Navigation(m) => m.accept(reply),
             Self::Motion(m) => m.accept(reply),
             Self::Training(m) => m.accept(reply),
+            Self::Game(m) => m.accept(reply),
         }
     }
     pub fn cancel_command(&self) -> Option<WorkerInput> {
@@ -132,6 +171,7 @@ impl ActiveMission {
             Self::Navigation(m) => m.cancel_command(),
             Self::Motion(m) => m.cancel_command(),
             Self::Training(m) => m.cancel_command(),
+            Self::Game(m) => m.cancel_command(),
         }
     }
     pub fn cancelled(&mut self) -> Result<Point, MissionError> {
@@ -139,6 +179,7 @@ impl ActiveMission {
             Self::Navigation(m) => m.cancelled(),
             Self::Motion(m) => m.cancelled(),
             Self::Training(m) => m.cancelled(),
+            Self::Game(m) => m.halt("cancelled"),
         }
     }
     pub fn interrupted(&mut self) -> Result<Point, MissionError> {
@@ -146,6 +187,7 @@ impl ActiveMission {
             Self::Navigation(m) => m.interrupted(),
             Self::Motion(m) => m.interrupted(),
             Self::Training(m) => m.interrupted(),
+            Self::Game(m) => m.halt("interrupted"),
         }
     }
     pub fn report(&self) -> Result<MissionEvidence, MissionError> {
@@ -153,6 +195,7 @@ impl ActiveMission {
             Self::Navigation(m) => Ok(MissionEvidence::Navigation(Box::new(m.report()?))),
             Self::Motion(m) => Ok(MissionEvidence::Motion(m.report()?)),
             Self::Training(m) => Ok(MissionEvidence::Training(m.report()?)),
+            Self::Game(m) => Ok(MissionEvidence::Game(Box::new(m.report()?))),
         }
     }
     pub fn export_semantic_snapshot(&self, path: &Path) -> Result<Vec<u8>, MissionError> {
@@ -160,6 +203,7 @@ impl ActiveMission {
             Self::Navigation(m) => m.export_semantic_snapshot(path),
             Self::Motion(m) => m.export(path),
             Self::Training(m) => m.export(path),
+            Self::Game(m) => m.export(path),
         }
     }
 }

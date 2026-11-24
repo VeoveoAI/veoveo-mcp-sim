@@ -1,6 +1,6 @@
 ---
 name: run-mission
-description: Run and inspect one finite Go2 station-visitation mission.
+description: Run and inspect a finite project-defined simulation and its retained evidence.
 ---
 
 Call `sim__run` with native MCP Task support. Name the caller-readable Bioma source
@@ -36,3 +36,28 @@ native semantic history and `outputs.checkpoint` Artifact. A finished learner is
 a candidate checkpoint, not a passed locomotion test. Evaluate that controller
 in a separate ordinary `body_velocity` simulation. Cancellation and retention
 retry use the same native Task methods as other runs.
+
+For a `virtual_tag` scenario, omit the single-controller fields and supply
+`participants.red` and `participants.blue`. Each contains `controller`,
+`controllerSha256` and `evidenceReport`: a caller-readable ordinary completed
+motion run of that exact selected model/checkpoint on the installed runtime
+manifest. The project evaluates its `eligible` predicate on the retained measured
+body state. The evidence retains its own actual world, which need not be the
+match court when the project accepts it. An old report without precise selected
+geometry or with another worker image remains reviewable but cannot satisfy this
+first exact-image proof. The paired runtime currently supports its trusted Go2
+binding only.
+
+The finite proximity-tag integration advances four source-seeded native worlds,
+two participants per world. Each trial has its own native ref, observed rounds
+and project scores. The initial physical adverse policy stops the shared batch;
+healthy siblings are interrupted, not declared fallen. Trial-specific continued
+play after a neighbor ends is a separate qualification gate. Inspect the actual
+per-body observations and the report's policy before interpreting the result.
+
+`sim__inspect_history` accepts `trial: "trial-0000"` through `"trial-0003"` to
+select the corresponding recorded native head. Use its actual ancestor point
+identities for earlier events. The semantic snapshot contains all four refs and
+is shared as a whole. Each trial's video and frame map in `outputs.trials` is a
+separate Artifact requiring its own current read grant. Missing recordings never
+become inferred movies or successful capture claims.

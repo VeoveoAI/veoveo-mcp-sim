@@ -112,8 +112,13 @@ pub struct Inputs {
 #[serde(rename_all = "camelCase")]
 pub struct SelectedInputs {
     pub scenario: InputFile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission_name: Option<String>,
     pub mission: InputFile,
-    pub robot: SelectedRobot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robot: Option<SelectedRobot>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub participants: std::collections::BTreeMap<String, SelectedRobot>,
     pub scene: Option<InputFile>,
 }
 
@@ -164,6 +169,7 @@ enum Scenario {
     WaypointNavigation(WorldScenario),
     BodyVelocity(WorldScenario),
     TrainVelocity(TrainingScenario),
+    VirtualTag(PairScenario),
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -184,6 +190,36 @@ struct WorldScenario {
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PairScenario {
+    #[serde(default)]
+    display_name: Option<String>,
+    scene: String,
+    mission_package: String,
+    participants: Vec<SourceParticipant>,
+    physics_dt_ns: u64,
+    policy_decimation: u32,
+    seed: u64,
+    trial_seeds: [u64; 4],
+    spawn_yaw_jitter_degrees: f64,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceParticipant {
+    team: String,
+    robot_asset: String,
+    robot_prim: String,
+    spawn_prim: String,
+}
+#[derive(Debug, Clone)]
+pub struct PairPhysical {
+    pub world: PairWorldSpec,
+    pub controllers: PairParticipants<crate::api::Digest>,
+    pub sizes: PairParticipants<u64>,
+    pub evidence: PairParticipants<crate::prerequisite::MotionEvidence>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TrainingScenario {
     mission_package: String,
     robot_asset: String,
@@ -200,12 +236,13 @@ struct TrainingBudget {
 pub enum PhysicalSpec {
     World(WorldSpec),
     Training(TrainingSpec),
+    Pair(Box<PairPhysical>),
 }
 impl PhysicalSpec {
     pub fn checkpoint(&self) -> Option<&Path> {
         match self {
             Self::World(w) => Some(&w.controller_checkpoint_path),
-            Self::Training(_) => None,
+            Self::Training(_) | Self::Pair(_) => None,
         }
     }
 }
@@ -231,6 +268,7 @@ fn parse_scenario(bytes: &[u8]) -> Result<Scenario> {
         }
         Some("body_velocity") => Ok(Scenario::BodyVelocity(serde_json::from_value(value)?)),
         Some("train_velocity") => Ok(Scenario::TrainVelocity(serde_json::from_value(value)?)),
+        Some("virtual_tag") => Ok(Scenario::VirtualTag(serde_json::from_value(value)?)),
         _ => anyhow::bail!("unsupported ordinary simulation control capability"),
     }
 }
@@ -458,12 +496,41 @@ impl Reader {
         })
     }
 
+    async fn download_checkpoint(
+        &self,
+        id: veoveo_mcp_artifact::contract::ArtifactId,
+        sha: &Digest,
+    ) -> Result<Vec<u8>> {
+        let downloaded = ArtifactClient::new(self.caller.clone(), self.http.clone())
+            .download(id)
+            .await?;
+        ensure!(
+            downloaded
+                .length
+                .is_none_or(|size| size <= MAX_CHECKPOINT_BYTES),
+            "controller exceeds byte bound"
+        );
+        let mut bytes = Vec::new();
+        downloaded
+            .body
+            .into_reader()
+            .take(MAX_CHECKPOINT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        ensure!(
+            bytes.len() as u64 <= MAX_CHECKPOINT_BYTES && digest(&bytes) == *sha,
+            "controller digest or size mismatch"
+        );
+        Ok(bytes)
+    }
+
     /// Resolve aliases only here. All subsequent reads use exact revisions.
     pub async fn materialize(
         &self,
         request: &RunRequest,
         root: &Path,
         expected: Option<&Inputs>,
+        runtime: &crate::facts::RuntimeFacts,
     ) -> Result<Materialized> {
         selector_pin(&request.revision)?;
         let selected = expected.map_or_else(
@@ -607,9 +674,143 @@ impl Reader {
         )?;
         let selection = selected_inputs(root, &files, request.scenario_path(), &scenario).await?;
         let (physical, mission_package, max_steps, checkpoint) = match scenario {
-            Scenario::TrainVelocity(scenario) => {
+            Scenario::VirtualTag(scenario) => {
+                if !runtime
+                    .worker
+                    .worker_files_sha256
+                    .contains_key("veoveo_runtime_sim/paired_worker.py")
+                {
+                    return Err(crate::prerequisite::EvidenceUnavailable.into());
+                }
                 ensure!(
                     request.controller.is_none() && request.controller_sha256.is_none(),
+                    "paired controllers must be participant-bound"
+                );
+                let requested = request
+                    .participants
+                    .as_ref()
+                    .context("paired participant controllers/evidence are required")?;
+                ensure!(
+                    scenario.physics_dt_ns == 5_000_000
+                        && scenario.policy_decimation == 4
+                        && scenario.seed <= i32::MAX as u64
+                        && scenario
+                            .trial_seeds
+                            .iter()
+                            .all(|seed| *seed <= i32::MAX as u64)
+                        && scenario.spawn_yaw_jitter_degrees.is_finite()
+                        && (0.0..=5.0).contains(&scenario.spawn_yaw_jitter_degrees),
+                    "paired native timing or seed contract differs"
+                );
+                let source = |name: &str| {
+                    scenario
+                        .participants
+                        .iter()
+                        .find(|member| member.team == name)
+                        .context("paired participant missing")
+                };
+                let red = source("red")?;
+                let blue = source("blue")?;
+                ensure!(
+                    red.robot_prim != blue.robot_prim
+                        && red.spawn_prim != blue.spawn_prim
+                        && [
+                            &red.robot_prim,
+                            &blue.robot_prim,
+                            &red.spawn_prim,
+                            &blue.spawn_prim
+                        ]
+                        .iter()
+                        .all(|prim| prim.starts_with("/World/") && !prim.contains("..")),
+                    "paired participant prims must be distinct native World paths"
+                );
+                let artifacts = ArtifactClient::new(self.caller.clone(), self.http.clone());
+                let (red_proof, blue_proof) = tokio::join!(
+                    crate::prerequisite::read(
+                        &artifacts,
+                        &requested.red,
+                        selection
+                            .participants
+                            .get("red")
+                            .context("red model missing")?,
+                        runtime
+                    ),
+                    crate::prerequisite::read(
+                        &artifacts,
+                        &requested.blue,
+                        selection
+                            .participants
+                            .get("blue")
+                            .context("blue model missing")?,
+                        runtime
+                    )
+                );
+                let evidence = PairParticipants {
+                    red: red_proof?,
+                    blue: blue_proof?,
+                };
+                let (red_bytes, blue_bytes) = tokio::try_join!(
+                    self.download_checkpoint(
+                        requested.red.controller,
+                        &requested.red.controller_sha256
+                    ),
+                    self.download_checkpoint(
+                        requested.blue.controller,
+                        &requested.blue.controller_sha256
+                    )
+                )?;
+                let directory = root.join(".runtime");
+                tokio::fs::create_dir_all(&directory).await?;
+                let red_checkpoint = directory.join("red-controller.pt");
+                let blue_checkpoint = directory.join("blue-controller.pt");
+                tokio::fs::write(&red_checkpoint, &red_bytes).await?;
+                tokio::fs::write(&blue_checkpoint, &blue_bytes).await?;
+                let member =
+                    |source: &SourceParticipant, checkpoint| -> Result<PairParticipantSpec> {
+                        Ok(PairParticipantSpec {
+                            robot_asset_path: selected_file(root, &files, &source.robot_asset)?,
+                            controller_checkpoint_path: checkpoint,
+                            robot_prim: source.robot_prim.clone(),
+                            spawn_prim: source.spawn_prim.clone(),
+                        })
+                    };
+                let world = PairWorldSpec {
+                    stage_path: selected_file(root, &files, &scenario.scene)?,
+                    input_root: root.to_owned(),
+                    participants: PairParticipants {
+                        red: member(red, red_checkpoint)?,
+                        blue: member(blue, blue_checkpoint)?,
+                    },
+                    trial_seeds: scenario.trial_seeds,
+                    spawn_yaw_jitter_degrees: scenario.spawn_yaw_jitter_degrees,
+                    seed: scenario.seed,
+                    physics_dt_ns: scenario.physics_dt_ns,
+                    policy_decimation: scenario.policy_decimation,
+                };
+                let physical = PairPhysical {
+                    world,
+                    controllers: PairParticipants {
+                        red: requested.red.controller_sha256.clone(),
+                        blue: requested.blue.controller_sha256.clone(),
+                    },
+                    sizes: PairParticipants {
+                        red: red_bytes.len() as u64,
+                        blue: blue_bytes.len() as u64,
+                    },
+                    evidence,
+                };
+                (
+                    PhysicalSpec::Pair(Box::new(physical)),
+                    selected_package(root, &files, &scenario.mission_package)?,
+                    400,
+                    None,
+                )
+            }
+            Scenario::TrainVelocity(scenario) => {
+                ensure!(
+                    request.participants.is_none()
+                        && request.controller.is_none()
+                        && request.controller_sha256.is_none(),
                     "from-scratch training does not accept an input controller"
                 );
                 ensure!(
@@ -639,6 +840,10 @@ impl Reader {
                     Scenario::BodyVelocity(s) => (ControlMode::BodyVelocity, s),
                     _ => unreachable!(),
                 };
+                ensure!(
+                    request.participants.is_none(),
+                    "single-robot simulation does not accept paired participant bindings"
+                );
                 let controller = request
                     .controller
                     .context("this simulation requires a controller Artifact")?;
@@ -722,27 +927,17 @@ impl Reader {
     }
 }
 
-async fn selected_inputs(
+async fn selected_robot(
     root: &Path,
     files: &[InputFile],
-    scenario_path: &str,
-    scenario: &Scenario,
-) -> Result<SelectedInputs> {
-    let (robot_path, mission_path, scene_path) = match scenario {
-        Scenario::TrainVelocity(s) => (&s.robot_asset, &s.mission_package, None),
-        Scenario::WaypointNavigation(s) | Scenario::BodyVelocity(s) => {
-            (&s.robot_asset, &s.mission_package, Some(s.scene.as_str()))
-        }
-    };
-    let recorded = |path: &str| -> Result<InputFile> {
-        selected_file(root, files, path)?;
-        files
-            .iter()
-            .find(|file| file.logical_path == path)
-            .cloned()
-            .context("selected input is absent from admitted files")
-    };
-    let robot = recorded(robot_path)?;
+    robot_path: &str,
+) -> Result<SelectedRobot> {
+    selected_file(root, files, robot_path)?;
+    let robot = files
+        .iter()
+        .find(|file| file.logical_path == robot_path)
+        .cloned()
+        .context("selected robot missing")?;
     let manifest = robot
         .logical_path
         .rsplit_once("/urdf/")
@@ -754,31 +949,93 @@ async fn selected_inputs(
         .cloned();
     let bytes = match &manifest {
         Some(file) if file.size <= 128 * 1024 => {
-            Some(tokio::fs::read(selected_file(root, files, &file.logical_path)?).await?)
+            tokio::fs::read(selected_file(root, files, &file.logical_path)?)
+                .await
+                .ok()
         }
         _ => None,
     };
-    let (display_name, package_files, manifest_matches_package) =
+    let (name, package_files, manifest_matches_package) =
         crate::assets::admitted_model(&robot, files, bytes.as_deref())?;
-    let name = display_name.unwrap_or_else(|| {
-        robot
-            .source_path
-            .rsplit('/')
-            .next()
-            .unwrap_or("Selected URDF")
-            .to_owned()
-    });
+    Ok(SelectedRobot {
+        name: name.unwrap_or_else(|| {
+            robot
+                .source_path
+                .rsplit('/')
+                .next()
+                .unwrap_or("Selected URDF")
+                .to_owned()
+        }),
+        asset: robot,
+        package_files,
+        source_manifest: manifest,
+        manifest_matches_package,
+    })
+}
+async fn selected_inputs(
+    root: &Path,
+    files: &[InputFile],
+    scenario_path: &str,
+    scenario: &Scenario,
+) -> Result<SelectedInputs> {
+    let recorded = |path: &str| -> Result<InputFile> {
+        selected_file(root, files, path)?;
+        files
+            .iter()
+            .find(|file| file.logical_path == path)
+            .cloned()
+            .context("selected input missing")
+    };
+    let (robot, participants, mission, scene) = match scenario {
+        Scenario::VirtualTag(s) => {
+            ensure!(
+                s.participants.len() == 2,
+                "paired source requires two participants"
+            );
+            let mut participants = std::collections::BTreeMap::new();
+            for member in &s.participants {
+                ensure!(
+                    matches!(member.team.as_str(), "red" | "blue")
+                        && !participants.contains_key(&member.team),
+                    "paired team names must be distinct red/blue"
+                );
+                participants.insert(
+                    member.team.clone(),
+                    selected_robot(root, files, &member.robot_asset).await?,
+                );
+            }
+            (
+                None,
+                participants,
+                s.mission_package.as_str(),
+                Some(s.scene.as_str()),
+            )
+        }
+        Scenario::TrainVelocity(s) => (
+            Some(selected_robot(root, files, &s.robot_asset).await?),
+            Default::default(),
+            s.mission_package.as_str(),
+            None,
+        ),
+        Scenario::WaypointNavigation(s) | Scenario::BodyVelocity(s) => (
+            Some(selected_robot(root, files, &s.robot_asset).await?),
+            Default::default(),
+            s.mission_package.as_str(),
+            Some(s.scene.as_str()),
+        ),
+    };
     Ok(SelectedInputs {
         scenario: recorded(scenario_path)?,
-        mission: recorded(&format!("{mission_path}/package.rhai"))?,
-        robot: SelectedRobot {
-            name,
-            asset: robot,
-            package_files,
-            source_manifest: manifest,
-            manifest_matches_package,
+        mission_name: match scenario {
+            Scenario::VirtualTag(s) => s.display_name.clone().filter(|name| {
+                !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
+            }),
+            _ => None,
         },
-        scene: scene_path.map(recorded).transpose()?,
+        mission: recorded(&format!("{mission}/package.rhai"))?,
+        robot,
+        participants,
+        scene: scene.map(recorded).transpose()?,
     })
 }
 
@@ -899,6 +1156,19 @@ async fn verify_controller(
 
 /// Checks inputs before launch and after confirmed owned-leader reap. This checks
 /// current bounded files, not whether unenumerated descendants were terminated.
+pub(crate) async fn verify_checkpoint(
+    root: &Path,
+    path: &Path,
+    size: u64,
+    expected: &Digest,
+) -> Result<()> {
+    ensure!(
+        verify_file(root, path, size, MAX_CHECKPOINT_BYTES).await? == *expected,
+        "paired controller bytes changed"
+    );
+    Ok(())
+}
+
 pub(crate) async fn verify_file(
     root: &Path,
     relative: &Path,
@@ -995,11 +1265,11 @@ mod tests {
         let selected = selected_inputs(root.path(), &files, "scenarios/train-a1.json", &scenario)
             .await
             .unwrap();
-        assert_eq!(selected.robot.name, "a1.urdf");
-        assert_eq!(selected.robot.asset, files[2]);
-        assert_eq!(selected.robot.package_files, files[2..4]);
+        assert_eq!(selected.robot.as_ref().unwrap().name, "a1.urdf");
+        assert_eq!(selected.robot.as_ref().unwrap().asset, files[2]);
+        assert_eq!(selected.robot.as_ref().unwrap().package_files, files[2..4]);
         assert!(selected.scene.is_none());
-        assert!(selected.robot.source_manifest.is_none());
+        assert!(selected.robot.as_ref().unwrap().source_manifest.is_none());
         assert_eq!(selected.mission, files[1]);
         assert_eq!(selected.scenario, files[0]);
         assert!(

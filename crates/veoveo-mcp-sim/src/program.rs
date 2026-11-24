@@ -22,6 +22,29 @@ impl Program {
         invocation: InvocationId,
         seed: u64,
     ) -> Result<Self, MissionError> {
+        Self::create_with_trial(files, store, invocation, seed, None)
+    }
+
+    pub fn create_trial(
+        files: &source::SourceFiles,
+        store: Store,
+        invocation: InvocationId,
+        seed: u64,
+        trial: u8,
+    ) -> Result<Self, MissionError> {
+        if trial >= 4 {
+            return Err(MissionError::UnsupportedRequest);
+        }
+        Self::create_with_trial(files, store, invocation, seed, Some(trial))
+    }
+
+    fn create_with_trial(
+        files: &source::SourceFiles,
+        store: Store,
+        invocation: InvocationId,
+        seed: u64,
+        trial: Option<u8>,
+    ) -> Result<Self, MissionError> {
         let built = source::build(files)?;
         built.export(&store)?;
         let package = built.name;
@@ -34,7 +57,8 @@ impl Program {
             .parse()
             .map_err(|_| MissionError::UnsupportedRequest)?;
         let at = engine.referred(&start)?;
-        let live: RefPath = format!("{package}/live/{}", invocation.0.simple())
+        let suffix = trial.map_or_else(String::new, |trial| format!("/trial-{trial:04}"));
+        let live: RefPath = format!("{package}/live/{}{suffix}", invocation.0.simple())
             .parse()
             .map_err(|_| MissionError::UnsupportedRequest)?;
         engine.refer(&live, at)?;
@@ -101,15 +125,49 @@ impl Program {
         })
     }
 
+    pub fn paired_commands<T: for<'de> serde::Deserialize<'de>>(&self) -> Result<T, MissionError> {
+        let command: rhai::Map = self
+            .engine
+            .call(&self.script, "commands", (self.state()?,))?;
+        rhai::serde::from_dynamic(&rhai::Dynamic::from_map(command))
+            .map_err(|_| MissionError::UnsupportedRequest)
+    }
+
+    pub fn eligible(
+        &self,
+        body_up_z: f64,
+        height_m: f64,
+        fell: bool,
+        out_of_bounds: bool,
+    ) -> Result<bool, MissionError> {
+        Ok(self.engine.call(
+            &self.script,
+            "eligible",
+            (body_up_z, height_m, fell, out_of_bounds),
+        )?)
+    }
+
+    pub fn quantity(&self, function: &str) -> Result<Quantity, MissionError> {
+        Ok(self.engine.call(&self.script, function, (self.state()?,))?)
+    }
+
     pub fn commit(
         &self,
         expected: Point,
         exchange: paths::Exchange,
     ) -> Result<Point, MissionError> {
+        self.commit_ordered(expected, &[exchange])
+    }
+
+    pub fn commit_ordered(
+        &self,
+        expected: Point,
+        exchanges: &[paths::Exchange],
+    ) -> Result<Point, MissionError> {
         if self.point()? != expected {
             return Err(MissionError::SemanticFence);
         }
-        let point = self.engine.apply(expected, &[exchange])?;
+        let point = self.engine.apply(expected, exchanges)?;
         self.engine.advance(&self.live, expected, point)?;
         Ok(point)
     }

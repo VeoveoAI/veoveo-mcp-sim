@@ -186,6 +186,84 @@ pub struct TrainingObservation {
     pub diagnostic: Option<String>,
 }
 
+/// Four native shared-world trials, using only frozen private file inputs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairWorldSpec {
+    pub stage_path: PathBuf,
+    pub input_root: PathBuf,
+    pub participants: PairParticipants<PairParticipantSpec>,
+    pub trial_seeds: [u64; 4],
+    pub spawn_yaw_jitter_degrees: f64,
+    pub seed: u64,
+    pub physics_dt_ns: u64,
+    pub policy_decimation: u32,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairParticipants<T> {
+    pub red: T,
+    pub blue: T,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairParticipantSpec {
+    pub robot_asset_path: PathBuf,
+    pub controller_checkpoint_path: PathBuf,
+    pub robot_prim: String,
+    pub spawn_prim: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairInterval {
+    pub start_physics_step: u64,
+    pub max_physics_steps: u64,
+    pub trials: [PairTrialCommand; 4],
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairTrialCommand {
+    pub trial_id: String,
+    pub round: u64,
+    pub red: [f64; 3],
+    pub blue: [f64; 3],
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairBodyMeasurement {
+    pub start_position_m: [f64; 3],
+    pub start_orientation_wxyz: [f64; 4],
+    pub position_m: [f64; 3],
+    pub orientation_wxyz: [f64; 4],
+    pub linear_velocity_mps: [f64; 3],
+    pub fell: bool,
+    pub out_of_bounds: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairIntervalOutcome {
+    Completed,
+    Cancelled,
+    Interrupted,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairTrialMeasurement {
+    pub trial_id: String,
+    pub round: u64,
+    pub red: PairBodyMeasurement,
+    pub blue: PairBodyMeasurement,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairBatchMeasurement {
+    pub sequence: Sequence,
+    pub start_physics_step: u64,
+    pub end_physics_step: u64,
+    pub outcome: PairIntervalOutcome,
+    pub trials: [PairTrialMeasurement; 4],
+}
+
 /// One JSON object per line. No credentials, source code or economic store cross IPC.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -198,6 +276,13 @@ pub struct WorkerInput {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerCommand {
+    InitializePairs {
+        pair: Box<PairWorldSpec>,
+    },
+    AdvancePairs {
+        sequence: Sequence,
+        interval: Box<PairInterval>,
+    },
     Initialize {
         world: Box<WorldSpec>,
     },
@@ -305,6 +390,12 @@ pub struct WorkerOutput {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerEvent {
+    PairsReady {
+        inputs: serde_json::Value,
+    },
+    PairsObserved {
+        observation: Box<PairBatchMeasurement>,
+    },
     TrainingReady {
         inputs: serde_json::Value,
     },
@@ -344,6 +435,8 @@ impl<'de> Deserialize<'de> for WorkerCommand {
         #[derive(Deserialize)]
         #[serde(rename_all = "snake_case")]
         enum Kind {
+            InitializePairs,
+            AdvancePairs,
             Initialize,
             InitializeTraining,
             Train,
@@ -360,6 +453,10 @@ impl<'de> Deserialize<'de> for WorkerCommand {
             #[serde(default)]
             world: Presence<Box<WorldSpec>>,
             #[serde(default)]
+            pair: Presence<Box<PairWorldSpec>>,
+            #[serde(default)]
+            interval: Presence<Box<PairInterval>>,
+            #[serde(default)]
             training: Presence<Box<TrainingSpec>>,
             #[serde(default)]
             sequence: Presence<Sequence>,
@@ -375,7 +472,33 @@ impl<'de> Deserialize<'de> for WorkerCommand {
         use Presence::{Absent, Present};
         match Wire::deserialize(deserializer)? {
             Wire {
+                kind: Kind::InitializePairs,
+                pair: Present(pair),
+                interval: Absent,
+                world: Absent,
+                training: Absent,
+                sequence: Absent,
+                waypoint: Absent,
+                max_physics_steps: Absent,
+                action: Absent,
+                velocity_mps_radps: Absent,
+            } => Ok(Self::InitializePairs { pair }),
+            Wire {
+                kind: Kind::AdvancePairs,
+                pair: Absent,
+                interval: Present(interval),
+                world: Absent,
+                training: Absent,
+                sequence: Present(sequence),
+                waypoint: Absent,
+                max_physics_steps: Absent,
+                action: Absent,
+                velocity_mps_radps: Absent,
+            } => Ok(Self::AdvancePairs { sequence, interval }),
+            Wire {
                 kind: Kind::Initialize,
+                pair: Absent,
+                interval: Absent,
                 world: Present(world),
                 training: Absent,
                 sequence: Absent,
@@ -386,6 +509,8 @@ impl<'de> Deserialize<'de> for WorkerCommand {
             } => Ok(Self::Initialize { world }),
             Wire {
                 kind: Kind::Navigate,
+                pair: Absent,
+                interval: Absent,
                 world: Absent,
                 training: Absent,
                 sequence: Present(sequence),
@@ -400,6 +525,8 @@ impl<'de> Deserialize<'de> for WorkerCommand {
             }),
             Wire {
                 kind: Kind::Control,
+                pair: Absent,
+                interval: Absent,
                 world: Absent,
                 training: Absent,
                 sequence: Present(sequence),
@@ -415,6 +542,8 @@ impl<'de> Deserialize<'de> for WorkerCommand {
             }),
             Wire {
                 kind: Kind::Cancel,
+                pair: Absent,
+                interval: Absent,
                 world: Absent,
                 training: Absent,
                 sequence: Present(sequence),
@@ -425,6 +554,8 @@ impl<'de> Deserialize<'de> for WorkerCommand {
             } => Ok(Self::Cancel { sequence }),
             Wire {
                 kind: Kind::Shutdown,
+                pair: Absent,
+                interval: Absent,
                 world: Absent,
                 training: Absent,
                 sequence: Absent,
@@ -435,6 +566,8 @@ impl<'de> Deserialize<'de> for WorkerCommand {
             } => Ok(Self::Shutdown),
             Wire {
                 kind: Kind::InitializeTraining,
+                pair: Absent,
+                interval: Absent,
                 world: Absent,
                 training: Present(training),
                 sequence: Absent,
@@ -445,6 +578,8 @@ impl<'de> Deserialize<'de> for WorkerCommand {
             } => Ok(Self::InitializeTraining { training }),
             Wire {
                 kind: Kind::Train,
+                pair: Absent,
+                interval: Absent,
                 world: Absent,
                 training: Absent,
                 sequence: Present(sequence),
@@ -465,6 +600,8 @@ impl<'de> Deserialize<'de> for WorkerEvent {
         #[derive(Deserialize)]
         #[serde(rename_all = "snake_case")]
         enum Kind {
+            PairsReady,
+            PairsObserved,
             Ready,
             TrainingReady,
             Trained,
@@ -485,6 +622,21 @@ impl<'de> Deserialize<'de> for WorkerEvent {
         }
         use Presence::{Absent, Present};
         match Wire::deserialize(deserializer)? {
+            Wire {
+                kind: Kind::PairsReady,
+                inputs: Present(inputs),
+                waypoints: Absent,
+                observation: Absent,
+            } => Ok(Self::PairsReady { inputs }),
+            Wire {
+                kind: Kind::PairsObserved,
+                inputs: Absent,
+                waypoints: Absent,
+                observation: Present(observation),
+            } => Ok(Self::PairsObserved {
+                observation: serde_json::from_value(observation)
+                    .map_err(serde::de::Error::custom)?,
+            }),
             Wire {
                 kind: Kind::Ready,
                 inputs: Absent,

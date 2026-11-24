@@ -28,7 +28,7 @@ struct Command {
     yaw_radps: f64,
     max_steps: u64,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MotionReport {
     pub invocation_id: InvocationId,
@@ -39,7 +39,7 @@ pub struct MotionReport {
     pub observations: Vec<MotionReportObservation>,
     pub unreported_physical_tail_known: bool,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MotionReportObservation {
     pub sequence: Sequence,

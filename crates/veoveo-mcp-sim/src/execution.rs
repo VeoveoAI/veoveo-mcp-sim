@@ -303,7 +303,7 @@ pub async fn execute(
         mission.ready(ready)?;
         while mission.report()?.status() == MissionStatus::Ready {
             check_stop(deadline, &stop)?;
-            let request = mission.request(materialized.max_physics_steps_per_request)?;
+            let Some(request) = mission.request(materialized.max_physics_steps_per_request)? else {break};
             send_command(&mut input, &request, deadline, &stop).await?;
             if let WorkerCommand::Navigate { sequence, waypoint, max_physics_steps } = request.command {
                 tracing::info!(invocation = %invocation.0, sequence = sequence.0, waypoint = waypoint.as_str(), max_physics_steps,
@@ -313,6 +313,11 @@ pub async fn execute(
                 tracing::info!(invocation=%invocation.0,sequence=sequence.0,action,max_physics_steps,"simulation motion dispatched");
             }
             if matches!(request.command,WorkerCommand::Train {..}) {tracing::info!(invocation=%invocation.0,"simulation native training dispatched");}
+            if let WorkerCommand::AdvancePairs { sequence,ref interval } = request.command {
+                tracing::info!(invocation=%invocation.0, sequence=sequence.0,
+                    start_physics_step=interval.start_physics_step, max_physics_steps=interval.max_physics_steps,
+                    trial_count=interval.trials.len(), "simulation paired interval dispatched");
+            }
             let observed = receive(&mut output, deadline, &stop).await?;
             accept_observation(&mut mission, observed)?;
         }
@@ -391,7 +396,9 @@ pub async fn execute(
         // report marks infrastructure invalid; it cannot qualify these inputs.
     }
     let report = mission.report()?;
-    let recording = if matches!(&report, MissionEvidence::Training(_)) {
+    let recording = if let MissionEvidence::Game(game) = &report {
+        crate::recording::freeze_pairs(job_parent, game, cleanup.outcome.confirmed()).await
+    } else if matches!(&report, MissionEvidence::Training(_)) {
         serde_json::json!({"status":"not_requested","reason":"native_training"})
     } else {
         crate::recording::freeze(job_parent, &report, cleanup.outcome.confirmed()).await
@@ -440,6 +447,23 @@ async fn verify_inputs(
         }
         PhysicalSpec::Training(_) => {
             admission::verify_sources(&materialized.input_root, &materialized.inputs).await
+        }
+        PhysicalSpec::Pair(pair) => {
+            admission::verify_sources(&materialized.input_root, &materialized.inputs).await?;
+            admission::verify_checkpoint(
+                &materialized.input_root,
+                &pair.world.participants.red.controller_checkpoint_path,
+                pair.sizes.red,
+                &pair.controllers.red,
+            )
+            .await?;
+            admission::verify_checkpoint(
+                &materialized.input_root,
+                &pair.world.participants.blue.controller_checkpoint_path,
+                pair.sizes.blue,
+                &pair.controllers.blue,
+            )
+            .await
         }
     }
 }

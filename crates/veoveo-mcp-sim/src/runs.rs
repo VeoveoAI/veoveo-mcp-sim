@@ -88,6 +88,26 @@ pub(crate) fn participant(document: &Value) -> Option<String> {
     {
         return Some(name.to_owned());
     }
+    if let Some(participants) = document
+        .pointer("/selection/participants")
+        .and_then(Value::as_object)
+        && participants.len() == 2
+    {
+        let name = |team: &str| {
+            participants
+                .get(team)?
+                .get("name")?
+                .as_str()
+                .filter(|name| {
+                    !name.trim().is_empty()
+                        && name.len() <= 128
+                        && !name.chars().any(char::is_control)
+                })
+        };
+        if let (Some(red), Some(blue)) = (name("red"), name("blue")) {
+            return Some(format!("Red: {red} · Blue: {blue}"));
+        }
+    }
     let native = document.pointer("/physical/mission/trainingInputs")?;
     if native["physicsBackend"] != "newton_mujoco_warp"
         || native["terrain"] != "native_registered_flat_plane"
@@ -357,6 +377,23 @@ pub(crate) fn browser_exact(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paired_summary_uses_both_selected_teams_not_unrelated_mounted_models() {
+        let mut report = serde_json::json!({"selection":{"participants":{"red":{"name":"Selected red model"},"blue":{"name":"Selected blue model"}}},
+            "inputs":{"files":[{"logicalPath":"library/robots/unselected/model.urdf"}]}});
+        assert_eq!(
+            super::participant(&report).as_deref(),
+            Some("Red: Selected red model · Blue: Selected blue model")
+        );
+        report["selection"]["participants"]["blue"]["name"] = serde_json::json!("");
+        assert!(super::participant(&report).is_none());
+        report["selection"]["participants"]["blue"]["name"] =
+            serde_json::json!("Selected blue model");
+        report["selection"]["participants"]["unrelated"] =
+            serde_json::json!({"name":"Unselected model"});
+        assert!(super::participant(&report).is_none());
+    }
+
     #[test]
     fn learner_identity_requires_an_actual_selected_binding_not_the_mounted_library() {
         let digest = "ab".repeat(32);

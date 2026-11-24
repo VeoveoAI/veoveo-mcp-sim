@@ -47,6 +47,8 @@ pub struct Admitted {
     pub request: RunRequest,
     pub inputs: Inputs,
     pub selection: SelectedInputs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant_evidence: Option<crate::PairParticipants<crate::prerequisite::MotionEvidence>>,
 }
 
 pub struct Work {
@@ -72,14 +74,31 @@ impl Work {
         self.facts.admit(request.expected_runtime.as_ref())?;
         let root = tempfile::tempdir_in(&self.root)?;
         let materialized = Reader::new(self.hub.clone(), self.http.clone(), caller, profile)
-            .materialize(&request, root.path(), None)
+            .materialize(&request, root.path(), None, &self.facts)
             .await?;
         let files = crate::source::read(&materialized.mission_package)?;
         axionomy_engine::source::build(&files)?;
+        let participant_evidence =
+            if let crate::admission::PhysicalSpec::Pair(pair) = &materialized.physical {
+                // Native pure-script eligibility before admitting any GPU Task. This
+                // temporary validation store is not the Task's authoritative history.
+                crate::active::ActiveMission::create(
+                    &files,
+                    axionomy_store::Store::memory()?,
+                    InvocationId(uuid::Uuid::new_v4()),
+                    &materialized.physical,
+                    &materialized.inputs,
+                )
+                .map_err(|_| crate::prerequisite::EvidenceUnavailable)?;
+                Some(pair.evidence.clone())
+            } else {
+                None
+            };
         Ok(Admitted {
             request,
             inputs: materialized.inputs,
             selection: materialized.selection,
+            participant_evidence,
         })
     }
 
@@ -142,8 +161,21 @@ impl Work {
         let physical = async {
             let materialized =
                 Reader::new(self.hub.clone(), self.http.clone(), caller.clone(), profile)
-                    .materialize(&admitted.request, &source_root, Some(&admitted.inputs))
+                    .materialize(
+                        &admitted.request,
+                        &source_root,
+                        Some(&admitted.inputs),
+                        &self.facts,
+                    )
                     .await?;
+            let current_evidence = match &materialized.physical {
+                crate::admission::PhysicalSpec::Pair(pair) => Some(&pair.evidence),
+                _ => None,
+            };
+            ensure!(
+                current_evidence == admitted.participant_evidence.as_ref(),
+                "participant evidence changed after admission"
+            );
             ctx.checkpoint().await?;
             execution::execute(
                 &self.program,
@@ -171,7 +203,22 @@ impl Work {
             |executed| executed.infrastructure_error.clone(),
         );
         if let Ok(executed) = &physical {
-            if let (Some(video), Some(frames)) = (
+            if let Some(trials) = executed.recording["trials"].as_array() {
+                let mut outputs = Vec::new();
+                for trial in trials {
+                    if let (Some(video), Some(frames)) =
+                        (trial.get("videoSha256"), trial.get("frameTimeMapSha256"))
+                    {
+                        outputs.push(json!({"trialId":trial["trialId"],"video":{"sha256":video},"frameTimeMap":{"sha256":frames}}));
+                    } else {
+                        incomplete_outputs.push(format!(
+                            "{} recording unavailable",
+                            trial["trialId"].as_str().unwrap_or("trial")
+                        ));
+                    }
+                }
+                published.insert("trials".into(), json!(outputs));
+            } else if let (Some(video), Some(frames)) = (
                 executed.recording.get("videoSha256"),
                 executed.recording.get("frameTimeMapSha256"),
             ) {
@@ -205,6 +252,7 @@ impl Work {
         // Controller identity and exact source pins remain explicit in the typed
         // report, not overloaded into Artifact's Artifact-ID-only lineage field.
         let replay = RunRequest {
+            participants: admitted.request.participants.clone(),
             scenario: admitted.request.scenario.clone(),
             repository: admitted.inputs.project.repository.clone(),
             revision: format!("@{}", admitted.inputs.project.revision.as_str()),
@@ -220,6 +268,7 @@ impl Work {
         let report = json!({
             "format":"https://veoveo.ai/formats/simulation-run", "taskId":task, "invocationId":invocation,
             "inputs":admitted.inputs, "selection":admitted.selection, "controller":controller,
+            "participants":admitted.request.participants, "participantEvidence":admitted.participant_evidence,
             "executables":*self.facts, "physical":physical.as_ref().ok(), "infrastructureError":infrastructure_error,
             "executionGateClosed":execution_gate_closed,
             "outputs":published, "incompleteOutputs":incomplete_outputs,
@@ -467,6 +516,11 @@ pub(crate) fn output_name(task: TaskId, kind: &str) -> Result<ArtifactName> {
         "video" => "mp4",
         "frame-map" => "jsonl",
         "checkpoint" => "pt",
+        "trial-0000-video" | "trial-0001-video" | "trial-0002-video" | "trial-0003-video" => "mp4",
+        "trial-0000-frame-map"
+        | "trial-0001-frame-map"
+        | "trial-0002-frame-map"
+        | "trial-0003-frame-map" => "jsonl",
         _ => anyhow::bail!("unknown simulation output kind"),
     };
     Ok(ArtifactName::parse(format!(
