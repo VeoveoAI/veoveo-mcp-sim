@@ -49,6 +49,24 @@ enum ReadPhase {
     Repositories,
 }
 
+#[derive(Clone, Copy)]
+enum ReadFailureStage {
+    Credential,
+    Transport,
+    Status,
+    Response,
+}
+impl ReadFailureStage {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Credential => "credential_acquisition",
+            Self::Transport => "http_transport",
+            Self::Status => "http_status",
+            Self::Response => "response_validation",
+        }
+    }
+}
+
 impl ReadPhase {
     const fn as_str(self) -> &'static str {
         match self {
@@ -147,6 +165,57 @@ struct Entry {
     size: Option<u64>,
     #[serde(default)]
     address: Option<String>,
+}
+type WantedFile = (String, SourceIdentity, Entry);
+
+/// Select complete native directories by logical mount identity, without
+/// conflating a directory with a similarly prefixed sibling.
+fn training_closure(
+    wanted: Vec<WantedFile>,
+    scenario_path: &str,
+    training: &TrainingScenario,
+) -> Result<Vec<WantedFile>> {
+    safe_relative(scenario_path)?;
+    safe_relative(&training.mission_package)?;
+    safe_relative(&training.robot_asset)?;
+    let (package, urdf) = training
+        .robot_asset
+        .rsplit_once("/urdf/")
+        .context("selected model must use its package/urdf/file layout")?;
+    ensure!(
+        !package.is_empty()
+            && !urdf.contains('/')
+            && Path::new(urdf)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("urdf")),
+        "selected model must use its package/urdf/file layout"
+    );
+    let includes = |path: &str, dir: &str| {
+        path.strip_prefix(dir)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+    };
+    let mut selected = wanted
+        .into_iter()
+        .filter(|(path, _, _)| {
+            path == scenario_path
+                || includes(path, &training.mission_package)
+                || includes(path, package)
+        })
+        .collect::<Vec<_>>();
+    selected.sort_by(|left, right| left.0.cmp(&right.0));
+    let manifest = format!("{}/package.rhai", training.mission_package);
+    for required in [
+        scenario_path,
+        training.robot_asset.as_str(),
+        manifest.as_str(),
+    ] {
+        ensure!(
+            selected.iter().any(|(path, _, _)| path == required),
+            UnadmittedInput
+        );
+    }
+    Ok(selected)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -366,8 +435,10 @@ impl Reader {
         max_bytes: usize,
     ) -> Result<(reqwest::header::HeaderMap, Vec<u8>)> {
         let mut status = None;
+        let mut failure_stage = ReadFailureStage::Credential;
         let result = async {
             let bearer = self.caller.hub_bearer().await?;
+            failure_stage = ReadFailureStage::Transport;
             let mut response = self
                 .http
                 .get(url)
@@ -377,7 +448,9 @@ impl Reader {
                 .await
                 .map_err(|e| e.without_url())?;
             status = Some(response.status().as_u16());
+            failure_stage = ReadFailureStage::Status;
             check_read_status(response.status())?;
+            failure_stage = ReadFailureStage::Response;
             let headers = response.headers().clone();
             ensure!(
                 response
@@ -397,9 +470,58 @@ impl Reader {
         }
         .await;
         result.map_err(|error| {
-            tracing::warn!(phase = phase.as_str(), http_status = ?status, "caller-bound Lore read failed");
+            tracing::warn!(phase = phase.as_str(), failure_stage=failure_stage.as_str(), http_status = ?status, "caller-bound Lore read failed");
             error.context(format!("caller-bound Lore {} read failed", phase.as_str()))
         })
+    }
+
+    async fn input_bytes(&self, wanted: &WantedFile) -> Result<(InputFile, Vec<u8>)> {
+        let (logical_path, source, entry) = wanted;
+        ensure!(
+            entry.kind == Kind::File && entry.size.is_none_or(|size| size <= MAX_FILE_BYTES as u64),
+            "source file exceeds bound or is not a file"
+        );
+        let (headers, bytes) = self
+            .get(
+                self.route(
+                    &source.repository,
+                    "files",
+                    &format!("@{}", source.revision.as_str()),
+                    &entry.path,
+                )?,
+                ReadPhase::File,
+                MAX_FILE_BYTES,
+            )
+            .await?;
+        ensure!(
+            headers
+                .get("lore-revision")
+                .and_then(|value| value.to_str().ok())
+                == Some(source.revision.as_str()),
+            "file read disagrees with exact source revision"
+        );
+        let address = headers
+            .get("etag")
+            .context("source byte read omitted content address")?
+            .to_str()?
+            .trim_matches('"')
+            .to_owned();
+        ensure!(
+            entry
+                .address
+                .as_ref()
+                .is_none_or(|expected| expected.trim_matches('"') == address),
+            "source byte address disagrees with tree"
+        );
+        let file = InputFile {
+            logical_path: logical_path.clone(),
+            source: source.clone(),
+            source_path: entry.path.clone(),
+            address,
+            sha256: digest(&bytes),
+            size: bytes.len() as u64,
+        };
+        Ok((file, bytes))
     }
 
     async fn tree(&self, repository: &RepositoryId, revision: &str) -> Result<(Revision, Tree)> {
@@ -604,52 +726,42 @@ impl Reader {
                 wanted.push((format!("library/{relative}"), library.clone(), entry));
             }
         }
-        ensure!(
-            wanted.len() <= MAX_FILES,
-            "composed input closure exceeds file bound"
-        );
         wanted.sort_by(|left, right| left.0.cmp(&right.0));
         ensure!(
             wanted.windows(2).all(|pair| pair[0].0 != pair[1].0),
             "duplicate composed input path"
         );
+        ensure!(
+            wanted.len() <= MAX_FILES,
+            "composed input closure exceeds file bound"
+        );
+        // Verify the selected composed scenario before it can select complete
+        // native training directories. Other capabilities keep the full closure.
+        safe_relative(request.scenario_path())?;
+        let scenario_entry = wanted
+            .iter()
+            .find(|(logical, _, _)| logical == request.scenario_path())
+            .ok_or(UnadmittedInput)?;
+        let (scenario_file, scenario_bytes) = self.input_bytes(scenario_entry).await?;
+        let scenario = parse_scenario(&scenario_bytes)?;
+        if let Scenario::TrainVelocity(training) = &scenario {
+            wanted = training_closure(wanted, request.scenario_path(), training)?;
+        }
+        ensure!(
+            wanted.len() <= MAX_FILES,
+            "composed input closure exceeds file bound"
+        );
+        let mut cached_scenario = Some((scenario_file, scenario_bytes));
         let mut files = Vec::new();
         let mut total = 0usize;
-        for (logical_path, source, entry) in wanted {
-            ensure!(
-                entry.size.is_none_or(|size| size <= MAX_FILE_BYTES as u64),
-                "source file exceeds bound"
-            );
-            let (headers, bytes) = self
-                .get(
-                    self.route(
-                        &source.repository,
-                        "files",
-                        &format!("@{}", source.revision.as_str()),
-                        &entry.path,
-                    )?,
-                    ReadPhase::File,
-                    MAX_FILE_BYTES,
-                )
-                .await?;
-            ensure!(
-                headers.get("lore-revision").and_then(|v| v.to_str().ok())
-                    == Some(source.revision.as_str()),
-                "file read disagrees with exact source revision"
-            );
-            let address = headers
-                .get("etag")
-                .context("source byte read omitted content address")?
-                .to_str()?
-                .trim_matches('"')
-                .to_owned();
-            ensure!(
-                entry
-                    .address
-                    .as_ref()
-                    .is_none_or(|expected| expected.trim_matches('"') == address),
-                "source byte address disagrees with tree"
-            );
+        for entry in wanted {
+            let (file, bytes) = if entry.0 == request.scenario_path() {
+                cached_scenario
+                    .take()
+                    .context("selected scenario appeared twice")?
+            } else {
+                self.input_bytes(&entry).await?
+            };
             total = total
                 .checked_add(bytes.len())
                 .context("input size overflow")?;
@@ -657,21 +769,20 @@ impl Reader {
                 total <= MAX_INPUT_BYTES,
                 "composed input bytes exceed bound"
             );
-            let destination = root.join(&logical_path);
+            let destination = root.join(&file.logical_path);
             tokio::fs::create_dir_all(destination.parent().context("input has no parent")?).await?;
             tokio::fs::write(&destination, &bytes).await?;
-            files.push(InputFile {
-                logical_path,
-                source,
-                source_path: entry.path,
-                address,
-                sha256: digest(&bytes),
-                size: bytes.len() as u64,
-            });
+            files.push(file);
         }
-        let scenario = parse_scenario(
-            &tokio::fs::read(selected_file(root, &files, request.scenario_path())?).await?,
-        )?;
+        if matches!(&scenario, Scenario::TrainVelocity(_)) {
+            tracing::info!(
+                phase = "selected-training-inputs",
+                source_files = files.len(),
+                source_bytes = total,
+                reauthorization = expected.is_some(),
+                "native training source closure staged"
+            );
+        }
         let selection = selected_inputs(root, &files, request.scenario_path(), &scenario).await?;
         let (physical, mission_package, max_steps, checkpoint) = match scenario {
             Scenario::VirtualTag(scenario) => {
@@ -1238,6 +1349,157 @@ pub(crate) async fn verify_file(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn training_inventory() -> (Vec<WantedFile>, TrainingScenario) {
+        // Synthetic admitted metadata, not real Lore grants or GPU loading.
+        let source: SourceIdentity = serde_json::from_value(
+            serde_json::json!({"repository":"ab".repeat(16),"revision":"cd".repeat(32),"path":"/"}),
+        )
+        .unwrap();
+        let paths = [
+            "scenarios/train-go2w.json",
+            "scenarios/train-go2.json",
+            "missions/training/package.rhai",
+            "missions/training/scripts/training.rhai",
+            "missions/training/tests/check.rhai",
+            "missions/training/lib/helper.rhai",
+            "missions/locomotion/package.rhai",
+            "missions/locomotion/scripts/locomotion.rhai",
+            "missions/training-extra/package.rhai",
+            "library/robots/unitree/go2w_description/urdf/go2w.urdf",
+            "library/robots/unitree/go2w_description/meshes/chassis.dae",
+            "library/robots/unitree/go2w_description/meshes/texture.png",
+            "library/robots/unitree/go2w_description/package.xml",
+            "library/robots/unitree/go2w_description/SOURCE.json",
+            "library/robots/unitree/go2w_description/LICENSE",
+            "library/robots/unitree/go2_description/urdf/go2.urdf",
+            "library/robots/unitree/go2_description/meshes/chassis.dae",
+            "library/robots/unitree/go2w_description-extra/urdf/go2w.urdf",
+        ];
+        let wanted = paths
+            .into_iter()
+            .map(|path| {
+                let mut file_source = source.clone();
+                if path.starts_with("library/") {
+                    file_source.repository = "ef".repeat(16).try_into().unwrap();
+                }
+                (
+                    path.into(),
+                    file_source,
+                    Entry {
+                        path: path.strip_prefix("library/").unwrap_or(path).into(),
+                        kind: Kind::File,
+                        size: Some(1),
+                        address: Some("synthetic-address".into()),
+                    },
+                )
+            })
+            .collect();
+        let Scenario::TrainVelocity(training)=parse_scenario(br#"{"control":"train_velocity","robot_asset":"library/robots/unitree/go2w_description/urdf/go2w.urdf","mission_package":"missions/training","seed":17,"training":{"num_envs":256,"max_iterations":25}}"#).unwrap() else {panic!("training fixture")};
+        (wanted, training)
+    }
+
+    #[test]
+    fn training_selects_complete_packages_not_prefix_siblings_in_deterministic_order() {
+        let (wanted, training) = training_inventory();
+        let selected = training_closure(wanted, "scenarios/train-go2w.json", &training).unwrap();
+        assert_eq!(selected.len(), 11);
+        for suffix in [
+            "/SOURCE.json",
+            "/LICENSE",
+            "/tests/check.rhai",
+            "/meshes/texture.png",
+        ] {
+            assert!(selected.iter().any(|(path, _, _)| path.ends_with(suffix)));
+        }
+        assert!(selected.iter().all(|(path, _, _)| !path.contains("-extra")
+            && !path.contains("/go2_description/")
+            && !path.contains("locomotion")
+            && path != "scenarios/train-go2.json"));
+        let (mut reversed, training) = training_inventory();
+        reversed.reverse();
+        let again = training_closure(reversed, "scenarios/train-go2w.json", &training).unwrap();
+        let identities = |rows: Vec<WantedFile>| {
+            rows.into_iter()
+                .map(|(path, source, entry)| (path, source, entry.path, entry.address, entry.size))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(identities(selected), identities(again));
+    }
+
+    #[test]
+    fn training_preserves_native_case_insensitive_urdf_extension_eligibility() {
+        for extension in ["URDF", "UrDf"] {
+            let (mut wanted, mut training) = training_inventory();
+            let original = training.robot_asset.clone();
+            training.robot_asset =
+                training.robot_asset.trim_end_matches("urdf").to_owned() + extension;
+            for (path, _, entry) in &mut wanted {
+                if path == &original {
+                    *path = training.robot_asset.clone();
+                    entry.path = entry.path.trim_end_matches("urdf").to_owned() + extension;
+                }
+            }
+            let selected =
+                training_closure(wanted, "scenarios/train-go2w.json", &training).unwrap();
+            let model = selected
+                .iter()
+                .find(|(path, _, _)| path == &training.robot_asset)
+                .unwrap();
+            assert_eq!(model.2.address.as_deref(), Some("synthetic-address"));
+            assert!(model.2.path.ends_with(extension));
+        }
+    }
+
+    #[test]
+    fn training_uses_logical_mount_membership_and_retains_native_root_package_paths() {
+        let (mut wanted, training) = training_inventory();
+        for (logical, source, entry) in &mut wanted {
+            if let Some(relative) = logical.strip_prefix("library/robots/unitree/go2w_description/")
+            {
+                entry.path = relative.into();
+                source.path = "/".into();
+            }
+        }
+        let selected = training_closure(wanted, "scenarios/train-go2w.json", &training).unwrap();
+        let model = selected
+            .iter()
+            .find(|(path, _, _)| path == &training.robot_asset)
+            .unwrap();
+        assert_eq!(model.2.path, "urdf/go2w.urdf");
+        assert_eq!(model.1.path, "/");
+        assert!(
+            selected
+                .iter()
+                .any(|(_, _, entry)| entry.path == "meshes/texture.png")
+        );
+    }
+
+    #[test]
+    fn missing_required_or_unadmitted_training_paths_cannot_select_a_nearby_package() {
+        let (mut wanted, training) = training_inventory();
+        wanted.retain(|(path, _, _)| path != &training.robot_asset);
+        assert!(
+            training_closure(wanted, "scenarios/train-go2w.json", &training)
+                .unwrap_err()
+                .is::<UnadmittedInput>()
+        );
+        let (wanted, mut training) = training_inventory();
+        training.mission_package = "upstream-mission/missions/training".into();
+        assert!(
+            training_closure(wanted, "scenarios/train-go2w.json", &training)
+                .unwrap_err()
+                .is::<UnadmittedInput>()
+        );
+        let (wanted, training) = training_inventory();
+        assert!(training_closure(wanted, "scenarios/missing.json", &training).is_err());
+        let (wanted, mut training) = training_inventory();
+        training.robot_asset =
+            "library/robots/unitree/go2w_description/../go2_description/urdf/go2.urdf".into();
+        assert!(training_closure(wanted, "scenarios/train-go2w.json", &training).is_err());
+    }
+
     #[tokio::test]
     async fn selected_inputs_retain_actual_chassis_and_no_project_scene_for_native_training() {
         use super::*;

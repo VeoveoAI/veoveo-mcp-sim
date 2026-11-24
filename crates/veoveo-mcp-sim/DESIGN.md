@@ -785,3 +785,29 @@ and native history all belong to the selected trial. The shared-batch adverse
 limitation is visible. Movie/map read grants are checked independently and on
 each media request. Cross-batch comparison and source-first navigation remain
 separate acceptance checks.
+
+## Selected native training input closure
+
+For `train_velocity`, admission authorizes and freezes the project tree, its
+native `library` mount and the target tree before reading bytes. It reads and
+verifies the selected scenario first, then stages only that scenario, the full
+selected native Rhai package and the complete selected robot ROS package. Package
+membership uses the admitted logical `<package>/urdf/<file>` layout, not an
+assumed native repository prefix. A repository-root package may therefore retain
+native `urdf/...` identities while its logical materialization stays valid.
+Directory boundaries are exact: similarly named sibling robots or missions are
+not selected. Needed paths hidden behind an unadmitted link still fail closed.
+
+All selected files keep the same revision/address/size/path/digest bounds and
+post-worker verification. Source tests and optional presentation metadata inside
+the selected packages stay included. The Task's second materialization performs
+fresh caller authorization and verifies the complete selected bytes against its
+admitted closure. It never reuses previous source authority. Non-training runs
+keep their existing full input behavior; retained reports remain immutable.
+
+Read diagnostics distinguish credential acquisition, HTTP transport, response
+status and response/body validation, alongside the existing operation phase.
+They log only closed phase labels and an optional numeric HTTP status, never
+URLs, tokens, provider bodies or source identifiers. A transport failure does not
+establish credential expiry. This removes measured unused catalog reads without
+adding retries, alias fallback or a second source registry.
