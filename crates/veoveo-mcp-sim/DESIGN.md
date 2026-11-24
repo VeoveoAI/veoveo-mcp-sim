@@ -13,6 +13,19 @@ without server hosting. External Bioma package fixtures use an explicit test fea
 
 ## Run review presentation
 
+Without an explicit report/point link, the initial review selects the newest
+currently readable recording in the already-authorized discovery page, regardless
+of completed, failed or cancelled mission outcome. If that page has no readable
+recording, it selects its newest available report. Paging and explicit deep links
+remain native and unchanged. No extra per-row source/metadata lookup is performed
+to choose a preferred outcome or fill missing identities.
+
+The selected row can use its already-loaded verified robot, environment and current
+native project name. Other rows retain their available authorized listing metadata.
+Opening a report does not automatically scroll past the picker/header. The native
+Review recording action is a prominent, accessible primary control after independent
+video authorization; actual playback remains the review's launch priority.
+
 The selected run opens with a human-readable outcome sentence derived from its
 accepted observations and recorded physics period. Its robot and scene selection
 is a typed, read-only projection of the exact scenario bytes, independently read
