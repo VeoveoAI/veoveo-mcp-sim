@@ -30,7 +30,15 @@ with a generic missing-data result. Completed station missions
 name A, B and dock and show elapsed simulation seconds. Failure and cancellation
 name the actual last accepted outcome and partial progress. Missing accepted observations are described as unknown physical work, never as
 proof that the world stayed unchanged.
-Actual source-owned previews are independently authorized Artifact reads. Native
+Actual source-owned previews are independently authorized Artifact reads.
+Pinned presentation metadata is used first when it has a verified display name
+and at least one declared preview. A historical manifest that exists but omits
+those fields does not suppress optional current presentation. The same source
+repository's freshly authorized head may supply it only when the complete
+recorded URDF/geometry/texture closure still matches. If current metadata is
+absent, denied, malformed or changed, usable pinned presentation remains in use.
+This never changes an execution pin, replay input or model identity.
+Native
 Thumb provides the small encoded image bytes after current Artifact admission;
 the App never downloads a large source PNG as its inline thumbnail. Native USD
 inspection identifies declared layers. Each contributing recorded layer is read
@@ -49,6 +57,14 @@ heading into view. A canonical Open this run action uses the existing native
 `ui/open-link` App-page route with a report query, without modifying the parent
 window directly. This presentation changes no run semantics, source pins or
 retained evidence.
+
+The shared review renderer supports navigation, body-motion and training reports
+before optional asset reads complete. Its initial title uses the report's actual
+selected scenario path, with generic family wording only when that identity is
+absent. Motion draws discrete measured positions using the same map component;
+training displays native updates/environments without fabricating a route.
+Opening any supported family completes the normal render before starting
+asset/history reads. Missing map identifiers must not stall media admission.
 
 ## Selected ordinary scenarios
 

@@ -483,23 +483,60 @@ async fn presentation(
     files: &[InputFile],
 ) -> Result<(Presentation, crate::api::Revision)> {
     let path = format!("{}/SOURCE.json", package_root(robot)?);
-    let original = reader.presentation_file(&robot.source, &path).await;
-    let (bytes, source) = match original {
-        Ok(bytes) => (bytes, robot.source.clone()),
-        Err(_) => {
-            // Historical preview only. The execution source and replay pins never move.
-            let source = reader.presentation_head(&robot.source).await?;
-            let bytes = reader.presentation_file(&source, &path).await?;
-            (bytes, source)
-        }
-    };
-    let presentation: Presentation = serde_json::from_slice(&bytes)?;
+    let original = reader
+        .presentation_file(&robot.source, &path)
+        .await
+        .and_then(|bytes| verified_presentation(&bytes, robot, files))
+        .map(|presentation| (presentation, robot.source.revision.clone()));
+    select_presentation(original, async {
+        // Presentation only. Execution source and replay pins never move.
+        let source = reader.presentation_head(&robot.source).await?;
+        let bytes = reader.presentation_file(&source, &path).await?;
+        Ok((
+            verified_presentation(&bytes, robot, files)?,
+            source.revision,
+        ))
+    })
+    .await
+}
+
+fn verified_presentation(
+    bytes: &[u8],
+    robot: &InputFile,
+    files: &[InputFile],
+) -> Result<Presentation> {
+    let presentation: Presentation = serde_json::from_slice(bytes)?;
     ensure!(
         !presentation.display_name.trim().is_empty() && presentation.display_name.len() <= 128,
         "invalid model display name"
     );
     matches_run(&presentation, robot, files)?;
-    Ok((presentation, source.revision))
+    Ok(presentation)
+}
+
+async fn select_presentation<F>(
+    original: Result<(Presentation, crate::api::Revision)>,
+    current: F,
+) -> Result<(Presentation, crate::api::Revision)>
+where
+    F: std::future::Future<Output = Result<(Presentation, crate::api::Revision)>>,
+{
+    let has_preview = |presentation: &Presentation| {
+        presentation
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.thumbnail.is_some() || preview.model.is_some())
+    };
+    if original
+        .as_ref()
+        .is_ok_and(|(presentation, _)| has_preview(presentation))
+    {
+        return original;
+    }
+    match current.await {
+        Ok(current) if has_preview(&current.0) || original.is_err() => Ok(current),
+        _ => original,
+    }
 }
 
 fn geometry(path: &str) -> bool {
@@ -744,6 +781,76 @@ mod tests {
         assert!(matches_run(&presentation, &robot, &[robot.clone(), mesh]).is_err());
         presentation.entry = "urdf/another.urdf".into();
         assert!(matches_run(&presentation, &robot, std::slice::from_ref(&robot)).is_err());
+    }
+    fn manifest(preview: bool, mesh_digest: &str) -> Vec<u8> {
+        let mut value = json!({"entry":"urdf/a1.urdf","displayName":"Unitree A1",
+            "files":{"urdf/a1.urdf":{"sha256":"ab".repeat(32)},
+                "meshes/base.dae":{"sha256":mesh_digest.repeat(32)}}});
+        if preview {
+            // Synthetic metadata fixture. Artifact visibility is checked separately at use.
+            value["preview"] =
+                json!({"thumbnail":{"artifactId":ArtifactId::new(),"name":"a1.webp"}});
+        }
+        serde_json::to_vec(&value).unwrap()
+    }
+    #[tokio::test]
+    async fn existing_historical_manifest_without_display_fields_can_use_verified_head_preview() {
+        let robot = input("a1", "urdf/a1.urdf", "ab");
+        let files = [robot.clone(), input("a1", "meshes/base.dae", "ef")];
+        let mut old: Value = serde_json::from_slice(&manifest(false, "ef")).unwrap();
+        old.as_object_mut().unwrap().remove("displayName");
+        let original = verified_presentation(&serde_json::to_vec(&old).unwrap(), &robot, &files)
+            .map(|value| (value, robot.source.revision.clone()));
+        assert!(original.is_err());
+        let current_revision = crate::api::Revision::try_from("ef".repeat(32)).unwrap();
+        let (selected, revision) = select_presentation(original, async {
+            Ok((
+                verified_presentation(&manifest(true, "ef"), &robot, &files)?,
+                current_revision.clone(),
+            ))
+        })
+        .await
+        .unwrap();
+        assert_eq!(selected.display_name, "Unitree A1");
+        assert!(selected.preview.unwrap().thumbnail.is_some());
+        assert_eq!(revision, current_revision);
+        assert_ne!(revision, robot.source.revision);
+    }
+    #[tokio::test]
+    async fn unusable_or_changed_current_metadata_preserves_usable_pinned_name() {
+        let robot = input("a1", "urdf/a1.urdf", "ab");
+        let files = [robot.clone(), input("a1", "meshes/base.dae", "ef")];
+        for changed in [false, true] {
+            let pinned = verified_presentation(&manifest(false, "ef"), &robot, &files).unwrap();
+            let (selected, revision) =
+                select_presentation(Ok((pinned, robot.source.revision.clone())), async {
+                    if changed {
+                        Ok((
+                            verified_presentation(&manifest(true, "11"), &robot, &files)?,
+                            robot.source.revision.clone(),
+                        ))
+                    } else {
+                        anyhow::bail!("unavailable current source")
+                    }
+                })
+                .await
+                .unwrap();
+            assert_eq!(revision, robot.source.revision);
+            assert_eq!(selected.display_name, "Unitree A1");
+            assert!(selected.preview.is_none());
+        }
+    }
+    #[tokio::test]
+    async fn complete_pinned_presentation_never_reads_current_head() {
+        let robot = input("a1", "urdf/a1.urdf", "ab");
+        let files = [robot.clone(), input("a1", "meshes/base.dae", "ef")];
+        let pinned = verified_presentation(&manifest(true, "ef"), &robot, &files).unwrap();
+        let selected = select_presentation(Ok((pinned, robot.source.revision.clone())), async {
+            panic!("usable pinned presentation must not read a moving head")
+        })
+        .await
+        .unwrap();
+        assert_eq!(selected.1, robot.source.revision);
     }
     #[test]
     fn native_view_links_keep_exact_pins_and_encode_each_path_segment() {

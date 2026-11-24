@@ -117,7 +117,7 @@ function renderComparison(){
   if(projection?.unavailable||!projection?.report){section.append(node('h2','Run unavailable'),node('p','This report is unavailable or not readable by the current caller.','muted'));continue}
   const report=projection.report,r=report.document,m=r.physical?.mission,selection=projection.assets?.selection;
   const header=node('div',undefined,'comparison-run-header'),heading=node('div');
-  heading.append(node('div',index===0?'First run':'Second run','eyebrow'),node('h2',selection?.missionName||'Recorded simulation'));
+  heading.append(node('div',index===0?'First run':'Second run','eyebrow'),node('h2',runTitle(report,selection)));
   const published=node('time',comparisonCreatedAt(projection),'comparison-published');
   if(typeof report.createdAt==='string'&&Number.isFinite(new Date(report.createdAt).getTime()))published.dateTime=report.createdAt;
   heading.append(published);header.append(heading,link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(report.report)));section.append(header);

@@ -82,6 +82,17 @@ function selectToolResult(params){const report=resultReport(params?.structuredCo
 function human(value){return String(value||'Simulation').replace(/^scenarios\//,'').replace(/\.json$/,'').replaceAll('-',' ').replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}
 function when(value){const date=new Date(value);if(!Number.isFinite(date.getTime()))return '';return new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(date)}
 /* run-narrative:start */
+function runTitle(value,selection,row){
+ if(selection?.missionName)return selection.missionName;
+ const path=value?.replayArguments?.scenario??value?.document?.replay?.arguments?.scenario;
+ if(typeof path==='string'&&path.length)return human(path);
+ if(row?.scenario)return human(row.scenario);
+ const mission=value?.document?.physical?.mission;
+ if(mission?.completedIterations!==undefined)return 'Native velocity training';
+ if(mission?.observations?.some(observation=>typeof observation.action==='string'))return 'Recorded motion';
+ return 'Recorded simulation';
+}
+
 function simulationSeconds(m){const steps=Number(m?.completedPhysicsSteps),dt=Number(m?.physicsDtNs);return Number.isSafeInteger(steps)&&steps>=0&&Number.isSafeInteger(dt)&&dt>0?steps*dt/1e9:null}
 function destination(value){return value==='dock'?'dock':String(value||'').toUpperCase()}
 function describeRun(m,selection){
@@ -166,7 +177,7 @@ function detail(title,value){const d=node('details');d.append(node('summary',tit
 function render(){
  if(!selected)return;
  const value=selected,r=value.document,p=r.physical,m=p?.mission,selection=assets?.selection,root=$('inspection'),row=rows.get(value.report),seconds=simulationSeconds(m);
- root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',selection?.missionName||'Recorded simulation'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(value.report)));if(assets?.video&&!fullReview){const play=node('button',assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,selection),'narrative'));const evidence=recordingEvidence(r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
+ root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(value.report)));if(assets?.video&&!fullReview){const play=node('button',assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,selection),'narrative'));const evidence=recordingEvidence(r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
  const meta=node('div',undefined,'run-meta');for(const [number,label]of (m?.completedIterations!==undefined?[[m.completedIterations,'completed learning iterations'],[m.trainingInputs?.numEnvs??selection?.nativeEnvironment?.numEnvs??'—','parallel environments'],[Number.isFinite(m.observations?.[0]?.learnerWallSeconds)?m.observations[0].learnerWallSeconds.toFixed(2):'—','learner wall seconds']]:[[seconds===null?'—':seconds.toFixed(1),'simulated seconds'],[m?.completedPhysicsSteps??'—','physics steps'],[m?.physicsDtNs?(1e9/m.physicsDtNs).toFixed(0)+' Hz':'—','physics clock']])){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
  const player=playbackFor(value);if(player)root.append(player);
  const visuals=node('div',undefined,'visuals');visuals.append(robotContext(selection),sceneContext(m,selection));root.append(visuals);
@@ -196,7 +207,7 @@ function sceneContext(m,selection){
  }
  heading.append(node('h2',selection?.scene?selection.scene.name+' environment':'Measured scene coordinates'));
  if(selection?.scene)heading.append(link('Open composed USD ↗',selection.scene.viewUri));pane.append(heading);
- const map=routeMap(m,selection);if(map)pane.append(map);else pane.append(node('p','No spatial observation was retained for this run.','muted'));
+ const map=mapView(m,selection);if(map)pane.append(map);else pane.append(node('p','No spatial observation was retained for this run.','muted'));
  if(selection?.sceneThumbnailDataUri){const image=node('img');image.className='scene-image';image.src=selection.sceneThumbnailDataUri;image.alt=(selection.scene?.name||'Selected scene')+' composed USD preview';pane.append(image)}return pane;
 }
 
