@@ -1254,28 +1254,24 @@ async fn verify_controller(
     checkpoint: &Path,
     controller_digest: &Digest,
 ) -> Result<()> {
-    let relative = checkpoint
-        .strip_prefix(root)
-        .context("controller escaped materialization root")?;
-    let found = verify_file(root, relative, inputs.controller_size, MAX_CHECKPOINT_BYTES).await?;
-    ensure!(
-        found == *controller_digest,
-        "admitted controller changed during execution"
-    );
-    Ok(())
+    verify_checkpoint(root, checkpoint, inputs.controller_size, controller_digest).await
 }
 
-/// Checks inputs before launch and after confirmed owned-leader reap. This checks
-/// current bounded files, not whether unenumerated descendants were terminated.
+/// Checks an actual materialized worker checkpoint path before launch and after
+/// confirmed owned-leader reap. Only the bounded file reader receives a relative
+/// path. This does not establish whether unenumerated descendants terminated.
 pub(crate) async fn verify_checkpoint(
     root: &Path,
     path: &Path,
     size: u64,
     expected: &Digest,
 ) -> Result<()> {
+    let relative = path
+        .strip_prefix(root)
+        .context("controller escaped materialization root")?;
     ensure!(
-        verify_file(root, path, size, MAX_CHECKPOINT_BYTES).await? == *expected,
-        "paired controller bytes changed"
+        verify_file(root, relative, size, MAX_CHECKPOINT_BYTES).await? == *expected,
+        "admitted controller bytes changed during execution"
     );
     Ok(())
 }
@@ -1350,6 +1346,92 @@ pub(crate) async fn verify_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn materialized_absolute_participant_checkpoints_share_the_ordinary_bounded_verifier() {
+        // Real production directory layout with synthetic file bytes. No physics
+        // or Artifact inference is represented by this filesystem regression.
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("worker/inputs/project");
+        tokio::fs::create_dir_all(root.join(".runtime"))
+            .await
+            .unwrap();
+        let bytes = b"bounded synthetic checkpoint";
+        let expected = digest(bytes);
+        let size = bytes.len() as u64;
+        let red = root.join(".runtime/red-controller.pt");
+        let blue = root.join(".runtime/blue-controller.pt");
+        let ordinary = root.join(".runtime/controller.pt");
+        for path in [&red, &blue, &ordinary] {
+            tokio::fs::write(path, bytes).await.unwrap();
+        }
+        let source: SourceIdentity = serde_json::from_value(
+            serde_json::json!({"repository":"ab".repeat(16),"revision":"cd".repeat(32),"path":"/"}),
+        )
+        .unwrap();
+        let inputs = Inputs {
+            project: source.clone(),
+            library: source,
+            controller_size: size,
+            files: vec![],
+        };
+        for _phase in ["before launch", "after confirmed leader reap"] {
+            verify_files(&root, &inputs, &ordinary, &expected)
+                .await
+                .unwrap();
+            for path in [&red, &blue] {
+                verify_checkpoint(&root, path, size, &expected)
+                    .await
+                    .unwrap();
+            }
+        }
+        let outside = temporary.path().join("foreign-controller.pt");
+        tokio::fs::write(&outside, bytes).await.unwrap();
+        assert!(
+            verify_checkpoint(&root, &outside, size, &expected)
+                .await
+                .is_err()
+        );
+        assert!(
+            verify_checkpoint(&root, &blue, size + 1, &expected)
+                .await
+                .is_err()
+        );
+        assert!(
+            verify_checkpoint(&root, &blue, MAX_CHECKPOINT_BYTES + 1, &expected)
+                .await
+                .is_err()
+        );
+        tokio::fs::write(&blue, vec![b'x'; bytes.len()])
+            .await
+            .unwrap();
+        assert!(
+            verify_checkpoint(&root, &blue, size, &expected)
+                .await
+                .is_err()
+        );
+        verify_checkpoint(&root, &red, size, &expected)
+            .await
+            .unwrap();
+        #[cfg(unix)]
+        {
+            tokio::fs::rename(root.join(".runtime"), root.join(".runtime-original"))
+                .await
+                .unwrap();
+            std::os::unix::fs::symlink(root.join(".runtime-original"), root.join(".runtime"))
+                .unwrap();
+            assert!(
+                verify_checkpoint(&root, &red, size, &expected)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                verify_files(&root, &inputs, &ordinary, &expected)
+                    .await
+                    .is_err()
+            );
+        }
+    }
 
     fn training_inventory() -> (Vec<WantedFile>, TrainingScenario) {
         // Synthetic admitted metadata, not real Lore grants or GPU loading.

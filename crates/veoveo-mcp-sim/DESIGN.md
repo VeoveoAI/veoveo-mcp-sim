@@ -824,3 +824,17 @@ cleanup. Match evidence separately requires completed motion, a healthy clean
 worker exit, the exact selected geometry/controller/runtime and the project
 eligibility predicate. Historical reports are unchanged and need a fresh walk
 when their retained boundary cannot satisfy admission.
+
+## Materialized controller verification
+
+Ordinary and paired workers receive the actual materialized controller paths
+under the invocation input root. Both use one checkpoint verifier before launch
+and after confirmed owned-child reap. It first strips that exact input-root
+prefix, then calls the existing relative-path verifier with the originally
+admitted size, SHA-256 and byte ceiling. Paths outside the root, redirected
+parents/files, changed sizes and changed digests remain failures. Worker paths
+remain absolute; the bounded verifier alone consumes root-relative paths.
+
+Verification failures retain their actual phase, `pre-launch` or `post-reap`,
+and the local bounded-verifier cause chain. Pre-launch refusal establishes no
+worker dispatch or physical result. It is not described as a post-run failure.
