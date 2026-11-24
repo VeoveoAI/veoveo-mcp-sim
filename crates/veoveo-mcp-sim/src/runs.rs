@@ -2,7 +2,7 @@
 use crate::api::{InspectRunRequest, ListRunsRequest, RunCandidate, RunInspection, RunListing};
 use rmcp::{RoleServer, service::RequestContext};
 use serde_json::Value;
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, future::Future, sync::Arc, time::Duration};
 use tokio::io::AsyncReadExt as _;
 use veoveo_hub_sdk::{
     definition::ReadCollection,
@@ -81,6 +81,23 @@ fn candidate(record: &ArtifactRecord) -> Option<RunCandidate> {
     })
 }
 
+fn candidate_for_parent(
+    record: &ArtifactRecord,
+    parent: Option<&crate::relationships::ParentRun>,
+) -> Option<RunCandidate> {
+    if parent.is_some_and(|parent| {
+        record.artifact_id == parent.artifact
+            || !record
+                .provenance
+                .derived_from
+                .iter()
+                .any(|id| *id == parent.artifact)
+    }) {
+        return None;
+    }
+    candidate(record)
+}
+
 /// Use an explicit retained selection or actual initialized learner binding, never inventory guesses.
 pub(crate) fn participant(document: &Value) -> Option<String> {
     if let Some(name) = document
@@ -154,6 +171,19 @@ pub async fn list(
     request: ListRunsRequest,
     context: RequestContext<RoleServer>,
 ) -> Result<RunListing, ToolError> {
+    let client = context.client()?;
+    let artifacts = ArtifactClient::new(client.clone(), reqwest::Client::new());
+    // This occurs before collection paging, and is repeated on every page.
+    let parent = tokio::time::timeout(
+        Duration::from_secs(10),
+        crate::relationships::admit(request.parent_report, &artifacts),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or_else(|| {
+        rejected("selected parent report is unavailable or not readable by the caller")
+    })?;
     let mut read = ReadCollection::new(
         ReadArtifacts {
             filter: Some(ArtifactFilter::MediaType(
@@ -171,7 +201,6 @@ pub async fn list(
                 .map_err(|_| rejected("invalid run listing cursor"))?,
         );
     }
-    let client = context.client()?;
     let page = client
         .read(read)
         .timeout(Duration::from_secs(10))
@@ -180,9 +209,28 @@ pub async fn list(
     let mut reports: Vec<_> = page
         .items()
         .iter()
-        .filter_map(|entry| candidate(&entry.artifact))
+        .filter_map(|entry| candidate_for_parent(&entry.artifact, parent.as_ref()))
         .collect();
-    let artifacts = ArtifactClient::new(client, reqwest::Client::new());
+    if let Some(parent) = parent {
+        let reports = derived_reports(
+            reports,
+            parent,
+            Duration::from_secs(20),
+            |id| {
+                let artifacts = artifacts.clone();
+                async move { inspect_report(id, &artifacts).await }
+            },
+            |document| {
+                let artifacts = artifacts.clone();
+                async move { current_recording_access(&document, &artifacts).await }
+            },
+        )
+        .await?;
+        return Ok(RunListing {
+            reports,
+            next_cursor: page.next_cursor().map(|cursor| cursor.as_str().to_owned()),
+        });
+    }
     let slots = Arc::new(tokio::sync::Semaphore::new(4));
     let mut reads = tokio::task::JoinSet::new();
     for (index, report) in reports.iter_mut().enumerate() {
@@ -212,30 +260,7 @@ pub async fn list(
             continue;
         };
         let report = &mut reports[index];
-        report.source =
-            serde_json::from_value(inspection.document["inputs"]["project"]["revision"].clone())
-                .ok()
-                .map(|revision| crate::api::SourceRunIdentity {
-                    repository: inspection.replay_arguments.repository.clone(),
-                    revision,
-                    scenario: inspection.replay_arguments.scenario_path().to_owned(),
-                });
-        report.outcome = inspection
-            .document
-            .pointer("/physical/mission/status")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| Some("infrastructure_failed".to_owned()));
-        if let Some(path) = inspection
-            .document
-            .pointer("/replay/arguments/scenario")
-            .and_then(Value::as_str)
-        {
-            report.scenario = path.to_owned();
-        }
-        report.details_unavailable = false;
-        report.participant =
-            participant(&inspection.document).or_else(|| report.participant.take());
+        enrich_candidate(report, &inspection, false);
         report.recording_available = recording.is_some();
         report.recording_trial = recording.and_then(|access| access.trial);
     }
@@ -245,6 +270,132 @@ pub async fn list(
         reports,
         next_cursor: page.next_cursor().map(|cursor| cursor.as_str().to_owned()),
     })
+}
+
+fn enrich_candidate(report: &mut RunCandidate, inspection: &RunInspection, retained_title: bool) {
+    report.source =
+        serde_json::from_value(inspection.document["inputs"]["project"]["revision"].clone())
+            .ok()
+            .map(|revision| crate::api::SourceRunIdentity {
+                repository: inspection.replay_arguments.repository.clone(),
+                revision,
+                scenario: inspection.replay_arguments.scenario_path().to_owned(),
+            });
+    report.outcome = inspection
+        .document
+        .pointer("/physical/mission/status")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| Some("infrastructure_failed".to_owned()));
+    if let Some(path) = inspection
+        .document
+        .pointer("/replay/arguments/scenario")
+        .and_then(Value::as_str)
+    {
+        report.scenario = path.to_owned();
+    }
+    if retained_title
+        && let Some(title) = inspection
+            .document
+            .pointer("/selection/missionName")
+            .and_then(Value::as_str)
+            .filter(|title| {
+                !title.trim().is_empty()
+                    && title.len() <= 128
+                    && !title.chars().any(char::is_control)
+            })
+    {
+        report.scenario = title.to_owned();
+    }
+    report.details_unavailable = false;
+    report.participant = participant(&inspection.document).or_else(|| report.participant.take());
+}
+
+/// Required report ancestry completes before optional camera discovery. Both
+/// phases share one deadline; only the required phase may refuse the whole page.
+async fn derived_reports<F, Fut, M, Media>(
+    mut reports: Vec<RunCandidate>,
+    parent: crate::relationships::ParentRun,
+    budget: Duration,
+    read: F,
+    recording: M,
+) -> Result<Vec<RunCandidate>, ToolError>
+where
+    F: Fn(ArtifactId) -> Fut,
+    Fut: Future<Output = Result<RunInspection, ToolError>> + Send + 'static,
+    M: Fn(Value) -> Media,
+    Media: Future<Output = Option<RecordingAccess>> + Send + 'static,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    let slots = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut reads = tokio::task::JoinSet::new();
+    for (index, report) in reports.iter().enumerate() {
+        let future = read(report.report);
+        let slots = slots.clone();
+        reads.spawn(async move {
+            let _permit = slots.acquire_owned().await.expect("local read semaphore");
+            (index, future.await)
+        });
+    }
+    let mut confirmed = BTreeSet::new();
+    let mut media = Vec::new();
+    while !reads.is_empty() {
+        let Ok(Some(Ok((index, Ok(inspection))))) =
+            tokio::time::timeout_at(deadline, reads.join_next()).await
+        else {
+            return Err(rejected(
+                "retained reports are unavailable or not readable by the caller",
+            ));
+        };
+        if inspection.report != reports[index].report {
+            return Err(rejected(
+                "retained reports are unavailable or not readable by the caller",
+            ));
+        }
+        if !crate::relationships::derived_from(&inspection.document, &parent) {
+            continue;
+        }
+        enrich_candidate(&mut reports[index], &inspection, true);
+        confirmed.insert(reports[index].report);
+        // Only the fields used by recording_access survive into optional checks.
+        // Native trial validation remains in that function; no frame map is read.
+        let mission = &inspection.document["physical"]["mission"];
+        let trials = mission["trials"].as_array().map(|trials| {
+            trials
+                .iter()
+                .map(|trial| serde_json::json!({"trialId":trial["trialId"]}))
+                .collect::<Vec<_>>()
+        });
+        let mut subject = serde_json::json!({"outputs":inspection.document["outputs"]});
+        if let Some(trials) = trials {
+            subject["physical"] = serde_json::json!({"mission":{
+                "trials":trials,"semanticSnapshotVisibility":mission["semanticSnapshotVisibility"]}});
+        }
+        media.push((index, subject));
+    }
+    // Dropping either JoinSet cancels its owned HTTP futures at this same bound.
+    drop(reads);
+    let mut cameras = tokio::task::JoinSet::new();
+    for (index, subject) in media {
+        let future = recording(subject);
+        let slots = slots.clone();
+        cameras.spawn(async move {
+            let _permit = slots.acquire_owned().await.expect("local media semaphore");
+            (index, future.await)
+        });
+    }
+    while !cameras.is_empty() {
+        let Ok(Some(Ok((index, access)))) =
+            tokio::time::timeout_at(deadline, cameras.join_next()).await
+        else {
+            break;
+        };
+        reports[index].recording_available = access.is_some();
+        reports[index].recording_trial = access.and_then(|access| access.trial);
+    }
+    drop(cameras);
+    reports.retain(|report| confirmed.contains(&report.report));
+    Ok(reports)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -677,6 +828,186 @@ mod tests {
             "metadata":{"kind":"simulation","product":"report","taskId":"019a5b30-0000-7000-8000-000000000002"},
             "createdAt":"2026-11-23T00:00:00Z"
         })).unwrap()
+    }
+
+    #[test]
+    fn derived_page_requires_native_producer_and_explicit_artifact_provenance() {
+        let parent = crate::relationships::ParentRun {
+            artifact: ArtifactId::new(),
+            sha256: crate::api::Digest::try_from("ab".repeat(32)).unwrap(),
+        };
+        let mut report = record();
+        assert!(candidate_for_parent(&report, None).is_some());
+        assert!(candidate_for_parent(&report, Some(&parent)).is_none());
+        report.provenance.derived_from =
+            veoveo_mcp_artifact::contract::DerivedFrom::new(BTreeSet::from([parent.artifact]))
+                .unwrap();
+        let row = candidate_for_parent(&report, Some(&parent)).unwrap();
+        let data = serde_json::to_value(row).unwrap();
+        assert!(data.get("parentReport").is_none());
+        assert!(!data.to_string().contains(&parent.artifact.to_string()));
+        report.provenance.acting_server = None;
+        assert!(candidate_for_parent(&report, Some(&parent)).is_none());
+        report = record();
+        report.artifact_id = parent.artifact;
+        report.provenance.derived_from =
+            veoveo_mcp_artifact::contract::DerivedFrom::new(BTreeSet::from([parent.artifact]))
+                .unwrap();
+        assert!(candidate_for_parent(&report, Some(&parent)).is_none());
+    }
+
+    fn derived_inspection(
+        id: ArtifactId,
+        parent: &crate::relationships::ParentRun,
+    ) -> RunInspection {
+        // Synthetic verified-reader DTO, not an Artifact byte or authorization proof.
+        RunInspection {
+            report: id,
+            name: "synthetic report".into(),
+            created_at: "2026-11-24T00:00:00Z".into(),
+            sha256: crate::api::Digest::try_from("ef".repeat(32)).unwrap(),
+            document: json!({"parentReport":parent,"selection":{"missionName":"Measured locomotion","robot":{"name":"Selected robot"}},
+                "physical":{"mission":{"status":"completed"}},"outputs":{}}),
+            replay_arguments: serde_json::from_value(json!({"repository":"ab".repeat(16),
+                "revision":format!("@{}","cd".repeat(32)),"scenario":"scenarios/locomotion.json"}))
+            .unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn verified_derived_children_survive_slow_or_unavailable_optional_cameras() {
+        for slow in [false, true] {
+            let parent = crate::relationships::ParentRun {
+                artifact: ArtifactId::new(),
+                sha256: crate::api::Digest::try_from("ab".repeat(32)).unwrap(),
+            };
+            let mut second = record();
+            second.artifact_id = ArtifactId::new();
+            let reports = vec![candidate(&record()).unwrap(), candidate(&second).unwrap()];
+            let expected = reports.iter().map(|row| row.report).collect::<Vec<_>>();
+            let result = derived_reports(
+                reports,
+                parent.clone(),
+                Duration::from_millis(30),
+                move |id| {
+                    let inspection = derived_inspection(id, &parent);
+                    async move { Ok(inspection) }
+                },
+                move |_| async move {
+                    if slow {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    None
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                result.iter().map(|row| row.report).collect::<Vec<_>>(),
+                expected
+            );
+            assert!(
+                result
+                    .iter()
+                    .all(|row| !row.details_unavailable && !row.recording_available)
+            );
+            assert!(
+                result
+                    .iter()
+                    .all(|row| row.scenario == "Measured locomotion")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unresolved_derived_ancestry_refuses_the_page_before_any_optional_camera_lookup() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for timeout in [false, true] {
+            let parent = crate::relationships::ParentRun {
+                artifact: ArtifactId::new(),
+                sha256: crate::api::Digest::try_from("ab".repeat(32)).unwrap(),
+            };
+            let readable = record().artifact_id;
+            let mut unresolved = record();
+            unresolved.artifact_id = ArtifactId::new();
+            let private_id = unresolved.artifact_id.to_string();
+            let reports = vec![
+                candidate(&record()).unwrap(),
+                candidate(&unresolved).unwrap(),
+            ];
+            let cameras = Arc::new(AtomicUsize::new(0));
+            let seen = cameras.clone();
+            let result = derived_reports(
+                reports,
+                parent.clone(),
+                Duration::from_millis(30),
+                move |id| {
+                    let parent = parent.clone();
+                    async move {
+                        if id != readable {
+                            if timeout {
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                            }
+                            return Err(rejected("synthetic private provider details"));
+                        }
+                        Ok(derived_inspection(id, &parent))
+                    }
+                },
+                move |_| {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    async { None }
+                },
+            )
+            .await;
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("retained reports are unavailable"));
+            assert!(!error.contains("synthetic private"));
+            assert!(!error.contains(&private_id));
+            assert_eq!(cameras.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[test]
+    fn optional_private_native_lineage_readback_matches_both_exact_children() {
+        let Ok(path) = std::env::var("SIM_LINEAGE_FIXTURE_JSON") else {
+            return;
+        };
+        // Owner-authorized selected API fields, not original Artifact bytes or a permission probe.
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let parent_id: ArtifactId = serde_json::from_value(fixture["parent"].clone()).unwrap();
+        let results = fixture["results"].as_array().unwrap();
+        let original = results
+            .iter()
+            .find(|row| row["report"] == fixture["parent"])
+            .unwrap();
+        let parent = crate::relationships::ParentRun {
+            artifact: parent_id,
+            sha256: serde_json::from_value(original["sha256"].clone()).unwrap(),
+        };
+        let children = fixture["children"].as_array().unwrap();
+        assert_eq!(children.len(), 2);
+        for id in children {
+            let child = results.iter().find(|row| &row["report"] == id).unwrap();
+            // The retained readback omits unrelated Artifact display fields. Supply
+            // synthetic defaults only for those absent required struct members.
+            let mut metadata = serde_json::to_value(record()).unwrap();
+            for (key, value) in child["record"].as_object().unwrap() {
+                metadata[key] = value.clone();
+            }
+            let metadata: ArtifactRecord = serde_json::from_value(metadata).unwrap();
+            let candidate = candidate_for_parent(&metadata, Some(&parent)).unwrap();
+            assert_eq!(serde_json::to_value(candidate.report).unwrap(), *id);
+            assert!(crate::relationships::derived_from(
+                &child["document"],
+                &parent
+            ));
+            let mut wrong = parent.clone();
+            wrong.sha256 = crate::api::Digest::try_from("00".repeat(32)).unwrap();
+            assert!(!crate::relationships::derived_from(
+                &child["document"],
+                &wrong
+            ));
+        }
     }
 
     #[test]

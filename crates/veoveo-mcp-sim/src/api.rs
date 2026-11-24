@@ -119,6 +119,9 @@ pub struct RunCompleted {
 pub struct ListRunsRequest {
     #[serde(default)]
     pub cursor: Option<String>,
+    /// One caller-authorized page of reports explicitly derived from this readable parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_report: Option<ArtifactId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -432,6 +435,26 @@ impl PermissionDefinition for SimPermission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn derived_run_paging_is_optional_and_does_not_rewrite_empty_continuations() {
+        let ordinary: ListRunsRequest = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(ordinary.parent_report.is_none());
+        let parent = ArtifactId::new();
+        let next: ListRunsRequest = serde_json::from_value(serde_json::json!({
+            "parentReport":parent,"cursor":"native-caller-bound-cursor"}))
+        .unwrap();
+        assert_eq!(next.parent_report, Some(parent));
+        assert_eq!(next.cursor.as_deref(), Some("native-caller-bound-cursor"));
+        let page = RunListing {
+            reports: vec![],
+            next_cursor: Some("next-page".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(page).unwrap()["nextCursor"],
+            "next-page"
+        );
+    }
 
     #[test]
     fn public_tool_arguments_and_schema_use_the_same_camel_case_contract() {

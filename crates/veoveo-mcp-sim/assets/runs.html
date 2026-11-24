@@ -39,6 +39,7 @@
 'use strict';
 const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.getElementById('sim-review-data').textContent):null;
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
+let derivedState=null,requestedDerivedReport=null;
 let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=null,requestedSource=null,acceptScenarioResult=true,sourceEntryRead=false,sourceLinkStarted=null,nativeInput=null,nativeEntry=null,requestedPoint=null;
 let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null,retentionEpoch=0,retentionTimer=null;
 function post(message){if(fullReview)return;parent.postMessage({jsonrpc:'2.0',...message},'*')}
@@ -192,13 +193,14 @@ function openSourceEntry(){
  if(sourceEntryRead&&!pushedScenario){sourceEntryRead=false;sourceLinkStarted=requestedSource;projects?.inspect(requestedSource.scenario)}
 }
 function selectSource(source,data=null,fromLink=false){
+ derivedState=null;requestedDerivedReport=null;
  if(fromLink&&sameSource(sourceLinkStarted,source))return;
  nativeInput=null;nativeEntry=null;requestedPoint=null;requestedSource=source;pushedScenario=data;pushedReport=null;acceptScenarioResult=true;sourceEntryRead=fromLink&&!data;openGeneration++;
  if(initialized)openSourceEntry();
 }
-function selectReport(report,trial,point=null,entry=null){pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
+function selectReport(report,trial,point=null,entry=null){if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
 function selectToolInput(args){
- if(typeof args?.report==='string'){if(args.point!=null&&!nativePointId(args.point))return;const input={report:args.report,trial:args.trial,point:args.point??null};selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point});return}
+ if(typeof args?.report==='string'){if(args.derived==='1')requestedDerivedReport=args.report;if(args.point!=null&&!nativePointId(args.point))return;const input={report:args.report,trial:args.trial,point:args.point??null};selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point});return}
  const fromLink=args?.view==='projects',source=sourcePin(args);
  const fields=fromLink?['view','repository','revision','scenario']:['repository','revision','scenario'];
  if(!source||Object.keys(args).some(key=>!fields.includes(key)))return;
@@ -399,6 +401,55 @@ async function loadAssets(value,generation,implicitTrial=false){
 
 function detail(title,value){const d=node('details');d.append(node('summary',title),node('pre',JSON.stringify(value,null,2)));return d}
 function repeatArguments(value){return {...value.replayArguments,parentReport:value.report}}
+/* derived-runs:start */
+function derivedRunsUrl(report){return '/apps/sim/runs?report='+encodeURIComponent(report)+'&derived=1'}
+function findDerivedRuns(value){
+ if(fullReview){openLink(derivedRunsUrl(value.report));return}
+ const state=derivedState;if(state?.report!==value.report)return;
+ state.element.scrollIntoView?.({block:'start'});
+ if(!state.loaded&&!state.busy)loadDerivedRuns(state);
+}
+function drawDerivedRuns(state){
+ const panel=state.element;panel.replaceChildren(node('h2','Derived runs'));
+ panel.append(node('p','Runs that explicitly name this report as their parent. Each run has its own native history.','source-note'));
+ for(const item of state.items.values()){
+  const button=node('button',`${rowTitle(item,null)} · ${item.outcome||'retained'} · ${when(item.createdAt)}`,'run-item');
+  button.onclick=()=>selectListedReport(item);panel.append(button);
+ }
+ if(state.error)panel.append(node('p','Derived runs could not be checked. The parent or report page may be unavailable.','source-note'));
+ else if(state.loaded){
+  panel.append(node('p',state.cursor?(state.lastMatches?'Additional accessible report pages remain.':'No matching readable derived runs on this page. Earlier report pages remain.'):
+   state.items.size?'No further accessible report pages.':'No readable derived runs were found on the checked report pages.','source-note'));
+ }
+ const action=node('button',state.busy?'Checking one report page…':state.error?'Retry derived runs':state.loaded?(state.cursor?'Check earlier report page':'Check derived runs again'):'Find derived runs');
+ action.disabled=state.busy;
+ action.onclick=()=>{
+  if(state.loaded&&!state.cursor&&!state.error){state.items.clear();state.loaded=false;state.lastMatches=0}
+  return loadDerivedRuns(state);
+ };panel.append(action);
+}
+async function loadDerivedRuns(state){
+ if(state.busy||state!==derivedState||selected?.report!==state.report)return;
+ state.busy=true;state.error=false;drawDerivedRuns(state);
+ try{
+  const page=await tool('list_runs',{parentReport:state.report,cursor:state.cursor});
+  if(closed||state!==derivedState||selected?.report!==state.report)return;
+  for(const item of page.reports){state.items.set(item.report,item);rows.set(item.report,item)}
+  state.cursor=page.nextCursor;state.loaded=true;state.lastMatches=page.reports.length;
+ }catch{if(state===derivedState)state.error=true}
+ finally{if(state===derivedState){state.busy=false;drawDerivedRuns(state)}}
+}
+function derivedRuns(value){
+ const panel=node('section',undefined,'derived-runs');
+ if(fullReview){panel.append(link('Find derived runs',derivedRunsUrl(value.report)));return panel}
+ if(derivedState?.report!==value.report)derivedState={report:value.report,cursor:null,items:new Map(),loaded:false,busy:false,error:false};
+ derivedState.element=panel;drawDerivedRuns(derivedState);
+ if(requestedDerivedReport===value.report&&!derivedState.loaded&&!derivedState.busy){
+  requestedDerivedReport=null;const state=derivedState;queueMicrotask(()=>loadDerivedRuns(state));
+ }
+ return panel;
+}
+/* derived-runs:end */
 function relatedRun(role,relations=assets?.relatedRuns){const relation=relations?.[role];if(!relation)return null;const box=node('div',undefined,'related-run');box.append(link((role==='parent'?'Parent run: ':'Walking evidence: ')+relation.title,relation.reviewUri));box.append(node('p',[relation.outcome,when(relation.createdAt)].filter(Boolean).join(' · '),'source-note'));return box}
 function libraryNavigation(library){if(!library?.viewUri)return null;const panel=node('section',undefined,'source-library');panel.append(link('Browse pinned robot and scene library ↗',library.viewUri));panel.append(node('p','Authored models and scenes. Available source does not establish a runnable controller or a passing simulation.','source-note'));return panel}
 function runUrl(report){return '/apps/sim/runs?report='+encodeURIComponent(report)+(selectedTrial?'&trial='+encodeURIComponent(selectedTrial):'')+(requestedPoint?'&point='+encodeURIComponent(requestedPoint):'')}
@@ -448,7 +499,7 @@ function pairRounds(m){
 function render(){
  if(!selected)return;
  const value=selected,r=value.document,p=r.physical,batch=p?.mission,trials=batch?.trials,paired=Array.isArray(trials),m=missionFor(value),selection=assets?.selection,identity=paired?{...(selection||r.selection),participants:r.selection?.participants}:selection||r.selection,root=$('inspection'),row=rows.get(value.report),seconds=simulationSeconds(m);
- root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(paired){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗',runUrl(value.report)));const definition=runDefinitionSource(value);if(definition)reviewLinks.append(link('Simulation definition',definitionUrl(definition)));if(!fullReview&&(assets?.video||assets?.pointSelectionUnresolved&&assets?.reviewUri)){const play=node('button',assets.pointSelectionUnresolved?'Review selected native point':assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,identity),'narrative'));if(!m&&typeof r.infrastructureError==='string'&&r.infrastructureError){root.append(node('p','Retained diagnostic: '+r.infrastructureError,'error'));root.append(link('Read the retained report ↗','/view/artifact/'+encodeURIComponent(value.report)+'/'+encodeURIComponent(value.name)))}const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
+ root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(paired){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗',runUrl(value.report)));const definition=runDefinitionSource(value);if(definition)reviewLinks.append(link('Simulation definition',definitionUrl(definition)));const children=node('button','Find derived runs','link');children.onclick=()=>findDerivedRuns(value);reviewLinks.append(children);if(!fullReview&&(assets?.video||assets?.pointSelectionUnresolved&&assets?.reviewUri)){const play=node('button',assets.pointSelectionUnresolved?'Review selected native point':assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,identity),'narrative'));if(!m&&typeof r.infrastructureError==='string'&&r.infrastructureError){root.append(node('p','Retained diagnostic: '+r.infrastructureError,'error'));root.append(link('Read the retained report ↗','/view/artifact/'+encodeURIComponent(value.report)+'/'+encodeURIComponent(value.name)))}const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
  const meta=node('div',undefined,'run-meta');for(const [number,label]of (m?.completedIterations!==undefined?[[m.completedIterations,'completed learning iterations'],[m.trainingInputs?.numEnvs??selection?.nativeEnvironment?.numEnvs??'—','parallel environments'],[Number.isFinite(m.observations?.[0]?.learnerWallSeconds)?m.observations[0].learnerWallSeconds.toFixed(2):'—','learner wall seconds']]:clockMetrics(m,paired?trialDocument(r,m).physical.recording:p?.recording))){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
  if(paired)root.append(trialPicker(value,trials,m));
  const player=playbackFor(value);if(player)root.append(player);
@@ -459,7 +510,7 @@ function render(){
 
  const heading=node('div',undefined,'section-heading');heading.append(node('h2','Decisions and observations'),node('p','Native Axionomy exchanges and exact account changes'));root.append(heading);const history=historyFor(value);root.append(history.status,history.element);
  const parentRun=relatedRun('parent');if(parentRun)root.append(parentRun);
- const actions=node('div',undefined,'actions'),again=node('button','Run the pinned simulation again','primary');again.disabled=!!currentTask;again.onclick=()=>fullReview?openLink(runUrl(value.report)):runAgain(repeatArguments(value));if(fullReview)again.textContent='Return to Simulation to run again';actions.append(again);if(assets?.controller)actions.append(link('Controller weights',assets.controller.viewUri));if(assets?.checkpoint)actions.append(link('Learned checkpoint',assets.checkpoint.viewUri));root.append(actions);
+ const actions=node('div',undefined,'actions'),again=node('button','Run the pinned simulation again','primary');again.disabled=!!currentTask;again.onclick=()=>fullReview?openLink(runUrl(value.report)):runAgain(repeatArguments(value));if(fullReview)again.textContent='Return to Simulation to run again';actions.append(again);if(assets?.controller)actions.append(link('Controller weights',assets.controller.viewUri));if(assets?.checkpoint)actions.append(link('Learned checkpoint',assets.checkpoint.viewUri));root.append(actions,derivedRuns(value));
  const sameDefinition=definition?relatedScenarioRuns([...rows.values()],definition).filter(item=>item.report!==value.report):[];
  if(sameDefinition.length){const related=node('div',undefined,'related');related.append(node('h3','Other runs of this definition'));const other=node('div',undefined,'related-list');for(const item of sameDefinition.slice(0,4)){const b=node('button',[item.participant,human(item.scenario),item.outcome||'retained',when(item.createdAt)].filter(Boolean).join(' · '));b.onclick=()=>selectListedReport(item);other.append(b)}related.append(other);root.append(related);}
  const technical=node('details',undefined,'technical');technical.append(node('summary','Source pins and technical details'));technical.append(node('p',row?when(row.createdAt):'Retained run report'));technical.append(detail('Verified selected assets',selection),detail('Execution and cleanup',{execution:p?.executionOutcome,infrastructureError:r.infrastructureError||p?.infrastructureError,workerCleanup:p?.workerCleanup,workerExitSuccess:p?.workerExitSuccess,executionGateClosed:r.executionGateClosed}),detail('Replay inputs',{arguments:value.replayArguments,requiresCurrentInputGrants:true,bitwiseGpuReplayQualified:false}),detail('Output members',r.outputs),detail('Original report and SHA-256 '+value.sha256,r));root.append(technical);

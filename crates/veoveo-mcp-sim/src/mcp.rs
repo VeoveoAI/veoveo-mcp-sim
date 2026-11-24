@@ -102,7 +102,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<ListRunsRequest, _, _>(
-            "Discover caller-readable retained Sim reports through Artifact's native paginated collection. A report's historical Task ID is provenance, not an active Task handle.",
+            "Discover one caller-readable page of retained Sim reports through Artifact. Optional parentReport returns only explicitly derived runs after reauthorizing that parent. An empty page with nextCursor is not exhaustion. A historical Task ID is provenance, not an active handle.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |_, request, context| async move { crate::runs::list(request, context).await },
         )

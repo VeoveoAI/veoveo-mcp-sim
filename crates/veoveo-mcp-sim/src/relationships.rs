@@ -61,6 +61,12 @@ fn verify_binding(expected: &ParentRun, current: Option<&ParentRun>) -> Result<(
     Ok(())
 }
 
+/// Exact ordinary product lineage, independently of controller use or semantic ancestry.
+pub(crate) fn derived_from(document: &Value, parent: &ParentRun) -> bool {
+    serde_json::from_value::<ParentRun>(document["parentReport"].clone())
+        .is_ok_and(|retained| retained == *parent)
+}
+
 /// Only retained, internally agreeing references are projected. An arbitrary
 /// participant pointer or Artifact metadata is not proof of a walking result.
 fn targets(document: &Value) -> BTreeMap<String, ParentRun> {
@@ -199,6 +205,29 @@ mod tests {
             }))
             .unwrap(),
         }
+    }
+
+    #[test]
+    fn reverse_relationship_requires_exact_parent_id_and_digest_not_matching_inputs() {
+        let parent = ParentRun {
+            artifact: ArtifactId::new(),
+            sha256: digest(),
+        };
+        let mut report = json!({"parentReport": parent, "controller":{"artifact":parent.artifact},
+            "seed":17,"physical":{"mission":{"status":"failed"}}});
+        assert!(derived_from(&report, &parent));
+        report["parentReport"]["sha256"] = json!("cd".repeat(32));
+        assert!(!derived_from(&report, &parent));
+        report["parentReport"] = json!({"artifact":ArtifactId::new(),"sha256":digest()});
+        assert!(!derived_from(&report, &parent));
+        report["parentReport"] = Value::Null;
+        assert!(!derived_from(&report, &parent));
+        report["participantEvidence"] =
+            json!({"red":{"report":parent.artifact,"reportSha256":digest()}});
+        assert!(!derived_from(&report, &parent));
+        report["parentReport"] =
+            json!({"artifact":parent.artifact,"sha256":digest(),"untrusted":"extra"});
+        assert!(!derived_from(&report, &parent));
     }
 
     #[test]

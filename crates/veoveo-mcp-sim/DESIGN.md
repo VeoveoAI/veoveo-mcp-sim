@@ -1251,3 +1251,69 @@ observations or samples. Actual native physics and camera qualification remain
 separate, using source-owned benign locomotion choices rather than adapter-owned
 strategy. All participant bindings and current-runtime held-out prerequisites
 remain unchanged.
+
+## Browsing explicit derived simulation runs
+
+Reverse browsing uses the existing caller-authorized report collection, not a
+relationship index. `list_runs.parentReport` is optional. When supplied, Sim first
+reopens and validates that parent as the current caller and freezes its current
+Artifact ID and SHA for this request. One normal native Artifact page is read.
+Only readable Sim reports whose explicit retained `parentReport` matches both
+values and whose Artifact derivation includes the same parent are returned.
+Matching weights, controller use, seed, source or a walking-evidence pointer alone
+does not establish this relationship. Ancestry resolution is required; optional
+camera availability is a separate bounded phase and cannot discard a verified
+child. If any candidate's ancestry remains unresolved at the page deadline, the
+request fails with the generic retryable page error and no continuation is
+returned. A camera timeout simply leaves that child's recording marker unset.
+Ordinary unfiltered listing retains its existing partial-detail behavior. Ordinary listing gains no parent-reference
+fields and does not perform a parent read.
+
+The reviewer exposes a user-initiated Find derived runs action. Each click reads
+one bounded native page, with independent pagination and a visible continuation
+when that page has no matches. Exhaustion means no further caller-visible report
+pages, not that no private or temporarily unreadable children exist. Each page
+reauthorizes the parent and every returned child; denial reveals no titles or
+counts. An unavailable parent or failed page keeps the action retryable without
+silently advancing its cursor. At exhaustion, an explicit recheck starts one new
+first page, allowing newly retained children to be found without polling.
+Selecting another report invalidates pending
+results. No global scan or reverse lookup runs on ordinary opening.
+
+The authenticated full review uses the same action by opening the existing Hub
+Simulation App at the selected report with explicit `derived=1` browsing intent.
+That entry opens the parent normally and requests only the first derived page.
+Embedded App actions stay in their current review. Both use the same named run
+links and current-caller reads, including Run again's existing exact parent
+binding. There is no extra own-origin API, store, route or authority, and each
+invocation still has an independent native semantic history.
+
+## Historical display with an expressly bound gallery cover
+
+Physical admission and replay keep their complete recorded model/package proof.
+Optional historical display first uses a valid pinned presentation without reading
+a moving head. A head presentation with one additional standalone gallery image
+may be used only through an expressly linked model preview bound to the original
+immutable model, not as a substitute execution package.
+
+The original pinned SOURCE manifest must account exactly for every recorded
+URDF, mesh, material and texture. The head must preserve that same complete
+geometry digest set. Its only extra geometry-like file may be one root-level
+PNG/JPEG cover whose SHA and Git blob equal its thumbnail binding and whose byte
+count is declared in SOURCE.files. No thumbnail byte-count field is required.
+The current caller must independently read the linked model Artifact: its name,
+USDZ type, available state and metadata must bind the exact original native
+repository, revision, URDF path and SHA. This establishes which immutable model
+that authored preview represents; the extra gallery cover never supplies model
+resources or changes the executed closure.
+
+Only after those source/geometry/model checks pass are image bytes fetched. The
+native cover at the authorized head and the independently authorized original
+thumbnail Artifact must each match the declared SHA and size, with matching name
+and image type. Both reads are bounded to 2 MiB and remain inside the existing
+optional preview time budget. Thumb still returns the small display image under
+current access. A refusal, mismatch or timeout keeps the literal original source
+and working video usable, with no unverified replacement. Unknown extra mesh or
+texture, changed original resources or missing historical source proof cannot
+use this exception. No model-format parser, source registry or execution change
+is added.

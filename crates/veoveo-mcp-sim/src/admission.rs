@@ -879,6 +879,43 @@ impl Reader {
         Ok(bytes)
     }
 
+    /// Optional display bytes only; this never adds an admitted execution input.
+    pub(crate) async fn presentation_cover(
+        &self,
+        source: &SourceIdentity,
+        path: &str,
+        expected: &Digest,
+        size: u64,
+    ) -> Result<()> {
+        safe_relative(path)?;
+        ensure!(
+            size > 0 && size <= 2 * 1024 * 1024,
+            "gallery cover exceeds display bound"
+        );
+        let (headers, bytes) = self
+            .get(
+                self.route(
+                    &source.repository,
+                    "files",
+                    &format!("@{}", source.revision.as_str()),
+                    path,
+                )?,
+                ReadPhase::File,
+                2 * 1024 * 1024,
+            )
+            .await?;
+        ensure!(
+            headers
+                .get("lore-revision")
+                .and_then(|value| value.to_str().ok())
+                == Some(source.revision.as_str())
+                && bytes.len() as u64 == size
+                && &digest(&bytes) == expected,
+            "gallery source differs from its immutable display binding"
+        );
+        Ok(())
+    }
+
     pub(crate) async fn presentation_head(
         &self,
         source: &SourceIdentity,
