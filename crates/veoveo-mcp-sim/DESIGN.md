@@ -829,3 +829,16 @@ They log only closed phase labels and an optional numeric HTTP status, never
 URLs, tokens, provider bodies or source identifiers. A transport failure does not
 establish credential expiry. This removes measured unused catalog reads without
 adding retries, alias fallback or a second source registry.
+
+## Ordinary motion measurement boundary
+
+An ordinary motion report marks its accepted physical tail known only after the
+worker supplied readiness and a fenced terminal physical response was committed
+through the native project mission, with no pending command and at least one
+accepted observation. Completed and failed native terminal states can establish
+that boundary. Ready, pending, cancelled and interrupted states remain
+conservative. This flag describes measured work, not controller fitness or child
+cleanup. Match evidence separately requires completed motion, a healthy clean
+worker exit, the exact selected geometry/controller/runtime and the project
+eligibility predicate. Historical reports are unchanged and need a fresh walk
+when their retained boundary cannot satisfy admission.
