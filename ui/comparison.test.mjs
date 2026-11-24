@@ -75,3 +75,56 @@ test('only the verified governing package compares, excluding unrelated mounted 
  delete right.assets.selection.governingMission;
  assert.ok(!context.comparisonProvenance(left,right).some(value=>/mission source/.test(value)));
 });
+
+
+function pairedProjection({trial='trial-0002',firstMissing=false,period=.05}={}){
+ const rows=[17,27183,31415,16180].map((seed,index)=>({trialId:`trial-000${index}`,seed,status:index===1?'interrupted':'completed',redScore:String(index+1),blueScore:'0',physicsDtNs:5000000,observations:[0,1].map(round=>({physical:{sequence:round+1,round,startPhysicsStep:round*20,endPhysicsStep:(round+1)*20},redSemanticRate:'observe/red/advance/tagged',blueSemanticRate:'observe/blue/guard/missed'}))}));
+ const cue=round=>({sequence:round+1,round,observedPhysicsStep:(round+1)*20,capturedPhysicsStep:(round+1)*20,videoTimeSeconds:(round+1)*.1,observedTimeSeconds:(round+1)*.1,capturedTimeSeconds:(round+1)*.1,startFrame:{observedPhysicsStep:round*20,capturedPhysicsStep:round*20,observedTimeSeconds:round*.1,capturedTimeSeconds:round*.1,videoTimeSeconds:round*.1}});
+ const cues=[cue(0),cue(1)];if(firstMissing)cues[0].startFrame=null;
+ const rates=[0,1].flatMap(()=>['begin-round','choose/red/advance','choose/blue/guard','observe/red/advance/tagged','observe/blue/guard/missed','end-round']);
+ return {trial,report:{report:'same-batch',document:{physical:{mission:{trials:rows}},outputs:{trials:rows.map(row=>({trialId:row.trialId,video:{artifact:row.trialId+'-movie'}}))}}},history:{package:{name:'tag'},document:{source:{key:'tag'},frames:rates.map(rate=>({exchange:{rate:{key:'tag/rate/'+rate}}}))}},media:{cues,framePeriodSeconds:period}};
+}
+test('paired comparison uses selected trial observations and both team exchanges with actual interval start and end frames',()=>{
+ const value=pairedProjection();assert.equal(context.comparisonMission(value).trialId,'trial-0002');assert.equal(context.comparisonMission(value).seed,31415);
+ const events=context.comparisonEvents(value);
+ const first=rate=>events.find(event=>event.rate===rate);
+ assert.equal(first('choose/red/advance').cue.observedPhysicsStep,0);
+ assert.equal(first('choose/blue/guard').cue.videoTimeSeconds,0);
+ assert.equal(first('observe/red/advance/tagged').cue.observedPhysicsStep,20);
+ assert.equal(first('observe/blue/guard/missed').cue.videoTimeSeconds,.1);
+ assert.equal(events.find(event=>event.rate==='choose/red/advance'&&event.occurrence===2).cue.observedPhysicsStep,20);
+ assert.equal(events.find(event=>event.rate==='observe/blue/guard/missed'&&event.occurrence===2).cue.observedPhysicsStep,40);
+ assert.ok(events.filter(event=>['begin-round','end-round'].includes(event.rate)).every(event=>!event.seekable));
+ assert.equal(context.comparisonTrialDocument(value).outputs.video.artifact,'trial-0002-movie');
+});
+test('a missing early paired frame keeps occurrence positions instead of borrowing the next round or sibling',()=>{
+ const value=pairedProjection({firstMissing:true});const events=context.comparisonEvents(value);
+ const choices=events.filter(event=>event.rate==='choose/red/advance');
+ assert.equal(choices[0].seekable,false);assert.equal(choices[0].cue,null);
+ assert.equal(choices[1].cue.observedPhysicsStep,20);
+ value.trial='trial-0004';assert.equal(context.comparisonMission(value),null);assert.equal(context.comparisonEvents(value).length,12);
+ assert.ok(context.comparisonEvents(value).every(event=>!event.seekable));
+});
+test('same-batch trial comparison shows true seeds and independent interrupted outcomes without asserting equivalence',()=>{
+ const first=pairedProjection({trial:'trial-0000',period:.05}),second=pairedProjection({trial:'trial-0001',period:.1});
+ assert.equal(context.comparisonMission(second).status,'interrupted');
+ const facts=context.comparisonProvenance(first,second);assert.ok(facts.includes('Different recorded trial seeds'));assert.ok(!facts.some(fact=>/matched|equivalen|genealogy/.test(fact)));
+ const common=context.commonComparisonEvents(first,second);assert.ok(common.some(event=>event.rate==='observe/blue/guard/missed'&&event.seekable));
+ second.media=null;assert.ok(context.commonComparisonEvents(first,second).every(event=>!event.seekable));
+ second.history=null;assert.equal(context.commonComparisonEvents(first,second).length,0);
+});
+
+
+test('four-trial alignment uses each retained frame clock and can leave a refused member independent',()=>{
+ const values=[0,1,2,3].map(index=>pairedProjection({trial:`trial-000${index}`}));
+ for(const [index,value]of values.entries()){
+  value.media.video='private-trial-'+index;value.media.frames=[[0,0],[10,.05],[20,.1],[40,.2]];
+ }
+ const events=context.sharedComparisonEvents(values);const observed=events.find(event=>event.rate==='observe/red/advance/tagged');
+ assert.equal(observed.sides.length,4);assert.ok(observed.sides.every(side=>side.cue.observedPhysicsStep===20));
+ assert.deepEqual(JSON.parse(JSON.stringify(context.sharedMediaRange(observed,[.2,.2,.2,.2]))),{minimum:-.1,maximum:.1});
+ const actual=context.recordedGridFrame(values[2],7);assert.equal(actual.capturedPhysicsStep,10);assert.equal(actual.videoTimeSeconds,.05);assert.equal(context.recordedGridFrame(values[2],41),null);
+ values[3].media=null;const partial=context.sharedComparisonEvents(values).find(event=>event.rate==='observe/red/advance/tagged');
+ assert.equal(partial.sides[3],null);assert.equal(partial.seekable,true);assert.ok(context.sharedMediaRange(partial,[.2,.2,.2,undefined]));
+ values[2].history=null;assert.equal(context.sharedComparisonEvents(values)[0].sides[2],null);
+});

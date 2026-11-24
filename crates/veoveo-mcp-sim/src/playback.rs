@@ -40,6 +40,7 @@ pub(crate) fn routes(hub: url::Url, http: reqwest::Client) -> Router {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
+    view: Option<ReviewLayout>,
     point: Option<String>,
     trial: Option<String>,
     compare: Option<String>,
@@ -47,6 +48,11 @@ struct Selection {
     compare_point: Option<String>,
     #[serde(rename = "compareTrial")]
     compare_trial: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewLayout {
+    Trials,
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,7 +92,11 @@ async fn review(
         let reader=Reader::new(service.hub.clone(),service.http.clone(),
             calls.for_request(&identity,&bearer)?,identity.profile.clone());
         let other=selection.compare.map(ArtifactId::parse).transpose()?;
-        ensure!(other.is_none_or(|other|other!=id),"comparison requires distinct reports");
+
+        let mut bootstrap = if matches!(selection.view, Some(ReviewLayout::Trials)) {
+            ensure!(other.is_none(), "batch grid cannot also select a second report");
+            grid_projection(id, selection.point.as_deref(), selection.trial.as_deref(), reader, &artifacts).await?
+        } else {
         let (left,right)=tokio::join!(
             review_projection(id,selection.point.as_deref(),selection.trial.as_deref(),reader.clone(),&artifacts),
             async {
@@ -97,8 +107,15 @@ async fn review(
             }
         );
         let mut bootstrap=left?;
+
+        if let Some(right)=right {
+            let right = comparison_projection(right);
+            distinct_comparison_subjects(&bootstrap, &right)?;
+            bootstrap["comparison"] = right;
+        }
+            bootstrap
+        };
         bootstrap["hubOrigin"]=json!(service.hub.origin().ascii_serialization());
-        if let Some(right)=right {bootstrap["comparison"]=comparison_projection(right);}
         let payload = serde_json::to_string(&bootstrap)?.replace('<', "\\u003c");
         ensure!(payload.len() <= 16 * 1024 * 1024, "review exceeds bounded projection");
         let html = crate::mcp::app::source_document()
@@ -115,6 +132,81 @@ async fn review(
         tracing::warn!(phase = "recording-review", "recording review refused");
         refused()
     })
+}
+
+async fn grid_projection(
+    id: ArtifactId,
+    point: Option<&str>,
+    trial: Option<&str>,
+    reader: Reader,
+    artifacts: &ArtifactClient,
+) -> Result<Value> {
+    ensure!(
+        point.is_none_or(|point| point.len() <= 160),
+        "native point exceeds bound"
+    );
+    let report = crate::runs::inspect_report(id, artifacts)
+        .await
+        .map_err(|_| anyhow::anyhow!("report refused"))?;
+    let active = crate::history::trial_index(&report.document, trial)
+        .map_err(|_| anyhow::anyhow!("trial refused"))?
+        .context("grid requires a paired batch")?;
+    let active_trial = format!("trial-{active:04}");
+    let (assets, histories, media) = tokio::join!(
+        crate::assets::inspect_report_trial(report.clone(), reader, artifacts, Some(&active_trial)),
+        crate::history::inspect_batch(report.clone(), artifacts),
+        async {
+            let (a, b, c, d) = tokio::join!(
+                recording(&report, artifacts, Some("trial-0000")),
+                recording(&report, artifacts, Some("trial-0001")),
+                recording(&report, artifacts, Some("trial-0002")),
+                recording(&report, artifacts, Some("trial-0003"))
+            );
+            [a.ok(), b.ok(), c.ok(), d.ok()]
+        }
+    );
+    let assets = assets.ok();
+    let histories = histories.unwrap_or_else(|_| vec![None; 4]);
+    let mut panels = Vec::new();
+    for (index, media) in media.into_iter().enumerate() {
+        let trial = format!("trial-{index:04}");
+        let history = histories.get(index).cloned().flatten();
+        let focus = if index == active {
+            point.and_then(|point| {
+                history
+                    .as_ref()?
+                    .ancestors
+                    .iter()
+                    .position(|ancestor| ancestor == point)
+            })
+        } else {
+            None
+        };
+        ensure!(
+            index != active || point.is_none() || history.is_none() || focus.is_some(),
+            "selected point not on recorded trajectory"
+        );
+        let mut projected_assets = assets.clone();
+        if let Some(assets) = projected_assets.as_mut() {
+            assets.trial = Some(trial.clone());
+            assets.video = media.as_ref().and_then(|media| {
+                let artifact: ArtifactId =
+                    serde_json::from_value(media["videoArtifact"].clone()).ok()?;
+                let name = media["videoName"].as_str()?.to_owned();
+                let view_uri =
+                    crate::assets::view_uri("artifact", &artifact.to_string(), None, &name).ok()?;
+                Some(crate::api::AssetViewLink {
+                    artifact,
+                    name,
+                    view_uri,
+                })
+            });
+        }
+        panels.push(json!({"report":report,"trial":trial,"assets":projected_assets,"history":history,"media":media,"focusNativeStep":focus}));
+    }
+    let mut bootstrap = panels[active].clone();
+    bootstrap["trialsGrid"] = json!(panels);
+    Ok(bootstrap)
 }
 
 async fn review_projection(
@@ -167,6 +259,27 @@ async fn review_projection(
         json!({"report":report,"trial":trial,"assets":assets.ok(),"history":history,"media":media.ok(),"focusNativeStep":focus_step}),
     )
 }
+fn distinct_comparison_subjects(left: &Value, right: &Value) -> Result<()> {
+    if right["unavailable"] == true {
+        return Ok(());
+    }
+    if left["report"]["report"] != right["report"]["report"] {
+        return Ok(());
+    }
+    let (Some(left), Some(right)) = (left["trial"].as_str(), right["trial"].as_str()) else {
+        anyhow::bail!("comparison requires distinct recorded runs or trials");
+    };
+    ensure!(
+        left != right
+            && [left, right].iter().all(|trial| matches!(
+                *trial,
+                "trial-0000" | "trial-0001" | "trial-0002" | "trial-0003"
+            )),
+        "comparison requires distinct recorded trials"
+    );
+    Ok(())
+}
+
 fn comparison_projection(result: Result<Value>) -> Value {
     result.unwrap_or_else(|_| json!({"unavailable":true}))
 }
@@ -259,6 +372,13 @@ async fn recording(
     let mut step = 0_u64;
     let mut cues = Vec::new();
     for observation in observations {
+        let start = if index.is_some() {
+            observation["physical"]["startPhysicsStep"]
+                .as_u64()
+                .context("paired interval start missing")?
+        } else {
+            step
+        };
         step = if index.is_some() {
             observation["physical"]["endPhysicsStep"]
                 .as_u64()
@@ -280,17 +400,25 @@ async fn recording(
         cues.push(json!({"sequence":observed["sequence"],"round":observed["round"],"waypoint":observed["waypoint"],"outcome":observed["outcome"],
             "observedPhysicsStep":step,"observedTimeSeconds":step as f64*dt as f64/1e9,
             "capturedPhysicsStep":frame.map(|frame|frame.0),"videoTimeSeconds":frame.map(|frame|frame.1),
-            "capturedTimeSeconds":frame.map(|frame|frame.0 as f64*dt as f64/1e9)}));
+            "capturedTimeSeconds":frame.map(|frame|frame.0 as f64*dt as f64/1e9),
+            "startFrame": clock_frame(start, &frames, dt)}));
     }
     let query = trial.map_or_else(String::new, |trial| format!("?trial={trial}"));
     Ok(
         json!({"video":format!("/review/{}/video{query}",report.report),
-        "videoArtifact":video,"frameTimeMapArtifact":map,"videoBytes":video_record.size.map(|size|size.bytes()),
-        "framePeriodSeconds":frames.windows(2).map(|pair|pair[1].1-pair[0].1).reduce(f64::min),
+        "videoArtifact":video,"videoName":video_record.name.as_str(),"frameTimeMapArtifact":map,"videoBytes":video_record.size.map(|size|size.bytes()),
+        "frames":frames,"framePeriodSeconds":frames.windows(2).map(|pair|pair[1].1-pair[0].1).reduce(f64::min),
         "initialFrame":frames.first().filter(|frame|frame.0==0).map(|frame|json!({"observedPhysicsStep":0,"observedTimeSeconds":0.,
             "capturedPhysicsStep":frame.0,"videoTimeSeconds":frame.1,"capturedTimeSeconds":frame.0 as f64*dt as f64/1e9})),
         "cues":cues}),
     )
+}
+
+fn clock_frame(step: u64, frames: &[(u64, f64)], dt: u64) -> Value {
+    let frame = frames.iter().find(|frame| frame.0 >= step);
+    json!({"observedPhysicsStep":step,"observedTimeSeconds":step as f64*dt as f64/1e9,
+        "capturedPhysicsStep":frame.map(|frame| frame.0),"videoTimeSeconds":frame.map(|frame| frame.1),
+        "capturedTimeSeconds":frame.map(|frame| frame.0 as f64*dt as f64/1e9)})
 }
 
 fn frame_times(bytes: &[u8]) -> Result<Vec<(u64, f64)>> {
@@ -442,6 +570,31 @@ fn byte_range(headers: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn same_batch_comparison_requires_two_distinct_canonical_recorded_trials() {
+        let subject =
+            |report: &str, trial: Option<&str>| json!({"report":{"report":report},"trial":trial});
+        let left = subject("same", Some("trial-0001"));
+        assert!(distinct_comparison_subjects(&left, &subject("same", Some("trial-0003"))).is_ok());
+        assert!(distinct_comparison_subjects(&left, &left).is_err());
+        assert!(
+            distinct_comparison_subjects(&subject("same", None), &subject("same", None)).is_err()
+        );
+        assert!(distinct_comparison_subjects(&left, &subject("same", Some("trial-0004"))).is_err());
+        assert!(distinct_comparison_subjects(&left, &subject("other", None)).is_ok());
+        assert!(distinct_comparison_subjects(&left, &json!({"unavailable":true})).is_ok());
+    }
+
+    #[test]
+    fn paired_interval_start_maps_to_an_actual_next_frame_or_remains_unrecorded() {
+        let frames = vec![(0, 0.), (10, 0.05), (20, 0.1)];
+        let cue = clock_frame(7, &frames, 5_000_000);
+        assert_eq!(cue["observedPhysicsStep"], 7);
+        assert_eq!(cue["capturedPhysicsStep"], 10);
+        assert_eq!(cue["videoTimeSeconds"], 0.05);
+        assert!(clock_frame(21, &frames, 5_000_000)["videoTimeSeconds"].is_null());
+    }
+
     #[test]
     fn trial_media_uses_only_its_recorded_member_and_never_a_parent_or_sibling_fallback() {
         let mut document = serde_json::json!({"physical":{"mission":{"semanticSnapshotVisibility":"caller_owned_batch_all_four_live_refs",

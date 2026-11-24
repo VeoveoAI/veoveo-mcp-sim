@@ -92,6 +92,26 @@ pub(crate) async fn inspect_report(
     if point.step > MAX_STEPS {
         return Err(refused("native history exceeds this viewer's step limit"));
     }
+    let bytes = snapshot_bytes(snapshot, &expected, artifacts).await?;
+    let permit = INSPECTIONS
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| refused("native history inspection is busy; retry shortly"))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        project(report.report, snapshot, expected, recorded, point, &bytes).map_err(|_| {
+            refused("native snapshot does not contain the report's inspectable history")
+        })
+    })
+    .await
+    .map_err(|_| refused("native snapshot inspection could not complete"))?
+}
+
+async fn snapshot_bytes(
+    snapshot: ArtifactId,
+    expected: &Digest,
+    artifacts: &ArtifactClient,
+) -> Result<Vec<u8>, ToolError> {
     let bytes = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let downloaded = artifacts.download(snapshot).await.map_err(|_| {
             refused("semantic snapshot is unavailable or not readable by the caller")
@@ -115,7 +135,7 @@ pub(crate) async fn inspect_report(
         if bytes.len() as u64 > SNAPSHOT_LIMIT {
             return Err(refused("semantic snapshot exceeds the inspection limit"));
         }
-        if crate::admission::digest(&bytes) != expected {
+        if crate::admission::digest(&bytes) != *expected {
             return Err(refused(
                 "semantic snapshot does not match the report's recorded digest",
             ));
@@ -124,18 +144,55 @@ pub(crate) async fn inspect_report(
     })
     .await
     .map_err(|_| refused("semantic snapshot read timed out"))??;
+    Ok(bytes)
+}
+
+/// One current-caller snapshot read and one bounded inspection slot for the four
+/// recorded heads. It does not turn the shared store into per-trial visibility.
+pub(crate) async fn inspect_batch(
+    report: crate::api::RunInspection,
+    artifacts: &ArtifactClient,
+) -> Result<Vec<Option<RunHistory>>, ToolError> {
+    if trial_index(&report.document, None)?.is_none() {
+        return Err(refused("this simulation has no paired batch"));
+    }
+    let mut heads = Vec::new();
+    for index in 0..4 {
+        let mut document = report.document.clone();
+        select_trial(&mut document, Some(&format!("trial-{index:04}")))?;
+        heads.push(binding(&document)?);
+    }
+    let (snapshot, expected, _) = &heads[0];
+    if heads
+        .iter()
+        .any(|(id, sha, _)| id != snapshot || sha != expected)
+    {
+        return Err(refused("paired snapshot bindings disagree"));
+    }
+    let bytes = snapshot_bytes(*snapshot, expected, artifacts).await?;
     let permit = INSPECTIONS
         .clone()
         .try_acquire_owned()
         .map_err(|_| refused("native history inspection is busy; retry shortly"))?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        project(report.report, snapshot, expected, recorded, point, &bytes).map_err(|_| {
-            refused("native snapshot does not contain the report's inspectable history")
-        })
+        project_heads(report.report, heads, &bytes)
     })
     .await
-    .map_err(|_| refused("native snapshot inspection could not complete"))?
+    .map_err(|_| refused("native batch history inspection could not complete"))
+}
+
+fn project_heads(
+    report: ArtifactId,
+    heads: Vec<(ArtifactId, Digest, Point)>,
+    bytes: &[u8],
+) -> Vec<Option<RunHistory>> {
+    heads
+        .into_iter()
+        .map(|(snapshot, expected, point)| {
+            project(report, snapshot, expected, point, point, bytes).ok()
+        })
+        .collect()
 }
 
 fn binding(document: &Value) -> Result<(ArtifactId, Digest, Point), ToolError> {
@@ -378,6 +435,30 @@ mod tests {
             projected.document["frames"][0]["exchange"]
         );
         assert_eq!(alternate.recorded_point, projected.point);
+        // A batch uses one inspection slot for the actual heads. One unavailable
+        // head must not consume the other panels or borrow a sibling's result.
+        let mut missing = final_point;
+        missing.step += 100;
+        let digest = crate::admission::digest(&bytes);
+        let views = project_heads(
+            artifact,
+            vec![
+                (artifact, digest.clone(), final_point),
+                (artifact, digest.clone(), alternative),
+                (artifact, digest.clone(), final_point),
+                (artifact, digest, missing),
+            ],
+            &bytes,
+        );
+        assert_eq!(views.len(), 4);
+        assert_eq!(
+            views[0].as_ref().unwrap().recorded_point,
+            projected.recorded_point
+        );
+        assert_eq!(views[1].as_ref().unwrap().recorded_point, alternate.point);
+        assert!(views[2].is_some());
+        assert!(views[3].is_none());
+
         assert!(
             project(
                 artifact,

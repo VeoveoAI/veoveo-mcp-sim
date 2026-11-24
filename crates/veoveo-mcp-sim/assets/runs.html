@@ -15,6 +15,7 @@
 .selected-source{margin:15px 0 6px;font-size:12px;color:var(--muted)}.selected-source-summary,.governing-links{display:flex;gap:10px 18px;align-items:center;flex-wrap:wrap}.selected-source-summary button,.governing-links button{font-size:12px}.governing-links{margin-top:9px}.governing-all{font-size:12px}.governing-file-list{display:grid;gap:7px;margin-top:10px}.governing-file-list button{font-size:12px;overflow-wrap:anywhere}.history-retry{font-size:12px;padding:5px 9px;margin-left:12px}.run-identity{font-size:20px;color:var(--fg);line-height:1.4;margin-top:8px}.comparison-source-name{font-size:13px;color:var(--accent);margin-top:3px}.comparison-pane .selected-source{margin:10px 0 15px}
 .trial-picker{margin:18px 0;padding:16px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.trial-picker label{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.paired-robots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-bottom:20px}.pair-round{margin:16px 0;display:grid;gap:8px}.paired-visuals .run-scene-context{margin:20px 0}@media(max-width:600px){.paired-robots{grid-template-columns:1fr}}
 [hidden]{display:none!important}.app-nav button[aria-pressed=true]{color:var(--fg);border-color:var(--accent)}.project-choices{display:flex;flex-wrap:wrap;gap:18px;margin:26px 0}.project-choices label{display:grid;gap:7px;font-size:13px;color:var(--muted);flex:1;min-width:180px;max-width:460px}.project-choices select{width:100%;min-height:40px}.project-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:32px}.project-layout>article{min-width:0}.project-layout h2{font-size:19px}.project-scene{min-width:0;padding:0 0 20px}.project-related,.project-ancestry{margin:26px 0}.project-related .run-item{display:block;width:100%;margin-top:8px}.project-layout .visuals{margin:25px 0}.project-layout .selected-source{margin-bottom:24px}@media(max-width:760px){.app-nav{flex-wrap:wrap}.project-layout{grid-template-columns:1fr}.project-layout>aside{border-bottom:1px solid var(--line);padding-bottom:16px}.project-layout .run-list{grid-template-columns:repeat(2,minmax(0,1fr))}.project-choices{margin-top:18px;gap:10px}}
+.trial-grid .comparison-narrative{font-size:14px;min-height:0}.trial-grid .comparison-pane video{max-height:none}.trial-grid .comparison-pane h2{font-size:20px}.trial-grid .comparison-pane>details{margin-top:15px}.trial-grid .comparison-run-header{margin-bottom:8px}
 </style>
 <!--SIM_HISTORY_STYLE-->
 </head>
@@ -180,12 +181,12 @@ function describeRun(m,selection){
 }
 /* run-narrative:end */
 /* selected-source:start */
-function sourceContext(selection){
+function sourceContext(selection,seedLabel='Seed'){
  const panel=node('section',undefined,'selected-source');
  if(!selection)return panel;
  const summary=node('div',undefined,'selected-source-summary');
  if(selection.scenario?.viewUri)summary.append(link(selection.projectName||'Selected project source',selection.scenario.viewUri));
- if(Number.isSafeInteger(selection.seed))summary.append(node('span',`Seed ${selection.seed}`));
+ if(Number.isSafeInteger(selection.seed))summary.append(node('span',`${seedLabel} ${selection.seed}`));
  if(Number.isFinite(selection.startHeadingDegrees))summary.append(node('span',`Start heading ${Number(selection.startHeadingDegrees.toFixed(1))}°`));
  panel.append(summary);
  const mission=selection.governingMission;
@@ -274,6 +275,14 @@ function trialPicker(value,trials,current){
  for(const trial of trials){const option=node('option',`${trial.trialId} · seed ${trial.seed} · ${trial.status}`);option.value=trial.trialId;option.selected=trial.trialId===current.trialId;picker.append(option)}
  picker.value=current.trialId;picker.onchange=()=>{if(!trials.some(trial=>trial.trialId===picker.value))return;if(fullReview){location.assign('/review/'+encodeURIComponent(value.report)+'?trial='+encodeURIComponent(picker.value));return}selectedTrial=picker.value;assets=null;const generation=++openGeneration;render();loadAssets(value,generation)};
  label.append(picker);panel.append(label,node('p',`Seed ${current.seed} · Red score ${current.redScore} · Blue score ${current.blueScore} · ${current.playedRounds} project rounds`));
+ const compareLabel=node('label','Compare with '),other=node('select');other.setAttribute('aria-label','Another recorded trial');
+ for(const trial of trials){if(trial.trialId===current.trialId)continue;const option=node('option',`${trial.trialId} · seed ${trial.seed} · ${trial.status}`);option.value=trial.trialId;other.append(option)}
+ other.value=trials.find(trial=>trial.trialId!==current.trialId)?.trialId||'';
+ const compare=node('button','Compare trials');compare.disabled=!other.value;compare.onclick=()=>openTrialComparison(value,current.trialId,other.value);
+ compareLabel.append(other,compare);panel.append(compareLabel);
+ const grid=node('button','Review all four trials','primary');grid.onclick=async()=>{try{const admitted=assets?.reviewUri?assets:await tool('inspect_assets',{report:value.report,trial:current.trialId});if(!admitted.reviewUri)throw Error('Authenticated batch review is unavailable.');const url=new URL(admitted.reviewUri);url.searchParams.set('view','trials');url.searchParams.delete('compare');url.searchParams.delete('compareTrial');openLink(url.href)}catch(reason){error(reason)}};panel.append(grid);
+
+
  if(value.document.physical.mission.sharedAdversePolicy==='stop_all_trials_on_any_physical_adverse_outcome')panel.append(node('p','This proximity-tag integration stops the shared batch on any physical adverse outcome. Healthy sibling trials are interrupted, not declared fallen.','source-note'));
  return panel;
 }
@@ -295,11 +304,11 @@ function pairRounds(m){
 function render(){
  if(!selected)return;
  const value=selected,r=value.document,p=r.physical,batch=p?.mission,trials=batch?.trials,paired=Array.isArray(trials),m=missionFor(value),selection=assets?.selection,identity=paired?{...(selection||r.selection),participants:r.selection?.participants}:selection||r.selection,root=$('inspection'),row=rows.get(value.report),seconds=simulationSeconds(m);
- root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(paired){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗',runUrl(value.report)));if(assets?.video&&!fullReview){const play=node('button',assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,identity),'narrative'));const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
+ root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(paired){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗',runUrl(value.report)));if(assets?.video&&!fullReview){const play=node('button',assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,identity),'narrative'));if(!m&&typeof r.infrastructureError==='string'&&r.infrastructureError){root.append(node('p','Retained diagnostic: '+r.infrastructureError,'error'));root.append(link('Read the retained report ↗','/view/artifact/'+encodeURIComponent(value.report)+'/'+encodeURIComponent(value.name)))}const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
  const meta=node('div',undefined,'run-meta');for(const [number,label]of (m?.completedIterations!==undefined?[[m.completedIterations,'completed learning iterations'],[m.trainingInputs?.numEnvs??selection?.nativeEnvironment?.numEnvs??'—','parallel environments'],[Number.isFinite(m.observations?.[0]?.learnerWallSeconds)?m.observations[0].learnerWallSeconds.toFixed(2):'—','learner wall seconds']]:clockMetrics(m,paired?trialDocument(r,m).physical.recording:p?.recording))){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
  if(paired)root.append(trialPicker(value,trials,m));
  const player=playbackFor(value);if(player)root.append(player);
- const visuals=node('div',undefined,paired?'paired-visuals':'visuals');if(paired){const robots=node('div',undefined,'paired-robots');for(const team of ['red','blue']){const model=assets?.participants?.[team],card=robotContext(model);card.prepend?.(node('h3',team==='red'?'Red participant':'Blue participant'));if(!model)card.append(node('p',r.selection?.participants?.[team]?.name||'Selected model','source-note'));robots.append(card)}visuals.append(robots,pairScene(m,selection));}else visuals.append(robotContext(selection),sceneContext(m,selection));root.append(visuals,sourceContext(selection));
+ const visuals=node('div',undefined,paired?'paired-visuals':'visuals');if(paired){const robots=node('div',undefined,'paired-robots');for(const team of ['red','blue']){const model=assets?.participants?.[team],card=robotContext(model);card.prepend?.(node('h3',team==='red'?'Red participant':'Blue participant'));if(!model)card.append(node('p',r.selection?.participants?.[team]?.name||'Selected model','source-note'));robots.append(card)}visuals.append(robots,pairScene(m,selection));}else visuals.append(robotContext(selection),sceneContext(m,selection));root.append(visuals,sourceContext(selection,paired?'Vector environment seed':'Seed'));
 
  const observations=node('div',undefined,'observations');let cumulative=0;for(const o of paired?[]:m?.observations||[]){const n=node('div',undefined,'observation');n.onclick=()=>chooseObservation(o.sequence);n.append(node('div',(o.action?'ACTION ':'LEG ')+o.sequence,'step'),node('strong',`${o.action?human(o.action):destination(o.waypoint)} · ${['pass','fail'].includes(o.semanticRate?.split('/').at(-1))?o.semanticRate.split('/').at(-1):o.outcome}`));if(o.iterations!==undefined){n.append(node('p',`${o.iterations} confirmed learning iterations`));if(o.lastNativeIteration!==null)n.append(node('p',`Native final iteration index ${o.lastNativeIteration}`));if(Number.isFinite(o.learnerWallSeconds))n.append(node('p',`${o.learnerWallSeconds.toFixed(2)} s learner wall time`));observations.append(n);continue}const time=Number(o.completedPhysicsSteps??o.elapsedSteps)*Number(m.physicsDtNs)/1e9;cumulative+=time;n.append(node('p',`${Number.isFinite(cumulative)?durationNumber(cumulative,2)+' s mission time':'Time not retained'}`));n.append(node('p',`${Number.isFinite(time)?durationNumber(time,2)+' s leg duration':''}${Number.isFinite(o.arrivalDistanceM)?' · '+o.arrivalDistanceM.toFixed(3)+' m from target':''}`));if(Number.isFinite(o.displacementAlongStartM))n.append(node('p',`${o.displacementAlongStartM.toFixed(3)} m along the starting heading`));if(Number.isFinite(o.signedYawRad))n.append(node('p',`${o.signedYawRad.toFixed(3)} rad signed turn`));if(Number.isSafeInteger(o.uprightSlowDwellSteps))n.append(node('p',`${durationNumber(o.uprightSlowDwellSteps*Number(m.physicsDtNs)/1e9,2)} s consecutive upright and slow at the end`));if(o.semanticRate)n.append(node('p',`Native result: ${o.semanticRate.split('/').at(-1)}`));observations.append(n)}if(observations.childNodes.length)root.append(observations);if(paired)root.append(pairRounds(m));
  if(assets?.unavailable){root.append(node('p',assets.unavailable,'source-note'));const retry=node('button','Retry assets');retry.onclick=()=>{retry.disabled=true;if(fullReview)location.reload();else loadAssets(value,openGeneration)};root.append(retry)}
@@ -444,7 +453,7 @@ function scenarioRequest(source) {
  return {repository:source.repository, revision:'@'+source.revision, scenario:source.scenario};
 }
 function projectBrowser() {
- const state = {repositories:[], branches:[], repository:null, branch:null, pin:null, scenario:null, query:0, active:false};
+ const state = {repositories:[], branches:[], repository:null, branch:null, pin:null, scenario:null, query:0, active:false, focusedRun:null};
  const projectSelect = $('project-repository'), branchSelect = $('project-branch');
  const definitions = $('project-scenarios'), review = $('project-inspection');
  function message(text) { review.replaceChildren(node('p', text, 'muted')); }
@@ -474,7 +483,9 @@ function projectBrowser() {
    const data = await tool('list_projects', {});
    if (query !== state.query) return;
    state.repositories = data.repositories;
-   options(projectSelect, data.repositories.map(project => ({value:project.repository,label:project.name})), state.repository);
+   const selectedRepository=selected?.document?.inputs?.project?.repository??selected?.replayArguments?.repository;
+   const preferred=state.repository||data.repositories.find(project=>project.repository===selectedRepository)?.repository;
+   options(projectSelect, data.repositories.map(project => ({value:project.repository,label:project.name})), preferred);
    if (!data.repositories.length) { options(branchSelect,[]); message('No readable source projects were returned.'); return; }
    await branches(projectSelect.value);
   } catch (failure) { if(query === state.query) message(failure.message); }
@@ -487,7 +498,8 @@ function projectBrowser() {
    const data = await tool('list_projects', {repository});
    if(query !== state.query) return;
    state.branches = data.branches;
-   const preferred = data.branches.some(branch => branch.name === state.branch) ? state.branch
+   const runPin=selected?.document?.inputs?.project,matching=runPin?.repository===repository?data.branches.find(branch=>branch.revision===runPin.revision)?.name:null;
+   const preferred = data.branches.some(branch => branch.name === state.branch) ? state.branch : matching ? matching
     : data.branches.some(branch => branch.name === 'main') ? 'main' : data.branches[0]?.name;
    options(branchSelect, data.branches.map(branch => ({value:branch.name,label:branch.name})), preferred);
    if(!preferred) { message('This project has no readable branches.'); return; }
@@ -555,7 +567,7 @@ function projectBrowser() {
    start.onclick = () => { mode(false); runAgain(scenarioRequest(data.source)); }; review.append(start);
   } else review.append(node('p',data.control === 'virtual_tag' ? 'A run requires two controller Artifacts and their independently readable locomotion evidence.' : 'A run requires an authorized controller Artifact and its SHA-256. Related runs below retain their own launch bindings.','muted'));
   const visuals = node('div',undefined,'visuals');
-  for(const selection of Object.values(data.selections)) visuals.append(robotContext(selection,true));
+  for(const [team,selection] of Object.entries(data.selections)){const model=robotContext(selection,true);if(team!=='robot')model.prepend(node('h3',human(team)+' participant'));visuals.append(model)}
   if(Object.keys(data.selections).length === 1) visuals.append(sourceScene(first));
   review.append(visuals);
   if(Object.keys(data.selections).length > 1) review.append(sourceScene(first));
@@ -586,7 +598,7 @@ function projectBrowser() {
  }
  projectSelect.onchange = () => branches(projectSelect.value);
  branchSelect.onchange = () => selectBranch(branchSelect.value);
- $('view-projects').onclick = () => { mode(true); if(!state.repositories.length) repositories(); };
+ $('view-projects').onclick = () => {mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(!state.repositories.length)repositories();};
  $('view-runs').onclick = () => mode(false);
  return {state,mode,repositories,branches,selectBranch,inspect};
 }
@@ -599,7 +611,7 @@ $('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(
 if(!fullReview){comparisonButton=node('button','Compare selected runs (0/2)','comparison-start');comparisonButton.disabled=true;comparisonButton.onclick=openComparison;document.querySelector('.sidebar').append(comparisonButton)}
 if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to Simulation');back.onclick=()=>location.assign(new URL(runUrl(fullReview.report.report),fullReview.hubOrigin));document.querySelector('.app-nav').append(back)}
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.body.scrollHeight})).observe(document.body);
-(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison){$('refresh').textContent='Reload comparison';renderComparison();return}await listing(false,true);if(pushedReport)await open(pushedReport)}catch(e){error(e)}})();
+(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}await listing(false,true);if(pushedReport)await open(pushedReport)}catch(e){error(e)}})();
 })();
 </script>
 </body>

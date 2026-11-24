@@ -614,7 +614,7 @@ shown only after independently authorizing that output. Original navigation
 reports retain their measured stop map, clock, native history and recording flow.
 
 The CLI/server wall-time default remains 600 seconds. The trusted factory startup
-sets the existing `VEOVEO_SIM_WALL_TIMEOUT_SECS` default to 3600 seconds, with an
+sets the existing `VEOVEO_SIM_WALL_TIMEOUT_SECS` default to 7200 seconds, with an
 operator override still checked by its existing 10..7200-second bounds. Every
 capability retains finite source and worker budgets. The longer deployment
 ceiling permits a measured 5,000-iteration learner attempt without pretending an
@@ -856,3 +856,61 @@ remain absolute; the bounded verifier alone consumes root-relative paths.
 Verification failures retain their actual phase, `pre-launch` or `post-reap`,
 and the local bounded-verifier cause chain. Pre-launch refusal establishes no
 worker dispatch or physical result. It is not described as a post-run failure.
+
+## Comparing recorded paired trials
+
+The same authenticated reviewer compares two distinct trials in one caller-owned
+batch, or selected trials from independently readable batches. Each panel selects
+an actual recorded trial ID and retains its own outcome, seed, participants,
+score, native head and independently authorized movie/map. The native snapshot
+still exposes all refs in that batch as a unit. Selecting a different trial
+reloads that projection and clears its prior point and media alignment.
+
+Comparison follows the selected trial's observations rather than a nonexistent
+batch-level observation list. A Red/Blue observation maps its exact retained
+semantic rate to the interval's recorded end frame. A preceding native choice
+maps to the same interval's recorded start only when its team and literal choice
+agree with that observation. The player uses the first captured frame at or
+after each recorded boundary, or marks the event unrecorded. Other native events
+remain inspectable without an invented media mapping. Native point identities
+continue to come from Engine::ancestor. Two panes maintain independent media
+clocks until a reader explicitly aligns a shared literal/occurrence. Existing
+stall, drift, manual-seek and current-range authorization safeguards apply.
+
+Shared trial indices alone establish no experimental equivalence. The view shows
+actual seeds and established source/controller/runtime facts separately. Early
+batch interruption remains distinct from an individual participant's observed
+fall. Missing or refused trial media/history never falls back to a sibling.
+
+## Reviewing the four-trial batch together
+
+The same authenticated top-level review accepts `view=trials` for a recorded
+paired batch. It projects exactly its four validated trial IDs and presents their
+actual films, source names, seeds, scores, outcomes and native histories in a
+responsive grid. The batch report/source projection is shared inside that one
+request. Each movie/map and semantic history still goes through current caller
+reads. An unavailable member leaves its trial panel and other authorized panels
+usable. No sibling movie or history is substituted.
+
+Readers can align all available players by an explicit common native literal
+and occurrence. The retained start/end frame cues provide each player's own
+offset; relative seeks do not interpolate physics. Any sustained stall or drift
+beyond the measured frame tolerance pauses the synchronized group. Manual
+seek/rate changes restore independent clocks. Each tile opens the same recorded
+trial in full review without losing its native point. Single-trial and two-run
+comparison remain available, with their existing authorization boundaries.
+
+The grid reads and validates one semantic snapshot, then projects the four actual
+heads under one bounded inspection permit. Opening four tiles does not compete
+with itself for four permits. Each retained frame map is projected as its exact
+step/media-time pairs, so the shared-clock slider seeks an actual next frame
+without interpolating physical motion. Native event alignment can synchronize
+only the readable recordings with history/frame proof; other tiles retain
+independent clocks. Source previews are shared for the one admitted batch input
+closure, while every trial movie/map keeps its independent read boundary.
+
+Projects prefers the selected readable run's source repository, and a matching
+branch tip when one exists, before falling back to the ordinary caller catalog.
+Native participant keys label Red and Blue. A null-physical report surfaces its
+retained diagnostic and a link to the original report; an old unphased error is
+not retroactively classified as a pre-launch failure.
