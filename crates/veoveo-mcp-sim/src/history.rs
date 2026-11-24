@@ -340,21 +340,19 @@ pub(crate) async fn inspect_batch(
     let mut heads = Vec::new();
     for index in 0..4 {
         let mut document = report.document.clone();
-        select_trial(&mut document, Some(&format!("trial-{index:04}"))).map_err(|error| {
+        select_trial(&mut document, Some(&format!("trial-{index:04}"))).inspect_err(|_| {
             log_history_failure(
                 "batch_head_binding",
                 HistoryFailure::class("binding_unavailable"),
                 Some(index),
             );
-            error
         })?;
-        heads.push(binding(&document).map_err(|error| {
+        heads.push(binding(&document).inspect_err(|_| {
             log_history_failure(
                 "batch_head_binding",
                 HistoryFailure::class("binding_unavailable"),
                 Some(index),
             );
-            error
         })?);
     }
     let (snapshot, expected, _) = &heads[0];
