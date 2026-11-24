@@ -1331,6 +1331,9 @@ both be reported. The native history remains the decision inspector.
 When a grid recording naturally ends, its player holds the last verified mapped
 frame and frame-mapped native history point, and says whether that frame reaches
 the physical terminal or merely ends the available recording. Other independently
-playing courts continue. Seeking backward clears the held-frame label. Existing
-explicit event alignment, partial-access checks, media timestamps and the shared
-simulation scrubber keep their current semantics.
+playing courts continue. Backward seeking clears only a label currently identifying
+a held final frame. A programmatic native-event seek establishes its own camera
+clock label before asynchronous seeking/seeked events, which must preserve it.
+Aligned playback still pauses together when one recording ends; independent
+playback continues on healthy courts. Partial-access checks, media timestamps and
+the shared simulation scrubber keep their current semantics.

@@ -32,7 +32,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -83,7 +83,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
    history.ancestors=['run-'+('a'.repeat(32))+':0','run-'+('b'.repeat(32))+':1','run-'+('c'.repeat(32))+':2','run-'+('d'.repeat(32))+':3',history.point];
    history.histories={segments:[]};history.package={name:'tag'};history.snapshot='fixture-snapshot';history.snapshotSha256='ab'.repeat(32);
    report.document.outputs.semanticSnapshot={artifact:history.snapshot,sha256:history.snapshotSha256};
-   history.document.frames=[{exchange:{rate:{key:'tag/rate/choose/red/advance'}}},{exchange:{rate:{key:'tag/rate/choose/blue/hold'}}},...history.document.frames];
+   history.document.frames=[{exchange:{rate:{key:'tag/rate/choose/red/'+(mappedChoices?'tag':'advance')}}},{exchange:{rate:{key:'tag/rate/choose/blue/'+(mappedChoices?'tag':'hold')}}},...history.document.frames];
   }
   if(definitionSource){
    report.document.inputs={...report.document.inputs,project:{repository:definitionSource.repository,revision:definitionSource.revision,path:'/'}};
@@ -939,4 +939,31 @@ test('a naturally ended grid movie holds its mapped endpoint without pausing hea
  assert.doesNotMatch(panes[2].querySelector('.comparison-clock').textContent,/Trial ended/);
  assert.equal(healthy.paused,false);
  assert.equal(panes[3].querySelector('video'),null);
+});
+
+test('asynchronous grid seeking preserves aligned native-event clock labels after a held endpoint',async()=>{
+ const app=fixture('game',{grid:true,nativeHeads:true,mappedChoices:true});await settle();
+ const root=app.ids.get('inspection'),panes=root.querySelectorAll('.comparison-pane'),first=panes[0].querySelector('video'),second=panes[1].querySelector('video');
+ const clock=panes[0].querySelector('.comparison-clock'),events=root.querySelectorAll('select').find(element=>element.attributes['aria-label']==='Shared native semantic event');
+ const native=events.children.find(option=>option.textContent.includes('choose/red/tag')&&!option.textContent.includes('semantic only'));
+ assert.ok(native,'the native choice maps to the actual start frame before the last movie frame');
+ first.currentTime=2;first.emit('ended');assert.match(clock.textContent,/Holding its final verified frame/);
+ events.value=native.value;events.onchange();const alignedLabel=clock.textContent;
+ assert.equal(first.currentTime,0);assert.doesNotMatch(alignedLabel,/Independent media clock|Holding/);
+ assert.match(root.querySelector('.comparison-status').textContent,/Aligned to choose\/red\/tag/);
+ queueMicrotask(()=>first.emit('seeking'));await settle();
+ assert.equal(clock.textContent,alignedLabel);assert.match(root.querySelector('.comparison-status').textContent,/Aligned to/);
+ queueMicrotask(()=>first.emit('seeked'));await settle();assert.equal(clock.textContent,alignedLabel);
+ await first.play();await second.play();first.currentTime=2;first.emit('ended');
+ const heldLabel=clock.textContent;assert.match(heldLabel,/Holding its final verified frame/);assert.equal(second.paused,true);
+ queueMicrotask(()=>first.emit('seeking'));await settle();queueMicrotask(()=>first.emit('seeked'));await settle();
+ assert.equal(clock.textContent,heldLabel,'late endpoint seek events preserve the held-frame label');
+ const relative=root.querySelectorAll('input').find(element=>element.attributes['aria-label']==='Seek both recordings relative to selected event');
+ relative.value='.5';relative.oninput();assert.equal(clock.textContent,alignedLabel);
+ queueMicrotask(()=>first.emit('seeking'));await settle();queueMicrotask(()=>first.emit('seeked'));await settle();
+ assert.equal(clock.textContent,alignedLabel,'a relative aligned seek restores the event clock rather than independent copy');
+ first.currentTime=2;first.emit('ended');assert.match(clock.textContent,/Holding its final verified frame/);
+ first.currentTime=0;queueMicrotask(()=>first.emit('seeking'));await settle();queueMicrotask(()=>first.emit('seeked'));await settle();
+ assert.equal(clock.textContent,'Independent media clock.');
+ assert.match(root.textContent,/Other independent recordings continue, while aligned players pause together/);
 });
