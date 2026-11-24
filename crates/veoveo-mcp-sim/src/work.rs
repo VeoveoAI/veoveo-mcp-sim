@@ -144,7 +144,7 @@ impl Work {
                 invocation,
                 materialized,
                 &parent,
-                &admitted.request.controller_sha256,
+                admitted.request.controller_sha256.as_ref(),
                 stop.clone(),
                 self.gpu.clone(),
             )
@@ -171,8 +171,17 @@ impl Work {
             ) {
                 published.insert("video".into(), json!({"sha256":video}));
                 published.insert("frameTimeMap".into(), json!({"sha256":frames}));
-            } else {
+            } else if executed.recording["status"] != "not_requested" {
                 incomplete_outputs.push("same-invocation recording unavailable".into());
+            }
+            if let Some(checkpoint) = &executed.trained_checkpoint {
+                published.insert(
+                    "checkpoint".into(),
+                    json!({"sha256":checkpoint.sha256,"size":checkpoint.size}),
+                );
+            } else if matches!(&executed.mission,crate::active::MissionEvidence::Training(training) if training.observations.first().is_some_and(|o|o.checkpoint.is_some()))
+            {
+                incomplete_outputs.push("native checkpoint could not be frozen".into());
             }
             match read_log(&executed.worker_log).await {
                 Ok((bytes, truncated)) => {
@@ -190,15 +199,21 @@ impl Work {
         // Controller identity and exact source pins remain explicit in the typed
         // report, not overloaded into Artifact's Artifact-ID-only lineage field.
         let replay = RunRequest {
+            scenario: admitted.request.scenario.clone(),
             repository: admitted.inputs.project.repository.clone(),
             revision: format!("@{}", admitted.inputs.project.revision.as_str()),
             controller: admitted.request.controller,
             controller_sha256: admitted.request.controller_sha256.clone(),
             expected_runtime: Some(self.facts.expectation()),
         };
+        let controller = admitted
+            .request
+            .controller
+            .zip(admitted.request.controller_sha256.as_ref())
+            .map(|(artifact, sha256)| json!({"artifact":artifact,"sha256":sha256}));
         let report = json!({
             "format":"https://veoveo.ai/formats/simulation-run", "taskId":task, "invocationId":invocation,
-            "inputs":admitted.inputs, "controller":{"artifact":admitted.request.controller,"sha256":admitted.request.controller_sha256},
+            "inputs":admitted.inputs, "controller":controller,
             "executables":*self.facts, "physical":physical.as_ref().ok(), "infrastructureError":infrastructure_error,
             "executionGateClosed":execution_gate_closed,
             "outputs":published, "incompleteOutputs":incomplete_outputs,
@@ -278,7 +293,7 @@ impl Work {
         }
         if physical
             .as_ref()
-            .is_ok_and(|executed| executed.mission.status != MissionStatus::Completed)
+            .is_ok_and(|executed| executed.mission.status() != MissionStatus::Completed)
         {
             let mut failure =
                 TaskFailure::new("mission_failed", "The physical mission did not complete");
@@ -446,6 +461,7 @@ pub(crate) fn output_name(task: TaskId, kind: &str) -> Result<ArtifactName> {
         "semantic" => "redb",
         "video" => "mp4",
         "frame-map" => "jsonl",
+        "checkpoint" => "pt",
         _ => anyhow::bail!("unknown simulation output kind"),
     };
     Ok(ArtifactName::parse(format!(
@@ -500,6 +516,7 @@ mod tests {
             ("semantic", "redb"),
             ("video", "mp4"),
             ("frame-map", "jsonl"),
+            ("checkpoint", "pt"),
         ] {
             assert_eq!(
                 output_name(task, kind).unwrap().as_str(),

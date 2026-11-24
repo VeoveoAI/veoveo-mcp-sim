@@ -29,3 +29,18 @@ test('the same route names another verified model and never assumes an unknown m
  assert.equal(describe(completed,{robot:{name:'A1'}}),'A1 visited A, visited B, and returned to dock in 23.9 simulated seconds.');
  assert.equal(describe(completed,null),'The robot visited A, visited B, and returned to dock in 23.9 simulated seconds.');
 });
+
+
+test('ordinary motion names its actual commands without inventing waypoints',()=>{
+ const motion={status:'completed',physicsDtNs:5000000,completedPhysicsSteps:'3000',observations:['stand','forward','turn','stop'].map(action=>({action,outcome:'completed'}))};
+ assert.equal(describe(motion,{robot:{name:'Go2'}}),'Go2 completed stand, forward, turn, and stop in 15.0 simulated seconds.');
+ const failed={...motion,status:'failed',completedPhysicsSteps:'1600',observations:[{action:'stand',outcome:'completed',semanticRate:'observe/stand/pass'},{action:'forward',outcome:'completed',semanticRate:'observe/forward/fail'}]};
+ assert.equal(describe(failed,{robot:{name:'Go2'}}),'Go2 did not meet the forward criterion after 8.0 simulated seconds.');
+});
+
+test('native training counts completed iterations and never calls a checkpoint a passed controller',()=>{
+ const trained={status:'completed',completedIterations:'25',trainingInputs:{numEnvs:256},observations:[{action:'train',outcome:'completed',iterations:25,lastNativeIteration:24}]};
+ assert.equal(describe(trained,{robot:{name:'A1'}}),'The native learner completed 25 learning iterations. Its checkpoint is a candidate controller for a separate locomotion run.');
+ assert.equal(describe({...trained,status:'cancelled',completedIterations:'7'}),'The learning run was cancelled after 7 confirmed learning iterations.');
+ assert.equal(describe({...trained,status:'interrupted',completedIterations:'0',observations:[],unreportedLearnerTailKnown:false}), 'The learning run was interrupted with 0 confirmed learning iterations. Unreported learner work remains unknown.');
+});

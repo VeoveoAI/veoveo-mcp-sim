@@ -110,7 +110,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             |_, request, context| async move { crate::history::inspect(request, context).await },
         )
         .task::<RunRequest, _, _>(
-            "Run the finite Go2 mission from an exact caller-authorized project and controller as a Task. Retained reports are Artifact products; use native Task methods for progress and cancellation.",
+            "Run the selected finite simulation from exact caller-authorized project inputs as a Task. A from-scratch train_velocity definition omits controller inputs; other capabilities require an authorized controller and digest. Retained reports are Artifact products; use native Task methods for progress and cancellation.",
             RoutePolicy::permission(SimPermission::RunsRun).expect("simulation run permission"),
             |_, _, _: RequestContext<RoleServer>| async move {
                 Err::<Product<RunCompleted>, _>(ErrorData::missing_required_client_capability(ClientCapabilities::builder().enable_tasks().build()).into())

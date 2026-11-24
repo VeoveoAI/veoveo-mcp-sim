@@ -339,8 +339,13 @@ where
         let mut report = ready(parent, access.task)
             .await?
             .context("stopped evidence is not ready")?;
-        let controller: ArtifactId =
-            serde_json::from_value(report["controller"]["artifact"].clone())?;
+        let controller: BTreeSet<ArtifactId> = report
+            .pointer("/controller/artifact")
+            .filter(|id| !id.is_null())
+            .map(|id| serde_json::from_value(id.clone()))
+            .transpose()?
+            .into_iter()
+            .collect();
         if report["physical"].is_object() {
             match read(&parent.join("semantic-export.redb"), 128 * 1024 * 1024).await {
                 Ok(bytes) => {
@@ -357,7 +362,7 @@ where
                             "semantic",
                             "application/octet-stream",
                             bytes,
-                            BTreeSet::from([controller]),
+                            controller.clone(),
                         ),
                     )
                     .await
@@ -426,6 +431,13 @@ where
         // and idempotency on every retry, publishing the containing report last.
         for (field, kind, media, file, limit) in [
             (
+                "checkpoint",
+                "checkpoint",
+                "application/octet-stream",
+                "trained-controller.pt",
+                128 * 1024 * 1024,
+            ),
+            (
                 "video",
                 "video",
                 "video/mp4",
@@ -452,7 +464,7 @@ where
                     let current = authorized(check, access).await?;
                     match tokio::time::timeout_at(
                         until,
-                        uploader.upload(&current, kind, media, bytes, BTreeSet::from([controller])),
+                        uploader.upload(&current, kind, media, bytes, controller.clone()),
                     )
                     .await
                     .context("evidence publication deadline expired")?
@@ -467,7 +479,14 @@ where
                                 .as_object_mut()
                                 .context("report outputs missing")?
                                 .remove(field);
-                            incomplete(&mut report, "recording member publication failed")?;
+                            incomplete(
+                                &mut report,
+                                match field {
+                                    "checkpoint" => "checkpoint publication failed",
+                                    "video" => "video publication failed",
+                                    _ => "frame-map publication failed",
+                                },
+                            )?;
                         }
                     }
                 }
@@ -476,7 +495,14 @@ where
                         .as_object_mut()
                         .context("report outputs missing")?
                         .remove(field);
-                    incomplete(&mut report, "frozen recording member unavailable")?;
+                    incomplete(
+                        &mut report,
+                        match field {
+                            "checkpoint" => "frozen checkpoint unavailable",
+                            "video" => "frozen video unavailable",
+                            _ => "frozen frame map unavailable",
+                        },
+                    )?;
                 }
             }
         }
@@ -491,9 +517,12 @@ where
     };
     let report: Value = serde_json::from_slice(&bytes)?;
     let mut derived = BTreeSet::new();
-    derived.insert(serde_json::from_value(
-        report["controller"]["artifact"].clone(),
-    )?);
+    if let Some(id) = report
+        .pointer("/controller/artifact")
+        .filter(|id| !id.is_null())
+    {
+        derived.insert(serde_json::from_value(id.clone())?);
+    }
     for member in report["outputs"]
         .as_object()
         .context("report outputs missing")?
@@ -722,6 +751,85 @@ mod tests {
         assert_eq!(metadata.as_object()["participant"], "A1");
         assert_eq!(metadata.as_object()["product"], "report");
         assert!(!metadata.as_object().contains_key("robot"));
+    }
+
+    #[tokio::test]
+    async fn missing_frozen_checkpoint_names_the_lost_member_in_the_retained_report() {
+        let (dir, access, _) = fixture().await;
+        let mut report: Value =
+            serde_json::from_slice(&read(&dir.path().join(READY), REPORT_LIMIT).await.unwrap())
+                .unwrap();
+        report["controller"] = Value::Null;
+        report["physical"]["mission"]["status"] = "completed".into();
+        report["outputs"]["checkpoint"] = json!({"sha256":digest(b"missing checkpoint")});
+        atomic(
+            &dir.path().join(READY),
+            &serde_json::to_vec(&report).unwrap(),
+        )
+        .await
+        .unwrap();
+        let provider = Arc::new(Provider::default());
+        let current = Fake::new(provider.clone(), "current-owner");
+        let published = publish(
+            dir.path(),
+            &access,
+            &current,
+            || std::future::ready(Ok(access.clone())),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        assert!(published.incomplete);
+        let records = provider.records.lock().unwrap();
+        let retained: Value = serde_json::from_slice(&records.get("report").unwrap().1).unwrap();
+        assert!(retained["outputs"].get("checkpoint").is_none());
+        assert!(
+            retained["incompleteOutputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == "frozen checkpoint unavailable")
+        );
+    }
+
+    #[tokio::test]
+    async fn native_training_checkpoint_publishes_without_a_fabricated_parent_controller() {
+        let (dir, access, _) = fixture().await;
+        let mut report: Value =
+            serde_json::from_slice(&read(&dir.path().join(READY), REPORT_LIMIT).await.unwrap())
+                .unwrap();
+        report["controller"] = Value::Null;
+        report["physical"]["mission"]["status"] = "completed".into();
+        report["outputs"]["checkpoint"] = json!({"sha256":digest(b"synthetic checkpoint bytes")});
+        atomic(
+            &dir.path().join(READY),
+            &serde_json::to_vec(&report).unwrap(),
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            dir.path().join("trained-controller.pt"),
+            b"synthetic checkpoint bytes",
+        )
+        .await
+        .unwrap();
+        let provider = Arc::new(Provider::default());
+        let current = Fake::new(provider.clone(), "current-owner");
+        let published = publish(
+            dir.path(),
+            &access,
+            &current,
+            || std::future::ready(Ok(access.clone())),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(published.product.mission_outcome, "completed");
+        let calls = provider.calls.lock().unwrap();
+        let checkpoint = calls.iter().find(|call| call.kind == "checkpoint").unwrap();
+        assert!(checkpoint.derived.is_empty());
+        let final_report = calls.iter().find(|call| call.kind == "report").unwrap();
+        assert_eq!(final_report.derived.len(), 3);
     }
 
     #[tokio::test]

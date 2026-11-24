@@ -9,6 +9,7 @@ pub const PROTOCOL_VERSION: u16 = 2;
 pub enum ControlMode {
     #[default]
     WaypointNavigation,
+    BodyVelocity,
 }
 
 /// One nonresumable worker world. Reusing this identity for another world is forbidden.
@@ -20,7 +21,7 @@ pub struct InvocationId(pub Uuid);
 #[serde(transparent)]
 pub struct Sequence(pub u64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Waypoint {
     A,
@@ -53,7 +54,23 @@ pub struct Waypoints {
     pub dock: WaypointSpec,
 }
 
+impl From<Waypoints> for std::collections::BTreeMap<Waypoint, WaypointSpec> {
+    fn from(value: Waypoints) -> Self {
+        Self::from([
+            (Waypoint::A, value.a),
+            (Waypoint::B, value.b),
+            (Waypoint::Dock, value.dock),
+        ])
+    }
+}
 impl Waypoints {
+    pub fn from_map(map: &std::collections::BTreeMap<Waypoint, WaypointSpec>) -> Option<Self> {
+        (map.len() == 3).then_some(Self {
+            a: map.get(&Waypoint::A)?.clone(),
+            b: map.get(&Waypoint::B)?.clone(),
+            dock: map.get(&Waypoint::Dock)?.clone(),
+        })
+    }
     pub const fn get(&self, waypoint: Waypoint) -> &WaypointSpec {
         match waypoint {
             Waypoint::A => &self.a,
@@ -72,7 +89,23 @@ pub struct ResolvedWaypoints {
     pub dock: [f64; 3],
 }
 
+impl From<ResolvedWaypoints> for std::collections::BTreeMap<Waypoint, [f64; 3]> {
+    fn from(value: ResolvedWaypoints) -> Self {
+        Self::from([
+            (Waypoint::A, value.a),
+            (Waypoint::B, value.b),
+            (Waypoint::Dock, value.dock),
+        ])
+    }
+}
 impl ResolvedWaypoints {
+    pub fn from_map(map: &std::collections::BTreeMap<Waypoint, [f64; 3]>) -> Option<Self> {
+        (map.len() == 3).then_some(Self {
+            a: *map.get(&Waypoint::A)?,
+            b: *map.get(&Waypoint::B)?,
+            dock: *map.get(&Waypoint::Dock)?,
+        })
+    }
     pub const fn get(&self, waypoint: Waypoint) -> [f64; 3] {
         match waypoint {
             Waypoint::A => self.a,
@@ -103,13 +136,54 @@ pub struct WorldSpec {
     pub robot_asset_path: PathBuf,
     pub spawn_position_m: [f64; 3],
     pub spawn_orientation_wxyz: [f64; 4],
-    pub waypoints: Waypoints,
+    pub waypoints: std::collections::BTreeMap<Waypoint, WaypointSpec>,
     pub physics_dt_ns: u64,
     pub policy_decimation: u32,
     pub seed: u64,
     /// Admitted private local file; its digest/contract belongs in the run input record.
     pub controller_checkpoint_path: PathBuf,
     pub acceptance: Acceptance,
+}
+
+/// A finite from-scratch learner using a trusted registered Flat task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrainingSpec {
+    pub robot_asset_path: PathBuf,
+    pub input_root: PathBuf,
+    pub seed: u64,
+    pub num_envs: u32,
+    pub max_iterations: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrainingOutcome {
+    Completed,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointObservation {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrainingObservation {
+    pub sequence: Sequence,
+    pub action: String,
+    pub outcome: TrainingOutcome,
+    pub iterations: u64,
+    pub last_native_iteration: Option<u64>,
+    pub learner_wall_seconds: f64,
+    pub checkpoint: Option<CheckpointObservation>,
+    pub diagnostic: Option<String>,
 }
 
 /// One JSON object per line. No credentials, source code or economic store cross IPC.
@@ -127,9 +201,21 @@ pub enum WorkerCommand {
     Initialize {
         world: Box<WorldSpec>,
     },
+    InitializeTraining {
+        training: Box<TrainingSpec>,
+    },
+    Train {
+        sequence: Sequence,
+    },
     Navigate {
         sequence: Sequence,
         waypoint: Waypoint,
+        max_physics_steps: u64,
+    },
+    Control {
+        sequence: Sequence,
+        action: String,
+        velocity_mps_radps: [f64; 3],
         max_physics_steps: u64,
     },
     Cancel {
@@ -179,6 +265,35 @@ pub struct Observation {
     pub arrival_distance_m: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionOutcome {
+    Completed,
+    Fall,
+    OutOfBounds,
+    Cancelled,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotionObservation {
+    pub sequence: Sequence,
+    pub action: String,
+    pub outcome: MotionOutcome,
+    pub elapsed_steps: u64,
+    pub upright_slow_dwell_steps: u64,
+    pub displacement_along_start_m: f64,
+    pub signed_yaw_rad: f64,
+    pub start_position_m: [f64; 3],
+    pub start_orientation_wxyz: [f64; 4],
+    pub position_m: [f64; 3],
+    pub orientation_wxyz: [f64; 4],
+    pub linear_velocity_mps: [f64; 3],
+    pub fell: bool,
+    pub out_of_bounds: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerOutput {
@@ -190,8 +305,21 @@ pub struct WorkerOutput {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerEvent {
-    Ready { waypoints: ResolvedWaypoints },
-    Observed { observation: Observation },
+    TrainingReady {
+        inputs: serde_json::Value,
+    },
+    Trained {
+        observation: TrainingObservation,
+    },
+    Ready {
+        waypoints: std::collections::BTreeMap<Waypoint, [f64; 3]>,
+    },
+    Observed {
+        observation: Observation,
+    },
+    Controlled {
+        observation: MotionObservation,
+    },
 }
 
 // Internally tagged enum deserialization buffers fields through Serde Content.
@@ -217,7 +345,10 @@ impl<'de> Deserialize<'de> for WorkerCommand {
         #[serde(rename_all = "snake_case")]
         enum Kind {
             Initialize,
+            InitializeTraining,
+            Train,
             Navigate,
+            Control,
             Cancel,
             Shutdown,
         }
@@ -229,46 +360,99 @@ impl<'de> Deserialize<'de> for WorkerCommand {
             #[serde(default)]
             world: Presence<Box<WorldSpec>>,
             #[serde(default)]
+            training: Presence<Box<TrainingSpec>>,
+            #[serde(default)]
             sequence: Presence<Sequence>,
             #[serde(default)]
             waypoint: Presence<Waypoint>,
             #[serde(default)]
             max_physics_steps: Presence<u64>,
+            #[serde(default)]
+            action: Presence<String>,
+            #[serde(default)]
+            velocity_mps_radps: Presence<[f64; 3]>,
         }
         use Presence::{Absent, Present};
         match Wire::deserialize(deserializer)? {
             Wire {
                 kind: Kind::Initialize,
                 world: Present(world),
+                training: Absent,
                 sequence: Absent,
                 waypoint: Absent,
                 max_physics_steps: Absent,
+                action: Absent,
+                velocity_mps_radps: Absent,
             } => Ok(Self::Initialize { world }),
             Wire {
                 kind: Kind::Navigate,
                 world: Absent,
+                training: Absent,
                 sequence: Present(sequence),
                 waypoint: Present(waypoint),
                 max_physics_steps: Present(max_physics_steps),
+                action: Absent,
+                velocity_mps_radps: Absent,
             } => Ok(Self::Navigate {
                 sequence,
                 waypoint,
                 max_physics_steps,
             }),
             Wire {
+                kind: Kind::Control,
+                world: Absent,
+                training: Absent,
+                sequence: Present(sequence),
+                waypoint: Absent,
+                max_physics_steps: Present(max_physics_steps),
+                action: Present(action),
+                velocity_mps_radps: Present(velocity_mps_radps),
+            } => Ok(Self::Control {
+                sequence,
+                action,
+                velocity_mps_radps,
+                max_physics_steps,
+            }),
+            Wire {
                 kind: Kind::Cancel,
                 world: Absent,
+                training: Absent,
                 sequence: Present(sequence),
                 waypoint: Absent,
                 max_physics_steps: Absent,
+                action: Absent,
+                velocity_mps_radps: Absent,
             } => Ok(Self::Cancel { sequence }),
             Wire {
                 kind: Kind::Shutdown,
                 world: Absent,
+                training: Absent,
                 sequence: Absent,
                 waypoint: Absent,
                 max_physics_steps: Absent,
+                action: Absent,
+                velocity_mps_radps: Absent,
             } => Ok(Self::Shutdown),
+            Wire {
+                kind: Kind::InitializeTraining,
+                world: Absent,
+                training: Present(training),
+                sequence: Absent,
+                waypoint: Absent,
+                max_physics_steps: Absent,
+                action: Absent,
+                velocity_mps_radps: Absent,
+            } => Ok(Self::InitializeTraining { training }),
+            Wire {
+                kind: Kind::Train,
+                world: Absent,
+                training: Absent,
+                sequence: Present(sequence),
+                waypoint: Absent,
+                max_physics_steps: Absent,
+                action: Absent,
+                velocity_mps_radps: Absent,
+            } => Ok(Self::Train { sequence }),
             _ => Err(serde::de::Error::custom(
                 "missing or unexpected worker command fields",
             )),
@@ -282,7 +466,10 @@ impl<'de> Deserialize<'de> for WorkerEvent {
         #[serde(rename_all = "snake_case")]
         enum Kind {
             Ready,
+            TrainingReady,
+            Trained,
             Observed,
+            Controlled,
         }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -290,22 +477,53 @@ impl<'de> Deserialize<'de> for WorkerEvent {
             #[serde(rename = "type")]
             kind: Kind,
             #[serde(default)]
-            waypoints: Presence<ResolvedWaypoints>,
+            waypoints: Presence<std::collections::BTreeMap<Waypoint, [f64; 3]>>,
             #[serde(default)]
-            observation: Presence<Observation>,
+            observation: Presence<serde_json::Value>,
+            #[serde(default)]
+            inputs: Presence<serde_json::Value>,
         }
         use Presence::{Absent, Present};
         match Wire::deserialize(deserializer)? {
             Wire {
                 kind: Kind::Ready,
+                inputs: Absent,
                 waypoints: Present(waypoints),
                 observation: Absent,
             } => Ok(Self::Ready { waypoints }),
             Wire {
                 kind: Kind::Observed,
+                inputs: Absent,
                 waypoints: Absent,
                 observation: Present(observation),
-            } => Ok(Self::Observed { observation }),
+            } => Ok(Self::Observed {
+                observation: serde_json::from_value(observation)
+                    .map_err(serde::de::Error::custom)?,
+            }),
+            Wire {
+                kind: Kind::Controlled,
+                inputs: Absent,
+                waypoints: Absent,
+                observation: Present(observation),
+            } => Ok(Self::Controlled {
+                observation: serde_json::from_value(observation)
+                    .map_err(serde::de::Error::custom)?,
+            }),
+            Wire {
+                kind: Kind::TrainingReady,
+                inputs: Present(inputs),
+                waypoints: Absent,
+                observation: Absent,
+            } => Ok(Self::TrainingReady { inputs }),
+            Wire {
+                kind: Kind::Trained,
+                inputs: Absent,
+                waypoints: Absent,
+                observation: Present(observation),
+            } => Ok(Self::Trained {
+                observation: serde_json::from_value(observation)
+                    .map_err(serde::de::Error::custom)?,
+            }),
             _ => Err(serde::de::Error::custom(
                 "missing or unexpected worker event fields",
             )),
@@ -358,7 +576,7 @@ mod tests {
         let WorkerEvent::Ready { waypoints } = decoded.event else {
             panic!("not readiness")
         };
-        assert_eq!(waypoints.a, [2.125, -0.375, 0.0]);
+        assert_eq!(waypoints[&Waypoint::A], [2.125, -0.375, 0.0]);
         let observed = r#"{"protocol_version":2,"invocation_id":"019a5b30-0000-7000-8000-000000000001","event":{"observation":{"sequence":7,"waypoint":"b","outcome":"cancelled","completed_physics_steps":17,"dwell_physics_steps":0,"position_m":[0.2,0.1,0.32],"orientation_wxyz":[1.0,0.0,0.0,0.0],"linear_velocity_mps":[2.0e-1,-0.001,0.0],"arrival_distance_m":2.317},"type":"observed"}}"#;
         let decoded: WorkerOutput = serde_json::from_str(observed).unwrap();
         let WorkerEvent::Observed { observation } = decoded.event else {
@@ -373,6 +591,21 @@ mod tests {
         };
         assert_eq!(world.spawn_position_m[2], 0.42);
         assert_eq!(world.acceptance.stopped_speed_mps, 0.1);
+    }
+
+    #[test]
+    fn body_motion_json_keeps_real_decimal_measurements_and_empty_waypoint_binding() {
+        let raw = r#"{"type":"controlled","observation":{"sequence":1,"action":"turn","outcome":"completed","elapsed_steps":400,"upright_slow_dwell_steps":0,"displacement_along_start_m":0.0125,"signed_yaw_rad":0.625,"start_position_m":[0.0,0.0,0.32],"start_orientation_wxyz":[1.0,0.0,0.0,0.0],"position_m":[0.0125,0.01,0.31],"orientation_wxyz":[1.0,0.0,0.0,0.0],"linear_velocity_mps":[0.01,0.02,0.0],"fell":false,"out_of_bounds":false}}"#;
+        let WorkerEvent::Controlled { observation } = serde_json::from_str(raw).unwrap() else {
+            panic!("not controlled");
+        };
+        assert_eq!(observation.signed_yaw_rad, 0.625);
+        let WorkerEvent::Ready { waypoints } =
+            serde_json::from_str(r#"{"type":"ready","waypoints":{}}"#).unwrap()
+        else {
+            panic!("not ready");
+        };
+        assert!(waypoints.is_empty());
     }
 
     #[test]

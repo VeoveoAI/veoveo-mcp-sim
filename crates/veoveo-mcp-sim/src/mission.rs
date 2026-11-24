@@ -19,7 +19,7 @@ pub enum MissionError {
     Io(#[from] std::io::Error),
     #[error("invalid world binding: {0}")]
     InvalidWorld(&'static str),
-    #[error("the worker has not supplied admitted USD waypoint positions")]
+    #[error("the worker has not supplied admitted readiness")]
     NotReady,
     #[error("the mission has a pending request")]
     Pending,
@@ -27,7 +27,7 @@ pub enum MissionError {
     Terminal,
     #[error("the mission has no pending request")]
     NoPending,
-    #[error("worker reply does not match the pending invocation, sequence or waypoint")]
+    #[error("worker reply does not match the pending invocation, sequence or action")]
     Fence,
     #[error("unsupported worker protocol or unexpected event")]
     Protocol,
@@ -129,6 +129,9 @@ impl Mission {
         world: WorldSpec,
     ) -> Result<Self, MissionError> {
         validate_world(&world)?;
+        if world.control_mode != ControlMode::WaypointNavigation {
+            return Err(MissionError::InvalidWorld("navigation capability required"));
+        }
         let built = source::build(files)?;
         built.export(&store)?;
         let engine = Engine::new(store)?;
@@ -167,6 +170,7 @@ impl Mission {
         let WorkerEvent::Ready { waypoints } = output.event else {
             return Err(MissionError::Protocol);
         };
+        let waypoints = ResolvedWaypoints::from_map(&waypoints).ok_or(MissionError::Protocol)?;
         if ![waypoints.a, waypoints.b, waypoints.dock]
             .into_iter()
             .flatten()
@@ -346,7 +350,8 @@ impl Mission {
             point,
             status,
             physics_dt_ns: self.world.physics_dt_ns,
-            waypoint_prims: self.world.waypoints.clone(),
+            waypoint_prims: Waypoints::from_map(&self.world.waypoints)
+                .expect("validated navigation world"),
             resolved_waypoints_m: self.resolved_waypoints.clone(),
             completed_physics_steps: balance(economy, "physics-steps"),
             visited_a: balance(economy, "visited/a"),
@@ -440,7 +445,7 @@ fn terminal(economy: &paths::Economy) -> Option<MissionStatus> {
     .find_map(|(asset, status)| (balance(economy, asset) != Quantity::ZERO).then_some(status))
 }
 
-fn validate_world(world: &WorldSpec) -> Result<(), MissionError> {
+pub(crate) fn validate_world(world: &WorldSpec) -> Result<(), MissionError> {
     if !world.stage_path.is_absolute()
         || !world.controller_checkpoint_path.is_absolute()
         || !world.robot_asset_path.is_absolute()
@@ -484,15 +489,18 @@ fn validate_world(world: &WorldSpec) -> Result<(), MissionError> {
     {
         return Err(MissionError::InvalidWorld("arrival acceptance gates"));
     }
+    if world.control_mode == ControlMode::WaypointNavigation
+        && Waypoints::from_map(&world.waypoints).is_none()
+        || world.control_mode == ControlMode::BodyVelocity && !world.waypoints.is_empty()
+    {
+        return Err(MissionError::InvalidWorld(
+            "waypoint binding differs from control capability",
+        ));
+    }
     let mut prims = std::collections::BTreeSet::new();
-    for prim in std::iter::once(&world.robot_prim).chain(
-        [Waypoint::A, Waypoint::B, Waypoint::Dock]
-            .into_iter()
-            .map(|waypoint| {
-                let goal = world.waypoints.get(waypoint);
-                &goal.prim
-            }),
-    ) {
+    for prim in
+        std::iter::once(&world.robot_prim).chain(world.waypoints.values().map(|goal| &goal.prim))
+    {
         if !prim.starts_with("/World/") || prim.contains(['\n', '\r', '\0']) || !prims.insert(prim)
         {
             return Err(MissionError::InvalidWorld(

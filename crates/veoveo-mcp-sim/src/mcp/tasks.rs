@@ -52,6 +52,8 @@ fn internal(error: impl std::fmt::Display) -> McpError {
 fn admission_error(error: anyhow::Error) -> McpError {
     if error.is::<crate::admission::SourceUnavailable>() {
         McpError::invalid_params(crate::admission::SourceUnavailable.to_string(), None)
+    } else if error.is::<crate::admission::UnadmittedInput>() {
+        McpError::invalid_params(crate::admission::UnadmittedInput.to_string(), None)
     } else if error.is::<crate::work::ExecutionUnavailable>() {
         McpError::internal_error(crate::work::ExecutionUnavailable.to_string(), None)
     } else {
@@ -204,6 +206,18 @@ fn cancelled_report_locator(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selected_unadmitted_reference_is_a_normal_non_disclosing_input_error() {
+        let wire = serde_json::to_value(admission_error(crate::admission::UnadmittedInput.into()))
+            .unwrap();
+        assert_eq!(wire["code"], -32602);
+        assert_eq!(
+            wire["message"],
+            "a selected simulation reference is outside the admitted source inputs"
+        );
+        assert!(!wire.to_string().contains("upstream-mission"));
+    }
+
     use super::*;
     use rmcp::model::{DetailedTask, Task, TaskPayload};
 

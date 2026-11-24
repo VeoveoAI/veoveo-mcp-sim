@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 default = ["engine"]
-engine = ["dep:axionomy", "dep:axionomy-engine", "dep:axionomy-store"]
+engine = ["dep:rhai", "dep:axionomy", "dep:axionomy-engine", "dep:axionomy-store"]
 contract = ["dep:schemars", "dep:veoveo-hub-sdk", "veoveo-hub-sdk/contract", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "veoveo-mcp-artifact/contract"]
 mission-fixtures = ["engine"]
 server = ["dep:axum","dep:veoveo-mcp-thumb", "veoveo-mcp-thumb/contract", "dep:veoveo-mcp-usd", "veoveo-mcp-usd/contract", "dep:base64", "dep:axionomy-studio-api", "engine", "contract", "veoveo-hub-sdk/server", "veoveo-mcp-artifact/client", "dep:anyhow", "dep:clap", "dep:schemars", "dep:sha2", "dep:reqwest", "dep:rustls", "dep:rustix", "dep:secrecy", "dep:tokio", "dep:tokio-util", "dep:tracing", "dep:url", "dep:veoveo-hub-sdk", "dep:veoveo-task", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "dep:rmcp", "dep:tempfile"]
@@ -22,6 +22,7 @@ axum = { workspace = true, optional = true }
 veoveo-mcp-thumb = { workspace = true, optional = true }
 veoveo-mcp-usd = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
+rhai = { workspace = true, optional = true }
 axionomy = { workspace = true, optional = true }
 axionomy-engine = { workspace = true, optional = true }
 axionomy-store = { workspace = true, optional = true }
@@ -64,3 +65,11 @@ required-features = ["mission-fixtures"]
 [[bin]]
 name = "veoveo-mcp-sim"
 required-features = ["server"]
+
+[[test]]
+name = "motion"
+required-features = ["mission-fixtures"]
+
+[[test]]
+name = "training"
+required-features = ["mission-fixtures"]

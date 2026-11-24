@@ -52,3 +52,12 @@ test('provenance labels require established nonempty identities rather than equa
  const facts=context.comparisonProvenance(left,right);assert.ok(facts.includes('Same pinned project revision'));assert.ok(facts.includes('Same admitted Rhai source file set'));
  assert.ok(!facts.some(value=>/ancestor|branch|genealogy/.test(value)));
 });
+
+test('identically named deep-linked reports retain distinct native publication times',()=>{
+ const first={report:{name:'Visit Stations',createdAt:'2026-11-23T22:04:05Z'}};
+ const second={report:{name:'Visit Stations',createdAt:'2026-11-23T22:08:21Z'}};
+ assert.notEqual(context.comparisonCreatedAt(first),context.comparisonCreatedAt(second));
+ assert.match(context.comparisonCreatedAt(first),/2026/);
+ assert.equal(context.comparisonCreatedAt({report:{report:'01a2099c-id-is-not-a-date'}}),'Publication time unavailable');
+ assert.equal(context.comparisonCreatedAt({report:{createdAt:'invalid'}}),'Publication time unavailable');
+});

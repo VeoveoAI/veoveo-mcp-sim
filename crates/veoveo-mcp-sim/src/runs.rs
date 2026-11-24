@@ -248,6 +248,7 @@ pub(crate) async fn inspect_report(
         Ok(RunInspection {
             report,
             name: identified.name,
+            created_at: identified.created_at,
             sha256: crate::admission::digest(&bytes),
             document,
             replay_arguments,

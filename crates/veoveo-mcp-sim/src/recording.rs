@@ -1,5 +1,5 @@
 //! Bounded capture of the stopped worker's known output files, never raw pixels.
-use crate::{MissionReport, admission::digest, retention};
+use crate::{active::MissionEvidence, admission::digest, retention};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{fs::File, path::Path};
@@ -10,10 +10,10 @@ pub(crate) const VIDEO_LIMIT: usize = 96 * 1024 * 1024;
 pub(crate) const FRAME_LIMIT: usize = 16 * 1024 * 1024;
 const EVERY: u64 = 10;
 const FPS: u64 = 20;
-const MAX_STEPS: u64 = 36_000;
+const MAX_STEPS: u64 = 240_000;
 
 /// The child cannot reach this parent. Atomic copies precede READY and all upload.
-pub(crate) async fn freeze(parent: &Path, mission: &MissionReport, stopped: bool) -> Value {
+pub(crate) async fn freeze(parent: &Path, mission: &MissionEvidence, stopped: bool) -> Value {
     if !stopped {
         return json!({"status":"unavailable","reason":"worker_cleanup_unconfirmed"});
     }
@@ -29,17 +29,13 @@ pub(crate) async fn freeze(parent: &Path, mission: &MissionReport, stopped: bool
     }
 }
 
-async fn freeze_inner(parent: &Path, mission: &MissionReport) -> Result<Value> {
+async fn freeze_inner(parent: &Path, mission: &MissionEvidence) -> Result<Value> {
     let root = parent.join("worker");
     let metadata = read_worker_file(&root, "recording/capture.json", 128 * 1024).await?;
     let capture: Value = serde_json::from_slice(&metadata)?;
     let frames = read_worker_file(&root, "recording/frames.jsonl", FRAME_LIMIT).await?;
-    validate_map(
-        &capture,
-        &frames,
-        mission.physics_dt_ns,
-        &mission.observations,
-    )?;
+    let (physics_dt_ns, observations) = mission.recording();
+    validate_map(&capture, &frames, physics_dt_ns, &observations)?;
     let video = read_worker_file(&root, "recording/live-camera.mp4", VIDEO_LIMIT).await?;
     validate_container(&video)?;
     ensure!(
@@ -130,7 +126,7 @@ fn validate_map(
     capture: &Value,
     bytes: &[u8],
     physics_dt_ns: u64,
-    observations: &[crate::mission::ReportObservation],
+    observations: &[(u64, [f64; 3])],
 ) -> Result<()> {
     ensure!(
         capture["kind"] == "same-invocation-native-camera"
@@ -156,7 +152,7 @@ fn validate_map(
         "native capture timing/dimensions differ"
     );
     let actual = integer(capture, "actualPhysicsSteps")?;
-    let known: u64 = observations.iter().map(|o| o.completed_physics_steps).sum();
+    let known: u64 = observations.iter().map(|o| o.0).sum();
     ensure!(
         known <= actual && actual <= MAX_STEPS,
         "capture clock contradicts accepted work"
@@ -236,7 +232,7 @@ fn validate_map(
         ensure!(
             last_pose
                 .iter()
-                .zip(observation.position_m)
+                .zip(observation.1)
                 .all(|(a, b)| (a - b).abs() < 1e-5),
             "capture endpoint contradicts accepted pose"
         );

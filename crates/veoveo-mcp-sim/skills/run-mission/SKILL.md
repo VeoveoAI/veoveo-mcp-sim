@@ -26,3 +26,13 @@ mission outcome separately from worker/publication failures. Review exact source
 pins, controller identity, native semantic snapshot, physical observations and
 worker diagnostics. Source availability or passing synthetic fixtures does not
 prove controller qualification. Replaying requires current grants on every input.
+
+
+For a project-owned `train_velocity` scenario, omit both controller fields. Its
+source sets a finite seed, environment count and optimizer-iteration budget. This
+runs the pinned native learner with the selected admitted robot and native Flat
+terrain, not the project's USD scene. Inspect its measured iteration count,
+native semantic history and `outputs.checkpoint` Artifact. A finished learner is
+a candidate checkpoint, not a passed locomotion test. Evaluate that controller
+in a separate ordinary `body_velocity` simulation. Cancellation and retention
+retry use the same native Task methods as other runs.

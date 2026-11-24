@@ -42,3 +42,11 @@ if (process.env.SIM_RECORDING_REPORT_JSON) test('actual retained readback is int
   assert.equal(report.physical.mission.status, 'completed');
   assert.equal(evidence(report, {}).text, 'The robot completed the route. The recording could not be saved.');
 });
+
+test('native learning shows checkpoint retention separately from completed learning', () => {
+  const report={physical:{mission:{status:'completed',completedIterations:'25'},recording:{status:'not_requested'}},outputs:{},incompleteOutputs:['checkpoint publication failed']};
+  assert.equal(evidence(report,{}).text,'The learner completed, but its checkpoint could not be retained.');
+  report.outputs.checkpoint={artifact:'retained-checkpoint'};
+  assert.match(evidence(report,{checkpoint:null}).text,/not currently readable/);
+  assert.equal(evidence(report,{checkpoint:{}}).text,'The learned checkpoint is available. No camera recording was requested.');
+});

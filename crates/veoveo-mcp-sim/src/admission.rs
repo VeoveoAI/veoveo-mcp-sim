@@ -23,6 +23,10 @@ const MAX_CHECKPOINT_BYTES: u64 = 256 * 1024 * 1024;
 #[error("one or more simulation inputs are unavailable or not readable by the caller")]
 pub(crate) struct SourceUnavailable;
 
+#[derive(Debug, thiserror::Error)]
+#[error("a selected simulation reference is outside the admitted source inputs")]
+pub(crate) struct UnadmittedInput;
+
 pub(crate) fn check_read_status(status: reqwest::StatusCode) -> Result<()> {
     if matches!(
         status,
@@ -131,28 +135,79 @@ struct Link {
     target: SourceIdentity,
 }
 
+#[derive(Debug)]
+enum Scenario {
+    WaypointNavigation(WorldScenario),
+    BodyVelocity(WorldScenario),
+    TrainVelocity(TrainingScenario),
+}
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Scenario {
+struct WorldScenario {
     scene: String,
     mission_package: String,
     robot_asset: String,
     robot_prim: String,
     spawn_position_m: [f64; 3],
     spawn_orientation_wxyz: [f64; 4],
-    waypoints: Waypoints,
+    #[serde(default)]
+    waypoints: std::collections::BTreeMap<Waypoint, WaypointSpec>,
     physics_dt_ns: u64,
     policy_decimation: u32,
     seed: u64,
     max_physics_steps_per_request: u64,
     acceptance: Acceptance,
 }
-
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrainingScenario {
+    mission_package: String,
+    robot_asset: String,
+    seed: u64,
+    training: TrainingBudget,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrainingBudget {
+    num_envs: u32,
+    max_iterations: u64,
+}
+#[derive(Debug, Clone)]
+pub enum PhysicalSpec {
+    World(WorldSpec),
+    Training(TrainingSpec),
+}
+impl PhysicalSpec {
+    pub fn checkpoint(&self) -> Option<&Path> {
+        match self {
+            Self::World(w) => Some(&w.controller_checkpoint_path),
+            Self::Training(_) => None,
+        }
+    }
+}
 pub struct Materialized {
     pub inputs: Inputs,
-    pub world: WorldSpec,
+    pub physical: PhysicalSpec,
+    pub input_root: PathBuf,
     pub mission_package: PathBuf,
     pub max_physics_steps_per_request: u64,
+}
+fn parse_scenario(bytes: &[u8]) -> Result<Scenario> {
+    let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+    let object = value
+        .as_object_mut()
+        .context("scenario must be an object")?;
+    let mode = object
+        .remove("control")
+        .unwrap_or_else(|| "waypoint_navigation".into());
+    match mode.as_str() {
+        Some("waypoint_navigation") => {
+            Ok(Scenario::WaypointNavigation(serde_json::from_value(value)?))
+        }
+        Some("body_velocity") => Ok(Scenario::BodyVelocity(serde_json::from_value(value)?)),
+        Some("train_velocity") => Ok(Scenario::TrainVelocity(serde_json::from_value(value)?)),
+        _ => anyhow::bail!("unsupported ordinary simulation control capability"),
+    }
 }
 
 #[derive(Clone)]
@@ -395,23 +450,8 @@ impl Reader {
             "project has no native library link"
         );
         let mut wanted = Vec::new();
-        for entry in project_tree.entries {
-            safe_relative(&entry.path)?;
-            ensure!(
-                !entry.path.starts_with(".runtime/") && entry.path != ".runtime",
-                "reserved private input namespace in source"
-            );
-            ensure!(
-                entry.kind != Kind::Link || entry.path == "library",
-                "this slice admits only the library link"
-            );
-            if entry.kind == Kind::File {
-                ensure!(
-                    !entry.path.starts_with("library/"),
-                    "project tree crossed a native link"
-                );
-                wanted.push((entry.path.clone(), project.clone(), entry));
-            }
+        for entry in project_files(project_tree.entries)? {
+            wanted.push((entry.path.clone(), project.clone(), entry));
         }
         let prefix = if library.path == "/" {
             String::new()
@@ -499,71 +539,168 @@ impl Reader {
                 size: bytes.len() as u64,
             });
         }
-        let scenario: Scenario = serde_json::from_slice(
-            &tokio::fs::read(root.join("scenarios/go2-inspection.json")).await?,
+        let scenario = parse_scenario(
+            &tokio::fs::read(selected_file(root, &files, request.scenario_path())?).await?,
         )?;
-        let stage_path = root.join(safe_relative(&scenario.scene)?);
-        let mission_package = root.join(safe_relative(&scenario.mission_package)?);
-        let robot_asset_path = root.join(safe_relative(&scenario.robot_asset)?);
-        ensure!(
-            scenario.max_physics_steps_per_request >= scenario.acceptance.dwell_physics_steps
-                && scenario.max_physics_steps_per_request <= 12_000,
-            "mission work budget exceeds native bound"
-        );
-        let checkpoint_path = root.join(".runtime/controller.pt");
-        tokio::fs::create_dir_all(checkpoint_path.parent().expect("checkpoint parent")).await?;
-        let downloaded = ArtifactClient::new(self.caller.clone(), self.http.clone())
-            .download(request.controller)
-            .await?;
-        ensure!(
-            downloaded
-                .length
-                .is_none_or(|size| size <= MAX_CHECKPOINT_BYTES),
-            "controller exceeds byte bound"
-        );
-        let mut checkpoint = Vec::new();
-        downloaded
-            .body
-            .into_reader()
-            .take(MAX_CHECKPOINT_BYTES + 1)
-            .read_to_end(&mut checkpoint)
-            .await?;
-        ensure!(
-            checkpoint.len() as u64 <= MAX_CHECKPOINT_BYTES
-                && digest(&checkpoint) == request.controller_sha256,
-            "controller digest or size mismatch"
-        );
+        let (physical, mission_package, max_steps, checkpoint) = match scenario {
+            Scenario::TrainVelocity(scenario) => {
+                ensure!(
+                    request.controller.is_none() && request.controller_sha256.is_none(),
+                    "from-scratch training does not accept an input controller"
+                );
+                ensure!(
+                    scenario.seed <= i32::MAX as u64
+                        && (1..=4096).contains(&scenario.training.num_envs)
+                        && (1..=20_000).contains(&scenario.training.max_iterations),
+                    "native training budget is outside bounds"
+                );
+                let mission = selected_package(root, &files, &scenario.mission_package)?;
+                let asset = selected_file(root, &files, &scenario.robot_asset)?;
+                (
+                    PhysicalSpec::Training(TrainingSpec {
+                        robot_asset_path: asset,
+                        input_root: root.to_owned(),
+                        seed: scenario.seed,
+                        num_envs: scenario.training.num_envs,
+                        max_iterations: scenario.training.max_iterations,
+                    }),
+                    mission,
+                    0,
+                    None,
+                )
+            }
+            mode @ (Scenario::WaypointNavigation(_) | Scenario::BodyVelocity(_)) => {
+                let (control_mode, scenario) = match mode {
+                    Scenario::WaypointNavigation(s) => (ControlMode::WaypointNavigation, s),
+                    Scenario::BodyVelocity(s) => (ControlMode::BodyVelocity, s),
+                    _ => unreachable!(),
+                };
+                let controller = request
+                    .controller
+                    .context("this simulation requires a controller Artifact")?;
+                let sha = request
+                    .controller_sha256
+                    .as_ref()
+                    .context("this simulation requires a controller digest")?;
+                ensure!(
+                    scenario.max_physics_steps_per_request
+                        >= scenario.acceptance.dwell_physics_steps
+                        && scenario.max_physics_steps_per_request <= 12_000,
+                    "mission work budget exceeds native bound"
+                );
+                let checkpoint_path = root.join(".runtime/controller.pt");
+                tokio::fs::create_dir_all(checkpoint_path.parent().expect("checkpoint parent"))
+                    .await?;
+                let downloaded = ArtifactClient::new(self.caller.clone(), self.http.clone())
+                    .download(controller)
+                    .await?;
+                ensure!(
+                    downloaded
+                        .length
+                        .is_none_or(|size| size <= MAX_CHECKPOINT_BYTES),
+                    "controller exceeds byte bound"
+                );
+                let mut checkpoint = Vec::new();
+                downloaded
+                    .body
+                    .into_reader()
+                    .take(MAX_CHECKPOINT_BYTES + 1)
+                    .read_to_end(&mut checkpoint)
+                    .await?;
+                ensure!(
+                    checkpoint.len() as u64 <= MAX_CHECKPOINT_BYTES && digest(&checkpoint) == *sha,
+                    "controller digest or size mismatch"
+                );
+                let mission = selected_package(root, &files, &scenario.mission_package)?;
+                let max_steps = scenario.max_physics_steps_per_request;
+                (
+                    PhysicalSpec::World(WorldSpec {
+                        control_mode,
+                        stage_path: selected_file(root, &files, &scenario.scene)?,
+                        robot_prim: scenario.robot_prim,
+                        robot_asset_path: selected_file(root, &files, &scenario.robot_asset)?,
+                        spawn_position_m: scenario.spawn_position_m,
+                        spawn_orientation_wxyz: scenario.spawn_orientation_wxyz,
+                        waypoints: scenario.waypoints,
+                        physics_dt_ns: scenario.physics_dt_ns,
+                        policy_decimation: scenario.policy_decimation,
+                        seed: scenario.seed,
+                        controller_checkpoint_path: checkpoint_path,
+                        acceptance: scenario.acceptance,
+                    }),
+                    mission,
+                    max_steps,
+                    Some(checkpoint),
+                )
+            }
+        };
         let inputs = Inputs {
             project,
             library,
             files,
-            controller_size: checkpoint.len() as u64,
+            controller_size: checkpoint.as_ref().map_or(0, |bytes| bytes.len() as u64),
         };
         ensure!(
             expected.is_none_or(|expected| expected == &inputs),
             "current authorized source closure differs from admitted inputs"
         );
-        tokio::fs::write(&checkpoint_path, checkpoint).await?;
+        if let (PhysicalSpec::World(world), Some(bytes)) = (&physical, checkpoint) {
+            tokio::fs::write(&world.controller_checkpoint_path, bytes).await?;
+        }
         Ok(Materialized {
             inputs,
+            physical,
+            input_root: root.to_owned(),
             mission_package,
-            max_physics_steps_per_request: scenario.max_physics_steps_per_request,
-            world: WorldSpec {
-                control_mode: ControlMode::WaypointNavigation,
-                stage_path,
-                robot_prim: scenario.robot_prim,
-                robot_asset_path,
-                spawn_position_m: scenario.spawn_position_m,
-                spawn_orientation_wxyz: scenario.spawn_orientation_wxyz,
-                waypoints: scenario.waypoints,
-                physics_dt_ns: scenario.physics_dt_ns,
-                policy_decimation: scenario.policy_decimation,
-                seed: scenario.seed,
-                controller_checkpoint_path: checkpoint_path,
-                acceptance: scenario.acceptance,
-            },
+            max_physics_steps_per_request: max_steps,
         })
     }
+}
+
+/// Parent entries remain parent-only. Unused native targets are never fetched.
+fn project_files(entries: Vec<Entry>) -> Result<Vec<Entry>> {
+    let mounts: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.kind == Kind::Link)
+        .map(|entry| entry.path.clone())
+        .collect();
+    let mut files = Vec::new();
+    for entry in entries {
+        safe_relative(&entry.path)?;
+        ensure!(
+            !entry.path.starts_with(".runtime/") && entry.path != ".runtime",
+            "reserved private input namespace in source"
+        );
+        if entry.kind == Kind::File {
+            ensure!(
+                !mounts
+                    .iter()
+                    .any(|mount| entry.path == *mount
+                        || entry.path.starts_with(&format!("{mount}/"))),
+                "parent tree unexpectedly crossed a native mount"
+            );
+            files.push(entry);
+        }
+    }
+    Ok(files)
+}
+fn selected_file(root: &Path, files: &[InputFile], path: &str) -> Result<PathBuf> {
+    let relative = safe_relative(path)?;
+    if !files.iter().any(|file| file.logical_path == path) {
+        return Err(UnadmittedInput.into());
+    }
+    Ok(root.join(relative))
+}
+fn selected_package(root: &Path, files: &[InputFile], path: &str) -> Result<PathBuf> {
+    let relative = safe_relative(path)?;
+    let prefix = format!("{path}/");
+    if !files
+        .iter()
+        .any(|file| file.logical_path.starts_with(&prefix))
+    {
+        return Err(UnadmittedInput.into());
+    }
+    Ok(root.join(relative))
 }
 
 pub fn digest(bytes: &[u8]) -> Digest {
@@ -594,6 +731,11 @@ pub async fn verify_files(
     checkpoint: &Path,
     controller_digest: &Digest,
 ) -> Result<()> {
+    verify_sources(root, inputs).await?;
+    verify_controller(root, inputs, checkpoint, controller_digest).await
+}
+
+pub async fn verify_sources(root: &Path, inputs: &Inputs) -> Result<()> {
     for file in &inputs.files {
         ensure!(
             file.size <= MAX_FILE_BYTES as u64,
@@ -611,6 +753,14 @@ pub async fn verify_files(
             "admitted source file changed during execution"
         );
     }
+    Ok(())
+}
+async fn verify_controller(
+    root: &Path,
+    inputs: &Inputs,
+    checkpoint: &Path,
+    controller_digest: &Digest,
+) -> Result<()> {
     let relative = checkpoint
         .strip_prefix(root)
         .context("controller escaped materialization root")?;
@@ -624,7 +774,12 @@ pub async fn verify_files(
 
 /// Checks inputs before launch and after confirmed owned-leader reap. This checks
 /// current bounded files, not whether unenumerated descendants were terminated.
-async fn verify_file(root: &Path, relative: &Path, size: u64, bound: u64) -> Result<Digest> {
+pub(crate) async fn verify_file(
+    root: &Path,
+    relative: &Path,
+    size: u64,
+    bound: u64,
+) -> Result<Digest> {
     ensure!(
         size <= bound,
         "post-run input exceeded its original byte bound"
@@ -688,6 +843,97 @@ async fn verify_file(root: &Path, relative: &Path, size: u64, bound: u64) -> Res
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_ancestry_mount_is_not_an_executable_input_or_parent_file_source() {
+        let entry = |path: &str, kind| super::Entry {
+            path: path.into(),
+            kind,
+            size: None,
+            address: None,
+        };
+        let planned = super::project_files(vec![
+            entry("library", super::Kind::Link),
+            entry("upstream-mission", super::Kind::Link),
+            entry("scenarios/tag-open-court.json", super::Kind::File),
+            entry("missions/tag/package.rhai", super::Kind::File),
+        ])
+        .unwrap();
+        assert_eq!(
+            planned
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["scenarios/tag-open-court.json", "missions/tag/package.rhai"]
+        );
+        assert!(
+            super::project_files(vec![
+                entry("upstream-mission", super::Kind::Link),
+                entry("upstream-mission/scripts/tag.rhai", super::Kind::File)
+            ])
+            .is_err()
+        );
+        let denied = super::check_read_status(reqwest::StatusCode::FORBIDDEN).unwrap_err();
+        assert!(
+            denied.is::<super::SourceUnavailable>(),
+            "required library denial never admits a different mount"
+        );
+    }
+    #[test]
+    fn selected_paths_must_be_in_the_admitted_project_or_authorized_library() {
+        let root = std::path::Path::new("/private/inputs");
+        let source = super::SourceIdentity {
+            repository: "ab".repeat(16).try_into().unwrap(),
+            revision: "cd".repeat(32).try_into().unwrap(),
+            path: "/".into(),
+        };
+        let files: Vec<_> = [
+            "scenarios/tag-open-court.json",
+            "missions/tag/package.rhai",
+            "library/OpenCourt/OpenCourt.usda",
+        ]
+        .into_iter()
+        .map(|path| super::InputFile {
+            logical_path: path.into(),
+            source: source.clone(),
+            source_path: path.into(),
+            address: "fixture-address".into(),
+            sha256: "ef".repeat(32).try_into().unwrap(),
+            size: 1,
+        })
+        .collect();
+        assert!(super::selected_file(root, &files, "library/OpenCourt/OpenCourt.usda").is_ok());
+        assert!(super::selected_package(root, &files, "missions/tag").is_ok());
+        for path in [
+            "upstream-mission/scenarios/run.json",
+            "upstream-mission/scene.usda",
+            "upstream-mission/robot.urdf",
+        ] {
+            assert!(
+                super::selected_file(root, &files, path)
+                    .unwrap_err()
+                    .is::<super::UnadmittedInput>()
+            );
+        }
+        assert!(
+            super::selected_package(root, &files, "upstream-mission")
+                .unwrap_err()
+                .is::<super::UnadmittedInput>()
+        );
+    }
+
+    #[test]
+    fn native_training_definition_has_no_fabricated_scene_or_controller_fields() {
+        let bytes=br#"{"control":"train_velocity","mission_package":"missions/training","robot_asset":"library/robots/unitree/a1_description/urdf/a1.urdf","seed":17,"training":{"num_envs":256,"max_iterations":25}}"#;
+        let super::Scenario::TrainVelocity(definition) = super::parse_scenario(bytes).unwrap()
+        else {
+            panic!("wrong capability")
+        };
+        assert_eq!(definition.training.num_envs, 256);
+        assert_eq!(definition.training.max_iterations, 25);
+        let mut value: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        value["arbitrary_python"] = "untrusted()".into();
+        assert!(super::parse_scenario(&serde_json::to_vec(&value).unwrap()).is_err());
+    }
     #[test]
     fn exact_revision_selectors_never_fall_back_or_accept_a_different_tree() {
         let signature = "ab".repeat(32);

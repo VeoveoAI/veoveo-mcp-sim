@@ -1,0 +1,119 @@
+//! Synthetic optimizer-result fixtures over the real native project package.
+//! This checks semantics and fencing, not optimizer execution or controller fitness.
+use axionomy::Quantity;
+use axionomy_store::Store;
+use serde_json::json;
+use std::path::PathBuf;
+use veoveo_mcp_sim::{training::TrainingMission, *};
+fn setup() -> TrainingMission {
+    let files = veoveo_mcp_sim::source::read(&PathBuf::from(
+        std::env::var_os("VEOVEO_SIM_TRAINING_SOURCE").expect(
+            "set VEOVEO_SIM_TRAINING_SOURCE to the native missions/training source subtree",
+        ),
+    ))
+    .unwrap();
+    let mut mission = TrainingMission::create(
+        &files,
+        Store::memory().unwrap(),
+        InvocationId(uuid::Uuid::new_v4()),
+        TrainingSpec {
+            input_root: "/private/job/inputs".into(),
+            robot_asset_path:
+                "/private/job/inputs/library/robots/unitree/a1_description/urdf/a1.urdf".into(),
+            seed: 17,
+            num_envs: 256,
+            max_iterations: 25,
+        },
+        "ab".repeat(32),
+    )
+    .unwrap();
+    let init = mission.initialize();
+    assert!(matches!(
+        init.command,
+        WorkerCommand::InitializeTraining { .. }
+    ));
+    mission.ready(WorkerOutput {protocol_version:PROTOCOL_VERSION,invocation_id:init.invocation_id,
+        event:WorkerEvent::TrainingReady {inputs:json!({"robotUrdfSha256":"ab".repeat(32),"seed":17,"numEnvs":256,"maxIterations":25,
+            "physicsBackend":"newton_mujoco_warp","solverUseMujocoCpu":false,"terrain":"native_registered_flat_plane",
+            "projectUsdSceneConsumed":false,"nativeTask":"synthetic-native-task-name"})}}).unwrap();
+    mission
+}
+fn observation(request: &WorkerInput, outcome: TrainingOutcome, iterations: u64) -> WorkerOutput {
+    WorkerOutput {
+        protocol_version: PROTOCOL_VERSION,
+        invocation_id: request.invocation_id,
+        event: WorkerEvent::Trained {
+            observation: TrainingObservation {
+                sequence: Sequence(1),
+                action: "train".into(),
+                outcome,
+                iterations,
+                last_native_iteration: iterations.checked_sub(1),
+                learner_wall_seconds: 1.5,
+                checkpoint: (iterations > 0).then(|| CheckpointObservation {
+                    path: "training/checkpoint.pt".into(),
+                    sha256: "cd".repeat(32),
+                    size: 100,
+                }),
+                diagnostic: None,
+            },
+        },
+    }
+}
+#[test]
+fn real_package_commits_one_learning_request_and_exact_measured_iterations() {
+    let mut mission = setup();
+    let request = mission.request(0).unwrap();
+    assert!(matches!(
+        request.command,
+        WorkerCommand::Train {
+            sequence: Sequence(1)
+        }
+    ));
+    let reply = observation(&request, TrainingOutcome::Completed, 25);
+    let mut stale = reply.clone();
+    stale.invocation_id = InvocationId(uuid::Uuid::new_v4());
+    assert!(mission.accept(stale).is_err());
+    mission.accept(reply.clone()).unwrap();
+    assert!(mission.accept(reply).is_err());
+    let report = mission.report().unwrap();
+    assert_eq!(report.status, MissionStatus::Completed);
+    assert_eq!(report.completed_iterations, Quantity::new(25));
+    assert_eq!(report.observations[0].semantic_rate, "observe/completed");
+    assert!(report.unreported_learner_tail_known);
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = mission.export(&dir.path().join("semantic.redb")).unwrap();
+    let store = Store::from_bytes(&bytes).unwrap();
+    let engine = axionomy_engine::Engine::new(store).unwrap();
+    assert!(engine.reach(report.point).is_ok());
+}
+#[test]
+fn partial_cancel_and_first_update_failure_remain_native_attempts() {
+    for (outcome, iterations, status) in [
+        (TrainingOutcome::Cancelled, 7, MissionStatus::Cancelled),
+        (TrainingOutcome::Failed, 0, MissionStatus::Failed),
+    ] {
+        let mut mission = setup();
+        let request = mission.request(0).unwrap();
+        mission
+            .accept(observation(&request, outcome, iterations))
+            .unwrap();
+        let report = mission.report().unwrap();
+        assert_eq!(report.status, status);
+        assert_eq!(report.completed_iterations, Quantity::new(iterations));
+    }
+}
+#[test]
+fn missing_worker_result_never_fabricates_completed_optimizer_updates() {
+    let mut mission = setup();
+    mission.request(0).unwrap();
+    mission.interrupted().unwrap();
+    let report = mission.report().unwrap();
+    assert_eq!(report.status, MissionStatus::Interrupted);
+    assert_eq!(report.completed_iterations, Quantity::new(0));
+    assert!(report.observations.is_empty());
+    assert!(!report.unreported_learner_tail_known);
+    let mut before = setup();
+    before.cancelled().unwrap();
+    assert_eq!(before.report().unwrap().status, MissionStatus::Cancelled);
+}

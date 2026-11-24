@@ -48,15 +48,28 @@ hex_identity!(GitRevision, 40);
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[veoveo_hub_sdk::tool(provider = SimProvider, output = veoveo_hub_sdk::definition::Product<RunCompleted>, name = "run", task = true)]
 pub struct RunRequest {
+    /// Repository-relative ordinary simulation definition; defaults to the original inspection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<String>,
     pub repository: RepositoryId,
     /// A branch name or @ followed by its exact 64-character revision signature.
     pub revision: String,
-    pub controller: ArtifactId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<ArtifactId>,
     /// SHA-256 of the actual controller bytes, not the Artifact ID.
-    pub controller_sha256: Digest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller_sha256: Option<Digest>,
     /// Replay constraints from a retained report; any mismatch fails before physics.
     #[serde(default)]
     pub expected_runtime: Option<ExpectedRuntime>,
+}
+
+impl RunRequest {
+    pub fn scenario_path(&self) -> &str {
+        self.scenario
+            .as_deref()
+            .unwrap_or("scenarios/go2-inspection.json")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -122,6 +135,8 @@ pub struct RunCandidate {
 pub struct RunInspection {
     pub report: ArtifactId,
     pub name: String,
+    /// Native Artifact publication timestamp from the current authorized read.
+    pub created_at: String,
     pub sha256: Digest,
     /// Actual retained report, with exact economic quantities represented as strings.
     pub document: serde_json::Value,
@@ -189,13 +204,24 @@ pub struct VerifiedRunSelection {
     pub scenario: VerifiedAsset,
     pub mission_name: String,
     pub robot: VerifiedAsset,
-    pub scene: VerifiedAsset,
+    pub scene: Option<VerifiedAsset>,
+    pub native_environment: Option<NativeTrainingEnvironment>,
     pub arrival_radius_m: Option<f64>,
     pub spawn_position_m: Option<[f64; 3]>,
     pub thumbnail_data_uri: Option<String>,
     pub model: Option<AssetViewLink>,
     pub presentation_revision: Option<Revision>,
     pub scene_thumbnail_data_uri: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeTrainingEnvironment {
+    pub native_task: Option<String>,
+    pub initialized: bool,
+    pub num_envs: u32,
+    pub max_iterations: u64,
+    pub seed: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
@@ -205,6 +231,7 @@ pub struct RunAssets {
     pub unavailable: Option<String>,
     pub controller: Option<AssetViewLink>,
     pub video: Option<AssetViewLink>,
+    pub checkpoint: Option<AssetViewLink>,
     #[serde(default)]
     pub review_uri: Option<String>,
 }

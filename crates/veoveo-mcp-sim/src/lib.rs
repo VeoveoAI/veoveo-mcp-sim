@@ -1,11 +1,19 @@
 //! Native mission semantics and the private simulator's bounded wire contract.
 //! The optional `server` feature hosts the finite mission through the native SDK.
 
+#[cfg(feature = "server")]
+mod active;
 pub mod contract;
 #[cfg(feature = "engine")]
 pub mod mission;
 #[cfg(feature = "engine")]
+pub mod motion;
+#[cfg(feature = "engine")]
+mod program;
+#[cfg(feature = "engine")]
 pub mod source;
+#[cfg(feature = "engine")]
+pub mod training;
 
 #[cfg(feature = "server")]
 pub mod admission;

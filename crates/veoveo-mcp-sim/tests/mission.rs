@@ -33,7 +33,8 @@ fn world() -> WorldSpec {
             dock: WaypointSpec {
                 prim: "/World/Waypoints/Dock".into(),
             },
-        },
+        }
+        .into(),
         physics_dt_ns: 5_000_000,
         policy_decimation: 4,
         seed: 17,
@@ -77,7 +78,9 @@ fn ready(mission: &Mission, waypoints: ResolvedWaypoints) -> WorkerOutput {
     WorkerOutput {
         protocol_version: PROTOCOL_VERSION,
         invocation_id: mission.initialize().invocation_id,
-        event: WorkerEvent::Ready { waypoints },
+        event: WorkerEvent::Ready {
+            waypoints: waypoints.into(),
+        },
     }
 }
 

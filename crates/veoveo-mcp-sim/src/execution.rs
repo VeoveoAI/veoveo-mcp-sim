@@ -1,7 +1,8 @@
 //! The hosted Task's production semantic/physical loop.
 use crate::{
-    Mission, MissionReport, MissionStatus,
-    admission::{self, Materialized},
+    MissionStatus,
+    active::{ActiveMission, MissionEvidence},
+    admission::{self, Materialized, PhysicalSpec},
     contract::*,
 };
 use anyhow::{Context, Result, ensure};
@@ -56,7 +57,7 @@ pub enum ExecutionOutcome {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Executed {
-    pub mission: MissionReport,
+    pub mission: MissionEvidence,
     pub execution_outcome: ExecutionOutcome,
     pub infrastructure_error: Option<String>,
     pub worker_exit_success: Option<bool>,
@@ -65,6 +66,7 @@ pub struct Executed {
     pub worker_descendants_checked: bool,
     pub semantic_snapshot_sha256: crate::api::Digest,
     pub recording: serde_json::Value,
+    pub trained_checkpoint: Option<CheckpointObservation>,
     #[serde(skip)]
     pub worker_log: PathBuf,
 }
@@ -194,21 +196,21 @@ pub async fn execute(
     invocation: InvocationId,
     materialized: Materialized,
     job_parent: &Path,
-    controller_digest: &crate::api::Digest,
+    controller_digest: Option<&crate::api::Digest>,
     stop: StopSignals,
     gpu: std::sync::Arc<tokio::sync::Semaphore>,
 ) -> Result<Executed> {
     let source_files = crate::source::read(&materialized.mission_package)?;
     let store = axionomy_store::Store::open(job_parent.join("semantic.redb"))?;
-    let mut mission =
-        Mission::create(&source_files, store, invocation, materialized.world.clone())?;
+    let mut mission = ActiveMission::create(
+        &source_files,
+        store,
+        invocation,
+        &materialized.physical,
+        &materialized.inputs,
+    )?;
     let child_job = job_parent.join("worker");
-    let input_root = materialized
-        .world
-        .stage_path
-        .parent()
-        .context("stage has no private parent")?
-        .to_path_buf();
+    let input_root = materialized.input_root.clone();
     ensure!(
         input_root.starts_with(&child_job),
         "physical inputs must be inside the private child subtree"
@@ -219,13 +221,7 @@ pub async fn execute(
             && program.runtime_root.starts_with("/usr/local/"),
         "production programs must be trusted installed system inputs"
     );
-    admission::verify_files(
-        &input_root,
-        &materialized.inputs,
-        &materialized.world.controller_checkpoint_path,
-        controller_digest,
-    )
-    .await?;
+    verify_inputs(&materialized, controller_digest).await?;
     for name in [
         "home",
         "tmp",
@@ -295,7 +291,7 @@ pub async fn execute(
         send_command(&mut input, &mission.initialize(), deadline, &stop).await?;
         let ready = receive(&mut output, deadline, &stop).await?;
         mission.ready(ready)?;
-        while mission.report()?.status == MissionStatus::Ready {
+        while mission.report()?.status() == MissionStatus::Ready {
             check_stop(deadline, &stop)?;
             let request = mission.request(materialized.max_physics_steps_per_request)?;
             send_command(&mut input, &request, deadline, &stop).await?;
@@ -303,6 +299,10 @@ pub async fn execute(
                 tracing::info!(invocation = %invocation.0, sequence = sequence.0, waypoint = waypoint.as_str(), max_physics_steps,
                     "simulation navigation dispatched");
             }
+            if let WorkerCommand::Control {sequence,ref action,max_physics_steps,..} = request.command {
+                tracing::info!(invocation=%invocation.0,sequence=sequence.0,action,max_physics_steps,"simulation motion dispatched");
+            }
+            if matches!(request.command,WorkerCommand::Train {..}) {tracing::info!(invocation=%invocation.0,"simulation native training dispatched");}
             let observed = receive(&mut output, deadline, &stop).await?;
             accept_observation(&mut mission, observed)?;
         }
@@ -342,7 +342,7 @@ pub async fn execute(
         infrastructure_error = Some(error.clone());
     }
     let semantic_open = matches!(
-        mission.report()?.status,
+        mission.report()?.status(),
         MissionStatus::Ready | MissionStatus::Pending
     );
     let execution_outcome = if !cleanup.outcome.confirmed() || normal_shutdown_fault.is_some() {
@@ -364,21 +364,29 @@ pub async fn execute(
         ExecutionOutcome::Finished
     };
     if cleanup.outcome.confirmed()
-        && let Err(error) = admission::verify_files(
-            &input_root,
-            &materialized.inputs,
-            &materialized.world.controller_checkpoint_path,
-            controller_digest,
-        )
-        .await
+        && let Err(error) = verify_inputs(&materialized, controller_digest).await
     {
         infrastructure_error = Some(error.to_string());
         // Retain any completed semantic/physical observations, but the containing
         // report marks infrastructure invalid; it cannot qualify these inputs.
     }
     let report = mission.report()?;
-    let recording =
-        crate::recording::freeze(job_parent, &report, cleanup.outcome.confirmed()).await;
+    let recording = if matches!(&report, MissionEvidence::Training(_)) {
+        serde_json::json!({"status":"not_requested","reason":"native_training"})
+    } else {
+        crate::recording::freeze(job_parent, &report, cleanup.outcome.confirmed()).await
+    };
+    let trained_checkpoint = if cleanup.outcome.confirmed() {
+        match freeze_checkpoint(job_parent, &report).await {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => {
+                infrastructure_error = Some(error.to_string());
+                None
+            }
+        }
+    } else {
+        None
+    };
     let semantic_snapshot =
         mission.export_semantic_snapshot(&job_parent.join("semantic-export.redb"))?;
     Ok(Executed {
@@ -391,7 +399,62 @@ pub async fn execute(
         semantic_snapshot_sha256: admission::digest(&semantic_snapshot),
         worker_log,
         recording,
+        trained_checkpoint,
     })
+}
+
+async fn verify_inputs(
+    materialized: &Materialized,
+    digest: Option<&crate::api::Digest>,
+) -> Result<()> {
+    match &materialized.physical {
+        PhysicalSpec::World(world) => {
+            admission::verify_files(
+                &materialized.input_root,
+                &materialized.inputs,
+                &world.controller_checkpoint_path,
+                digest.context("controller digest missing for inference")?,
+            )
+            .await
+        }
+        PhysicalSpec::Training(_) => {
+            admission::verify_sources(&materialized.input_root, &materialized.inputs).await
+        }
+    }
+}
+async fn freeze_checkpoint(
+    parent: &Path,
+    report: &MissionEvidence,
+) -> Result<Option<CheckpointObservation>> {
+    let MissionEvidence::Training(training) = report else {
+        return Ok(None);
+    };
+    let Some(checkpoint) = training
+        .observations
+        .first()
+        .and_then(|o| o.checkpoint.as_ref())
+    else {
+        return Ok(None);
+    };
+    let child = parent.join("worker");
+    let found = admission::verify_file(
+        &child,
+        Path::new(&checkpoint.path),
+        checkpoint.size,
+        128 * 1024 * 1024,
+    )
+    .await?;
+    ensure!(
+        found.as_str() == checkpoint.sha256,
+        "native checkpoint differs from terminal observation"
+    );
+    let bytes = crate::retention::read(&child.join(&checkpoint.path), 128 * 1024 * 1024).await?;
+    ensure!(
+        bytes.len() as u64 == checkpoint.size && admission::digest(&bytes) == found,
+        "native checkpoint changed during freeze"
+    );
+    crate::retention::atomic(&parent.join("trained-controller.pt"), &bytes).await?;
+    Ok(Some(checkpoint.clone()))
 }
 
 fn normal_cleanup_fault(caller_cancelled: bool, cleanup: &CleanupResult) -> Option<String> {
@@ -430,7 +493,7 @@ fn check_stop(deadline: tokio::time::Instant, stop: &StopSignals) -> Result<()> 
 }
 
 async fn cancel_pending(
-    mission: &mut Mission,
+    mission: &mut ActiveMission,
     input: &mut ChildStdin,
     output: &mut BufReader<ChildStdout>,
     deadline: tokio::time::Instant,
@@ -450,7 +513,7 @@ async fn cancel_pending(
     }
 }
 
-fn accept_observation(mission: &mut Mission, observed: WorkerOutput) -> Result<()> {
+fn accept_observation(mission: &mut ActiveMission, observed: WorkerOutput) -> Result<()> {
     let invocation = observed.invocation_id;
     let marker = match &observed.event {
         WorkerEvent::Observed { observation } => Some((
@@ -459,6 +522,14 @@ fn accept_observation(mission: &mut Mission, observed: WorkerOutput) -> Result<(
             observation.outcome,
             observation.completed_physics_steps,
         )),
+        WorkerEvent::Controlled { observation } => {
+            tracing::info!(invocation=%invocation.0,sequence=observation.sequence.0,action=%observation.action,elapsed_steps=observation.elapsed_steps,"simulation motion observation received");
+            None
+        }
+        WorkerEvent::Trained { observation } => {
+            tracing::info!(invocation=%invocation.0,iterations=observation.iterations,outcome=?observation.outcome,"simulation learner observation received");
+            None
+        }
         _ => None,
     };
     mission.accept(observed)?;

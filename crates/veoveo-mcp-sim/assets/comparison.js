@@ -1,4 +1,11 @@
 /* comparison-model:start */
+function comparisonCreatedAt(projection){
+ const value=projection?.report?.createdAt;
+ if(typeof value!=='string')return 'Publication time unavailable';
+ const date=new Date(value);if(!Number.isFinite(date.getTime()))return 'Publication time unavailable';
+ return 'Report created '+new Intl.DateTimeFormat(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'}).format(date);
+}
+
 function comparisonEvents(projection){
  const document=projection?.history?.document,mission=projection?.report?.document?.physical?.mission||{};
  if(!document)return [];
@@ -109,7 +116,11 @@ function renderComparison(){
   const section=node('section',undefined,'comparison-pane');grid.append(section);
   if(projection?.unavailable||!projection?.report){section.append(node('h2','Run unavailable'),node('p','This report is unavailable or not readable by the current caller.','muted'));continue}
   const report=projection.report,r=report.document,m=r.physical?.mission,selection=projection.assets?.selection;
-  section.append(node('div',index===0?'First run':'Second run','eyebrow'),node('h2',selection?.missionName||'Recorded simulation'));
+  const header=node('div',undefined,'comparison-run-header'),heading=node('div');
+  heading.append(node('div',index===0?'First run':'Second run','eyebrow'),node('h2',selection?.missionName||'Recorded simulation'));
+  const published=node('time',comparisonCreatedAt(projection),'comparison-published');
+  if(typeof report.createdAt==='string'&&Number.isFinite(new Date(report.createdAt).getTime()))published.dateTime=report.createdAt;
+  heading.append(published);header.append(heading,link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(report.report)));section.append(header);
   const identity=node('div',undefined,'comparison-identity');
   if(selection?.thumbnailDataUri){const thumbnail=node('img');thumbnail.src=selection.thumbnailDataUri;thumbnail.alt=selection.robot.name+' static source-model preview';identity.append(thumbnail)}
   identity.append(node('span',selection?.robot?.name||'Selected robot not verified'));
@@ -130,7 +141,7 @@ function renderComparison(){
    video.addEventListener('ended',()=>{if(state.alignment){pauseAll();status.textContent='One recording ended. Use the individual controls to review any remaining footage.'}});
    video.addEventListener('timeupdate',()=>{if(state.alignment&&index===0&&!state.updating){const relative=video.currentTime-state.alignment.left.cue.videoTimeSeconds;slider.value=String(relative);elapsed.textContent=relative.toFixed(2)+' s'}});
   }else{const visual=sceneContext(m,selection);section.append(visual)}
-  section.append(pane.clock,link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(report.report)));
+  section.append(pane.clock);
   const history=node('div');section.append(node('h3','Decisions and observations'),history);pane.history=history;
   if(projection.history){
    const evidence={...projection.history,focusStep:projection.focusNativeStep??0};

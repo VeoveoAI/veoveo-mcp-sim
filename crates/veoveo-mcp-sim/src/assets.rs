@@ -2,8 +2,8 @@
 use crate::{
     admission::{InputFile, Reader, SourceIdentity, safe_relative},
     api::{
-        AssetViewLink, InspectAssetsRequest, InspectRunRequest, RunAssets, VerifiedAsset,
-        VerifiedRunSelection,
+        AssetViewLink, InspectAssetsRequest, InspectRunRequest, NativeTrainingEnvironment,
+        RunAssets, VerifiedAsset, VerifiedRunSelection,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -41,7 +41,14 @@ use veoveo_mcp_artifact::{
 
 #[derive(Deserialize)]
 struct Scenario {
-    scene: String,
+    #[serde(default)]
+    scene: Option<String>,
+    #[serde(default)]
+    control: Option<String>,
+    #[serde(default)]
+    seed: Option<u64>,
+    #[serde(default)]
+    training: Option<TrainingBudget>,
     robot_asset: String,
     mission_package: String,
     #[serde(default, alias = "displayName")]
@@ -50,6 +57,11 @@ struct Scenario {
     acceptance: Option<Acceptance>,
     #[serde(default)]
     spawn_position_m: Option<[f64; 3]>,
+}
+#[derive(Deserialize)]
+struct TrainingBudget {
+    num_envs: u32,
+    max_iterations: u64,
 }
 #[derive(Deserialize)]
 struct Acceptance {
@@ -110,7 +122,12 @@ pub(crate) async fn inspect_report(
         .pointer("/outputs/video/artifact")
         .cloned()
         .and_then(|id| serde_json::from_value::<ArtifactId>(id).ok());
-    let (selection, controller, video) = tokio::join!(
+    let checkpoint = report
+        .document
+        .pointer("/outputs/checkpoint/artifact")
+        .cloned()
+        .and_then(|id| serde_json::from_value::<ArtifactId>(id).ok());
+    let (selection, controller, video, checkpoint) = tokio::join!(
         tokio::time::timeout(
             Duration::from_secs(30),
             selected(&report.document, &reader, artifacts)
@@ -124,6 +141,13 @@ pub(crate) async fn inspect_report(
         },
         async {
             if let Some(id) = video {
+                artifact_link(artifacts, id, None).await.ok()
+            } else {
+                None
+            }
+        },
+        async {
+            if let Some(id) = checkpoint {
                 artifact_link(artifacts, id, None).await.ok()
             } else {
                 None
@@ -153,6 +177,7 @@ pub(crate) async fn inspect_report(
         selection,
         controller,
         video,
+        checkpoint,
         review_uri: None,
     })
 }
@@ -222,44 +247,83 @@ async fn selected(
     let scenario: Scenario = serde_json::from_slice(&bytes).context(SelectionPhase("scenario"))?;
     safe_relative(&scenario.mission_package)?;
     let robot = file(&files, &scenario.robot_asset)?;
-    let scene = file(&files, &scenario.scene)?;
-    // A report grants neither source. Check each selected input independently.
-    let (robot_bytes, scene_bytes) = tokio::try_join!(
-        async {
-            reader
-                .verified_input(robot)
-                .await
-                .context(SelectionPhase("robot"))
-        },
-        async {
-            reader
-                .verified_input(scene)
-                .await
-                .context(SelectionPhase("scene"))
-        },
-    )?;
+    let training = scenario.control.as_deref() == Some("train_velocity");
     ensure!(
-        robot_bytes.len() <= 2 * 1024 * 1024 && !scene_bytes.is_empty(),
-        "invalid selected source sizes"
+        training || scenario.scene.is_some(),
+        "physical mission has no selected scene"
+    );
+    ensure!(
+        !training || scenario.scene.is_none(),
+        "native Flat training must not claim a project USD stage"
+    );
+    let scene = scenario
+        .scene
+        .as_deref()
+        .map(|path| file(&files, path))
+        .transpose()?;
+    let robot_bytes = reader
+        .verified_input(robot)
+        .await
+        .context(SelectionPhase("robot"))?;
+    ensure!(
+        !robot_bytes.is_empty() && robot_bytes.len() <= 2 * 1024 * 1024,
+        "invalid selected robot source size"
     );
     let mut robot_asset = reference(robot)?;
-    let mut scene_asset = reference(scene)?;
+    let mut scene_asset = scene.map(reference).transpose()?;
     let mut issues = Vec::new();
-    let scene_picture = match tokio::time::timeout(
-        Duration::from_secs(8),
-        scene_presentation(reader, artifacts, scene, &files, &mut scene_asset),
-    )
-    .await
-    {
-        Ok(Ok(picture)) => picture,
-        _ => {
-            tracing::info!(
-                phase = "scene-preview",
-                "optional scene preview unavailable"
-            );
-            issues.push("The native stage preview is unavailable for this request. Verified source links remain usable.".into());
-            None
+    let scene_picture = if let (Some(scene), Some(asset)) = (scene, scene_asset.as_mut()) {
+        let bytes = reader
+            .verified_input(scene)
+            .await
+            .context(SelectionPhase("scene"))?;
+        ensure!(!bytes.is_empty(), "selected stage is empty");
+        match tokio::time::timeout(
+            Duration::from_secs(8),
+            scene_presentation(reader, artifacts, scene, &files, asset),
+        )
+        .await
+        {
+            Ok(Ok(picture)) => picture,
+            _ => {
+                issues.push("The native stage preview is unavailable for this request. Verified source links remain usable.".into());
+                None
+            }
         }
+    } else {
+        None
+    };
+    let native_environment = if training {
+        let budget = scenario
+            .training
+            .as_ref()
+            .context("native training source budget missing")?;
+        let seed = scenario
+            .seed
+            .context("native training source seed missing")?;
+        let native = report
+            .pointer("/physical/mission/trainingInputs")
+            .filter(|value| value.is_object());
+        if let Some(native) = native {
+            ensure!(
+                native["robotUrdfSha256"].as_str() == Some(robot.sha256.as_str())
+                    && native["numEnvs"].as_u64() == Some(u64::from(budget.num_envs))
+                    && native["maxIterations"].as_u64() == Some(budget.max_iterations)
+                    && native["seed"].as_u64() == Some(seed)
+                    && native["terrain"].as_str() == Some("native_registered_flat_plane")
+                    && native["projectUsdSceneConsumed"] == false,
+                "native training report differs from selected source"
+            );
+        }
+        Some(NativeTrainingEnvironment {
+            native_task: native.and_then(|value| value["nativeTask"].as_str().map(str::to_owned)),
+            initialized: native.is_some(),
+            num_envs: budget.num_envs,
+            max_iterations: budget.max_iterations,
+            seed,
+        })
+    } else {
+        None
     };
     let mission_name = scenario
         .display_name
@@ -278,6 +342,7 @@ async fn selected(
         mission_name,
         robot: robot_asset.clone(),
         scene: scene_asset,
+        native_environment,
         arrival_radius_m: scenario.acceptance.and_then(|value| {
             (value.arrival_radius_m.is_finite()
                 && value.arrival_radius_m > 0.0

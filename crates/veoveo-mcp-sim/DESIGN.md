@@ -50,6 +50,40 @@ heading into view. A canonical Open this run action uses the existing native
 window directly. This presentation changes no run semantics, source pins or
 retained evidence.
 
+## Selected ordinary scenarios
+
+`run.scenario` selects a repository-relative scenario JSON path. Omission selects
+`scenarios/go2-inspection.json`. Selection is frozen into the Task admission,
+retained report and replay arguments. The selected scenario names its scene,
+robot asset and native mission source subtree. The report explicitly identifies
+those selected bindings and the controller; a mounted library inventory is never
+used to claim that a run used every robot it contains. Unrelated provenance links
+are not executable project code and grant no implicit source read.
+
+The `waypoint_navigation` capability preserves the original visit-stations
+mission. `body_velocity` executes ordinary bounded native motion selected by the
+project's Rhai. A shared native semantic bridge compiles the selected package,
+opens its shipped `<package>/start` ref, creates one private live ref, and calls
+its native `request`, `command`, `observe`, `halt` and `status` functions. The
+project owns role/account names, order and pass criteria. Rust validates finite
+bounded work and measured fields, fences invocation/sequence/native point, commits
+the returned native exchange and performs CAS. It keeps no parallel score ledger.
+
+A motion result includes actual elapsed ticks, start-relative displacement,
+accumulated signed yaw, consecutive upright slow dwell, final pose/velocity and
+adverse outcomes. Rust checks counts, poses, displacement consistency and finite
+values before the project interprets them. A completed worker command does not
+imply the project passed: Rhai can commit its ordinary failure exchange. Lost
+unreported work remains unknown. Measured cancellation can retain partial work;
+a lifecycle-only halt adds no invented observations.
+
+Private protocol version 2 expands the existing worker, with the same confined
+owned-child supervision. Same-invocation live camera products are retained only
+after confirmed worker cleanup, using current Artifact authority and the existing
+retryable publication mechanism. Video/capture/trace members remain independently
+authorized, bounded artifacts. An absent or incomplete recording is explicit and
+never replaced by illustrative footage.
+
 ## Source and authority
 
 A mission is a native Axionomy source subtree. `source::build` compiles and runs its
@@ -335,6 +369,7 @@ uses the installation's existing base policy, including caller-bound native Lore
 mount reads and ordinary Artifact calls. A measured missing capability fails
 closed and is resolved at its owner, not through a local source or identity fallback.
 
+
 ## Reviewing a recording with native events
 
 The discoverable `ui://sim/runs` and `/apps/sim/runs` remain the review entry for
@@ -381,6 +416,7 @@ search hint, never a grant. A denied, revoked or unavailable member removes the
 marker on refresh. Opening the recording continues to authorize the report and
 both media members through the existing own-origin player and range routes.
 
+
 ## Comparing two retained runs
 
 Recent runs lets a caller select two actual authorized reports. Compare opens the
@@ -420,3 +456,65 @@ alignment. Sustained buffering pauses both players; measured relative media-cloc
 drift beyond 1.5 times the larger retained frame interval also pauses paired
 playback. This tolerance comes from the actual retained frame maps, not a guessed
 common frame rate. A partial clip ending leaves its remaining counterpart usable.
+
+
+
+## Ordinary finite native training
+
+A `train_velocity` scenario is an ordinary simulation definition. It names the
+native training mission package, admitted robot, seed, environment count and
+maximum learner iterations. `sim__run` omits controller inputs only for this
+from-scratch capability. Other capabilities still require both the independently
+readable controller Artifact and its byte digest. Training consumes the admitted
+robot in the trusted native Flat task and its generated plane. It does not claim
+to train in the project's composed USD scene.
+
+The same Task, one GPU permit, confined private worker, native Axionomy ref and
+retention path apply. Project Rhai admits `request/train` and interprets the
+worker's measured `observe` result. The trusted runtime calls the pinned native
+RSL learner without a replacement optimizer. Its readiness describes the actual
+registered environment, configuration sources, timing and backend. Completed
+optimizer updates are distinct from native zero-based checkpoint indices.
+Cancellation is checked at native iteration boundaries. Forced termination keeps
+an unknown unpublished tail and never infers completed iterations from a budget.
+
+After confirmed worker cleanup, a bounded native checkpoint is rehashed and
+frozen outside the child subtree before normal Artifact publication. Its exact
+bytes, source/robot/task/configuration binding and measured update count belong
+to this run. It is a candidate controller, not a passed locomotion claim. Native
+semantic export, diagnostic, optional checkpoint and report use the existing
+idempotent owner-authorized publication, including cancelled-report retry. No
+recording is requested for training. A completed learner requires a validated
+retained checkpoint. Publication failure remains distinct from learner outcome.
+
+
+The shared reviewer presents bounded body-motion actions and native training
+iterations from their typed observations. Training's generated native Flat terrain
+is labeled as such, without a fabricated USD link or map. A checkpoint link is
+shown only after independently authorizing that output. Original navigation
+reports retain their measured stop map, clock, native history and recording flow.
+
+The CLI/server wall-time default remains 600 seconds. The trusted factory startup
+sets the existing `VEOVEO_SIM_WALL_TIMEOUT_SECS` default to 3600 seconds, with an
+operator override still checked by its existing 10..7200-second bounds. Every
+capability retains finite source and worker budgets. The longer deployment
+ceiling permits a measured 5,000-iteration learner attempt without pretending an
+iteration budget guarantees its wall duration. The 25-iteration pilot qualifies
+only its actual finite execution, not convergence or the full learning budget.
+
+Unused native project links, including `upstream-mission`, remain source ancestry
+metadata. Admission neither traverses them nor requests their target credentials.
+Only the required `library` mount is independently authorized and materialized.
+Selected scenario, mission subtree, robot and stage must be present in the actual
+admitted file set. A selected reference through any unadmitted mount is a normal
+invalid-input rejection. Native scene/model dependency preflight also requires all
+consumed dependencies to remain inside the frozen private closure. An unused link
+never grants execution, source access or robot participation.
+
+
+Authorized report inspection projects the native Artifact creation timestamp. Both
+comparison panels show that actual publication date/time beside their title and
+link to the corresponding single-run review. The same timestamp is available on
+the single-run header. Identically named reports remain distinguishable after a
+deep link, including on narrow screens. Missing dates are labeled unavailable;
+no time or owner is inferred from UUIDs or caller-authored report text.
