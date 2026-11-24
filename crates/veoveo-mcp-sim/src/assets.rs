@@ -286,6 +286,10 @@ struct ScenarioParticipant {
 struct TrainingBudget {
     num_envs: u32,
     max_iterations: u64,
+    #[serde(default)]
+    rel_standing_envs: Option<f64>,
+    #[serde(default)]
+    wheel_vel_penalty_weight: Option<f64>,
 }
 #[derive(Clone, Copy, Deserialize)]
 struct Acceptance {
@@ -443,8 +447,40 @@ pub(crate) async fn inspect_report_trial(
             retain_participant("blue", blue, &mut participants, &mut unavailable);
         }
     }
+    let definition = if let Some(selected) = selection.as_ref() {
+        Some(selected.scenario.clone())
+    } else {
+        async {
+            let path = crate::runs::recorded_scenario_path(&report.document)?;
+            let files: Vec<InputFile> =
+                serde_json::from_value(report.document["inputs"]["files"].clone()).ok()?;
+            if files.len() > 4096 {
+                return None;
+            }
+            let input = file(&files, path).ok()?;
+            let project: SourceIdentity =
+                serde_json::from_value(report.document["inputs"]["project"].clone()).ok()?;
+            if input.source.repository != project.repository
+                || input.source.revision != project.revision
+                || input.source_path != path
+            {
+                return None;
+            }
+            bounded_source(
+                optional_deadline(projection.deadline),
+                "definition",
+                "scenario",
+                reader.verified_input(input),
+            )
+            .await
+            .ok()?;
+            reference(input).ok()
+        }
+        .await
+    };
     Ok(RunAssets {
         report: report.report,
+        definition,
         unavailable,
         selection,
         controller,
@@ -545,44 +581,112 @@ async fn selected(
         files.len() <= 4096,
         "recorded input inventory exceeds bound"
     );
-    let path = match report
-        .pointer("/replay/arguments/scenario")
-        .and_then(Value::as_str)
-    {
-        Some(path) => path,
-        None => {
-            // The original adapter admitted this one fixed scenario. Do not guess
-            // a robot from a newer ambiguous library/project inventory.
-            let scenarios: Vec<_> = files
-                .iter()
-                .filter(|file| {
-                    file.logical_path.starts_with("scenarios/")
-                        && file.logical_path.ends_with(".json")
-                })
-                .collect();
-            ensure!(
-                scenarios.len() == 1
-                    && scenarios[0].logical_path == "scenarios/go2-inspection.json"
-                    && files
-                        .iter()
-                        .filter(|file| file.logical_path.ends_with(".urdf"))
-                        .count()
-                        == 1,
-                "historical selection is not unambiguous"
-            );
-            "scenarios/go2-inspection.json"
-        }
-    };
+    let path = crate::runs::recorded_scenario_path(report)
+        .context("recorded scenario identity is unavailable")?;
     let project: SourceIdentity = serde_json::from_value(report["inputs"]["project"].clone())?;
-    selected_source(
-        &files,
-        &project,
-        path,
-        report.pointer("/physical/mission/trainingInputs"),
-        projection,
-        participant,
+    if crate::definition::authored_path(path) {
+        selected_source(
+            &files,
+            &project,
+            path,
+            report.pointer("/physical/mission/trainingInputs"),
+            projection,
+            participant,
+        )
+        .await
+    } else {
+        let scenario = recorded_context(report, &files, path)?;
+        selected_source_inner(
+            &files,
+            &project,
+            path,
+            report.pointer("/physical/mission/trainingInputs"),
+            projection,
+            participant,
+            Some(scenario),
+        )
+        .await
+    }
+}
+
+fn recorded_context(report: &Value, files: &[InputFile], path: &str) -> Result<Scenario> {
+    let selected: crate::admission::SelectedInputs = serde_json::from_value(
+        report["selection"].clone(),
     )
-    .await
+    .context("historical selected fields were not retained; open the original pinned source")?;
+    ensure!(
+        &selected.scenario == file(files, path)?
+            && &selected.mission == file(files, &selected.mission.logical_path)?,
+        "historical selected input differs"
+    );
+    let mission_package = selected
+        .mission
+        .logical_path
+        .strip_suffix("/package.rhai")
+        .context("historical mission source identity unavailable")?
+        .to_owned();
+    let mut participants = Vec::new();
+    for (team, model) in &selected.participants {
+        ensure!(
+            &model.asset == file(files, &model.asset.logical_path)?,
+            "historical participant binding differs"
+        );
+        participants.push(ScenarioParticipant {
+            team: team.clone(),
+            robot_asset: model.asset.logical_path.clone(),
+        });
+    }
+    if let Some(scene) = &selected.scene {
+        ensure!(
+            scene == file(files, &scene.logical_path)?,
+            "historical scene binding differs"
+        );
+    }
+    let robot_asset = selected
+        .robot
+        .as_ref()
+        .map(|model| model.asset.logical_path.clone());
+    if let Some(model) = selected.robot.as_ref() {
+        ensure!(
+            &model.asset == file(files, &model.asset.logical_path)?,
+            "historical robot binding differs"
+        );
+    }
+    let native = report
+        .pointer("/physical/mission/trainingInputs")
+        .filter(|value| value.is_object());
+    let training = native
+        .map(|native| {
+            Ok::<_, anyhow::Error>(TrainingBudget {
+                num_envs: native["numEnvs"]
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .context("retained native environment count absent")?,
+                max_iterations: native["maxIterations"]
+                    .as_u64()
+                    .context("retained native budget absent")?,
+                rel_standing_envs: None,
+                wheel_vel_penalty_weight: None,
+            })
+        })
+        .transpose()?;
+    Ok(Scenario {
+        scene: selected.scene.map(|file| file.logical_path),
+        control: if !participants.is_empty() {
+            Some("virtual_tag".into())
+        } else {
+            native.map(|_| "train_velocity".into())
+        },
+        seed: native.and_then(|native| native["seed"].as_u64()),
+        training,
+        robot_asset,
+        participants,
+        mission_package,
+        display_name: selected.mission_name,
+        acceptance: None,
+        spawn_position_m: None,
+        spawn_orientation_wxyz: None,
+    })
 }
 
 pub(crate) async fn selected_source(
@@ -592,6 +696,31 @@ pub(crate) async fn selected_source(
     training_inputs: Option<&Value>,
     projection: &SourceProjection<'_>,
     participant: Option<&str>,
+) -> Result<(VerifiedRunSelection, Vec<String>)> {
+    ensure!(
+        crate::definition::authored_path(path),
+        "an authored definition must be scenarios/*.rhai"
+    );
+    selected_source_inner(
+        files,
+        project,
+        path,
+        training_inputs,
+        projection,
+        participant,
+        None,
+    )
+    .await
+}
+
+async fn selected_source_inner(
+    files: &[InputFile],
+    project: &SourceIdentity,
+    path: &str,
+    training_inputs: Option<&Value>,
+    projection: &SourceProjection<'_>,
+    participant: Option<&str>,
+    recorded: Option<Scenario>,
 ) -> Result<(VerifiedRunSelection, Vec<String>)> {
     let reader = projection.reader;
     let artifacts = projection.artifacts;
@@ -616,7 +745,15 @@ pub(crate) async fn selected_source(
         bytes.len() <= 128 * 1024,
         "scenario exceeds read-only projection bound"
     );
-    let scenario: Scenario = serde_json::from_slice(&bytes).context(SelectionPhase("scenario"))?;
+    let historical = recorded.is_some();
+    let scenario: Scenario = if let Some(recorded) = recorded {
+        recorded
+    } else {
+        serde_json::from_value(
+            crate::admission::scenario_projection(&bytes).context(SelectionPhase("scenario"))?,
+        )
+        .context(SelectionPhase("scenario"))?
+    };
     safe_relative(&scenario.mission_package)?;
     let robot_path = if scenario.control.as_deref() == Some("virtual_tag") {
         let team = participant.unwrap_or("red");
@@ -641,7 +778,7 @@ pub(crate) async fn selected_source(
     let robot = file(files, robot_path)?;
     let training = scenario.control.as_deref() == Some("train_velocity");
     ensure!(
-        training || scenario.scene.is_some(),
+        historical || training || scenario.scene.is_some(),
         "physical mission has no selected scene"
     );
     ensure!(
@@ -693,6 +830,8 @@ pub(crate) async fn selected_source(
             num_envs: budget.num_envs,
             max_iterations: budget.max_iterations,
             seed,
+            rel_standing_envs: budget.rel_standing_envs,
+            wheel_vel_penalty_weight: budget.wheel_vel_penalty_weight,
         })
     } else {
         None
@@ -1613,6 +1752,70 @@ mod tests {
         let fresh = tokio::sync::OnceCell::new();
         shared_scene(&fresh, &binding, initialize).await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn historical_context_uses_only_retained_exact_selection_and_never_parses_old_definition() {
+        let mut scenario = input("old", "source", "ab");
+        scenario.logical_path = "scenarios/retained.json".into();
+        scenario.source_path = scenario.logical_path.clone();
+        let mut mission = scenario.clone();
+        mission.logical_path = "missions/locomotion/package.rhai".into();
+        mission.source_path = mission.logical_path.clone();
+        let robot = input("a1", "urdf/a1.urdf", "ab");
+        let selected = crate::admission::SelectedInputs {
+            scenario: scenario.clone(),
+            mission_name: Some("Retained authored title".into()),
+            mission: mission.clone(),
+            robot: Some(crate::admission::SelectedRobot {
+                name: "Retained robot".into(),
+                asset: robot.clone(),
+                package_files: vec![robot.clone()],
+                source_manifest: None,
+                manifest_matches_package: false,
+            }),
+            participants: BTreeMap::new(),
+            scene: None,
+        };
+        let mut report = serde_json::json!({"selection":selected});
+        let files = vec![scenario.clone(), mission, robot.clone()];
+        let context = recorded_context(&report, &files, &scenario.logical_path).unwrap();
+        assert_eq!(
+            context.robot_asset.as_deref(),
+            Some(robot.logical_path.as_str())
+        );
+        assert_eq!(
+            context.display_name.as_deref(),
+            Some("Retained authored title")
+        );
+        assert!(
+            context.seed.is_none() && context.training.is_none() && context.acceptance.is_none()
+        );
+        report["selection"]["robot"]["asset"]["sha256"] = "cd".repeat(32).into();
+        assert!(recorded_context(&report, &files, &scenario.logical_path).is_err());
+        report["selection"] = Value::Null;
+        assert!(recorded_context(&report, &files, &scenario.logical_path).is_err());
+    }
+
+    #[test]
+    fn source_environment_serialization_distinguishes_authored_zero_from_omission() {
+        let mut environment = NativeTrainingEnvironment {
+            native_task: None,
+            initialized: false,
+            num_envs: 4096,
+            max_iterations: 5000,
+            seed: 17,
+            rel_standing_envs: None,
+            wheel_vel_penalty_weight: None,
+        };
+        let omitted = serde_json::to_value(&environment).unwrap();
+        assert!(omitted.get("relStandingEnvs").is_none());
+        assert!(omitted.get("wheelVelPenaltyWeight").is_none());
+        environment.rel_standing_envs = Some(0.0);
+        environment.wheel_vel_penalty_weight = Some(0.0);
+        let zero = serde_json::to_value(&environment).unwrap();
+        assert_eq!(zero["relStandingEnvs"], 0.0);
+        assert_eq!(zero["wheelVelPenaltyWeight"], 0.0);
     }
 
     #[test]

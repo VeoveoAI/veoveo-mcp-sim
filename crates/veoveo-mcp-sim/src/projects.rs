@@ -116,10 +116,9 @@ async fn inspect_sources(
     // The unchanged 40-second outer fuse leaves response assembly headroom.
     let deadline = Instant::now() + Duration::from_secs(35);
     safe_relative(&request.scenario)?;
-    let (project, library, files, bytes) = reader
+    let (project, library, files, scenario) = reader
         .scenario_sources(&request.repository, &request.revision, &request.scenario)
         .await?;
-    let scenario: serde_json::Value = serde_json::from_slice(&bytes)?;
     let control = scenario
         .get("control")
         .and_then(serde_json::Value::as_str)

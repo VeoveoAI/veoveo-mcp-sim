@@ -174,17 +174,20 @@ function resultScenario(result){
  return value;
 }
 function definitionUrl(source){
- const pin=sourcePin(source);if(!pin)return null;
+ const pin=sourcePin(source);if(!pin||!pin.scenario.startsWith('scenarios/')||!pin.scenario.endsWith('.rhai'))return null;
  return '/apps/sim/runs?'+Object.entries({view:'projects',...pin}).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(value)).join('&');
 }
 function runDefinitionSource(value){
  const project=value?.document?.inputs?.project,replay=value?.replayArguments,original=value?.document?.replay?.arguments;
  if(!project||!replay||!original||typeof replay.revision!=='string'||!replay.revision.startsWith('@'))return null;
- const defaultScenario='scenarios/go2-inspection.json';
- const source=sourcePin({repository:replay.repository,revision:replay.revision.slice(1),scenario:replay.scenario??defaultScenario});
+ const recorded=value.document.selection?.scenario?.logicalPath;
+ const candidates=(value.document.inputs?.files||[]).filter(file=>file.source?.repository===project.repository&&file.source?.revision===project.revision&&file.sourcePath===file.logicalPath&&(recorded?file.logicalPath===recorded:file.logicalPath==='scenarios/go2-inspection.json'));
+ const omitted=candidates.length===1?candidates[0].logicalPath:null;
+ const path=replay.scenario??omitted;if(!path)return null;
+ const source=sourcePin({repository:replay.repository,revision:replay.revision.slice(1),scenario:path});
  if(!source||project.repository!==source.repository||project.revision!==source.revision
   ||project.path&&project.path!=='/'||original.repository!==source.repository||original.revision!==replay.revision
-  ||(original.scenario??defaultScenario)!==source.scenario)return null;
+  ||(original.scenario??omitted)!==source.scenario)return null;
  return source;
 }
 function openSourceEntry(){
@@ -208,7 +211,7 @@ function selectToolInput(args){
 }
 function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const selection=runResultSelection(result,nativeInput);if(selection){selectReport(selection.report,selection.trial,selection.point,selection);nativeInput=null;return}const data=resultScenario(result);if(data&&acceptScenarioResult&&(!requestedSource||sameSource(requestedSource,data.source))&&!pushedReport)selectSource(data.source,data);else if(result?.isError&&requestedSource&&!pushedScenario&&initialized)projects?.failed()}
 /* app-entry:end */
-function human(value){return String(value||'Simulation').replace(/^scenarios\//,'').replace(/\.json$/,'').replaceAll('-',' ').replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}
+function human(value){return String(value||'Simulation').replace(/^scenarios\//,'').replace(/\.(?:rhai|json)$/,'').replaceAll('-',' ').replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}
 function when(value){const date=new Date(value);if(!Number.isFinite(date.getTime()))return '';return new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(date)}
 /* run-launch:start */
 function preferredReport(reports){return reports.find(report=>report.recordingAvailable===true)||reports[0]||null}
@@ -578,7 +581,7 @@ function pairRounds(m){
 function render(){
  if(!selected)return;
  const value=selected,r=value.document,p=r.physical,batch=p?.mission,trials=batch?.trials,paired=Array.isArray(trials),pairIdentity=paired||!!r.selection?.participants?.red||!!r.selection?.participants?.blue,m=missionFor(value),selection=assets?.selection,identity=pairIdentity?{...(selection||r.selection),participants:r.selection?.participants}:selection||r.selection,root=$('inspection'),row=rows.get(value.report),seconds=simulationSeconds(m),outcome=m?.status||(failedWithoutPhysical(r)?'failed':'unavailable');
- root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(pairIdentity){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',outcome==='unavailable'?'Outcome unavailable':outcome,'outcome '+outcome),link('Open this run ↗',runUrl(value.report)));const definition=runDefinitionSource(value);if(definition)reviewLinks.append(link('Simulation definition',definitionUrl(definition)));const children=node('button','Find derived runs','link');children.onclick=()=>findDerivedRuns(value);reviewLinks.append(children);if(!fullReview&&(assets?.video||assets?.pointSelectionUnresolved&&assets?.reviewUri)){const play=node('button',assets.pointSelectionUnresolved?'Review selected native point':assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',failedWithoutPhysical(r)?'The simulation failed. No physical result was retained.':describeRun(m,identity),'narrative'));if(!m&&typeof r.infrastructureError==='string'&&r.infrastructureError){root.append(node('p','Retained diagnostic: '+r.infrastructureError,'error'));root.append(link('Read the retained report ↗','/view/artifact/'+encodeURIComponent(value.report)+'/'+encodeURIComponent(value.name)))}const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
+ root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(pairIdentity){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',outcome==='unavailable'?'Outcome unavailable':outcome,'outcome '+outcome),link('Open this run ↗',runUrl(value.report)));const definition=runDefinitionSource(value),definitionLink=definition&&definitionUrl(definition);if(definitionLink)reviewLinks.append(link('Simulation definition',definitionLink));else if(assets?.definition?.viewUri)reviewLinks.append(link('Original pinned source',assets.definition.viewUri));const children=node('button','Find derived runs','link');children.onclick=()=>findDerivedRuns(value);reviewLinks.append(children);if(!fullReview&&(assets?.video||assets?.pointSelectionUnresolved&&assets?.reviewUri)){const play=node('button',assets.pointSelectionUnresolved?'Review selected native point':assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',failedWithoutPhysical(r)?'The simulation failed. No physical result was retained.':describeRun(m,identity),'narrative'));if(!m&&typeof r.infrastructureError==='string'&&r.infrastructureError){root.append(node('p','Retained diagnostic: '+r.infrastructureError,'error'));root.append(link('Read the retained report ↗','/view/artifact/'+encodeURIComponent(value.report)+'/'+encodeURIComponent(value.name)))}const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
  const meta=node('div',undefined,'run-meta');for(const [number,label]of (m?.completedIterations!==undefined?[[m.completedIterations,'completed learning iterations'],[m.trainingInputs?.numEnvs??selection?.nativeEnvironment?.numEnvs??'—','parallel environments'],[Number.isFinite(m.observations?.[0]?.learnerWallSeconds)?m.observations[0].learnerWallSeconds.toFixed(2):'—','learner wall seconds']]:clockMetrics(m,paired?trialDocument(r,m).physical.recording:p?.recording))){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
  if(paired)root.append(trialPicker(value,trials,m));
  const player=playbackFor(value);if(player)root.append(player);
@@ -599,6 +602,12 @@ function robotContext(selection,loaded=!!assets,slot='robot'){
  if(selection?.thumbnailDataUri){const image=node('img');image.className='robot-image';image.src=selection.thumbnailDataUri;image.alt=selection.robot.name+' static source-model preview';if(selection.model){const b=node('button',undefined,'robot-image-button');b.setAttribute('aria-label','Open '+selection.robot.name+' in the 3D viewer');b.onclick=()=>openLink(selection.model.viewUri);b.append(image);pane.append(b)}else pane.append(image)}else pane.append(node('div',loaded?'Source-model preview unavailable':'Reading the selected robot…','robot-empty'));
  const body=node('div',undefined,'robot-body');body.append(node('div','Robot model','eyebrow'),node('h2',selection?.robot.name||'Selected robot'));if(selection){const links=node('div',undefined,'asset-links');if(selection.model)links.append(link('Orbit 3D model ↗',selection.model.viewUri));links.append(link('Pinned URDF ↗',selection.robot.viewUri));body.append(links);if(selection.thumbnailDataUri)body.append(node('p','Static model preview','source-note'));const history=modelRunsAction(selection,slot);if(history)body.append(history)}pane.append(body);return pane;
 }
+function nativeTrainingSettings(environment){
+ const settings=[];
+ if(Number.isFinite(environment?.relStandingEnvs))settings.push(`${Number((environment.relStandingEnvs*100).toPrecision(10))}% standing commands`);
+ if(Number.isFinite(environment?.wheelVelPenaltyWeight))settings.push(`${String(environment.wheelVelPenaltyWeight).replace(/^-/, '−')} wheel-speed penalty weight`);
+ return settings;
+}
 function sceneContext(m,selection){
  const pane=node('section',undefined,'run-scene-context'),heading=node('div',undefined,'scene-header');
  if(selection?.nativeEnvironment||m?.completedIterations!==undefined){
@@ -607,6 +616,7 @@ function sceneContext(m,selection){
   pane.append(node('p',environment?.initialized||native?'The native learner used its registered Flat task and generated plane. The project USD scene was not consumed.':'The definition selected native Flat training. An initialized environment was not retained.','muted'));
   if(native?.nativeTask||environment?.nativeTask)pane.append(node('p',native?.nativeTask||environment.nativeTask,'source-note'));
   if(environment)pane.append(node('p',`${environment.numEnvs} environments · seed ${environment.seed} · maximum ${environment.maxIterations} learning iterations`,'source-note'));
+  for(const setting of nativeTrainingSettings(environment))pane.append(node('p',setting,'source-note'));
   return pane;
  }
  heading.append(node('h2',selection?.scene?selection.scene.name+' environment':'Measured scene coordinates'));
@@ -699,7 +709,9 @@ function nativeSelection(history,event){
 }
 
 function taskView(t){$('task').hidden=false;$('task-status').textContent=human(t.status);$('task-detail').textContent=JSON.stringify(t,null,2);$('cancel').hidden=!currentTask}
-async function runAgain(args){if(currentTask)return;$('error').textContent='';try{const value=await request('tools/call',{name:'run',arguments:args});if(value.resultType!=='task')throw Error(value.content?.find(x=>x.text)?.text||'The simulation did not start as a Task');currentTask={id:value.taskId};taskView(value);render();schedule(value.pollIntervalMs)}catch(e){error(e)}}
+async function runAgain(args){
+ if(typeof args?.scenario==='string'&&!args.scenario.endsWith('.rhai')){error('This run retains an older definition. Open its original pinned source; this release launches authored Rhai definitions.');return}
+if(currentTask)return;$('error').textContent='';try{const value=await request('tools/call',{name:'run',arguments:args});if(value.resultType!=='task')throw Error(value.content?.find(x=>x.text)?.text||'The simulation did not start as a Task');currentTask={id:value.taskId};taskView(value);render();schedule(value.pollIntervalMs)}catch(e){error(e)}}
 function schedule(ms){clearTimeout(pollTimer);if(currentTask&&!closed)pollTimer=setTimeout(poll,Math.min(10000,Math.max(500,Number(ms)||1000)))}
 async function poll(){const task=currentTask;if(!task||closed)return;try{const value=await request('tasks/get',{taskId:task.id});if(currentTask!==task)return;taskView(value);if(['working','input_required'].includes(value.status)){schedule(value.pollIntervalMs);return}currentTask=null;$('cancel').hidden=true;render();await listing();const report=resultReport(value.result);if(report)await open(report)}catch(e){error(e)}}
 /* SIM_COMPARISON_CODE */
@@ -828,6 +840,7 @@ function projectBrowser() {
    const environment = selection.nativeEnvironment;
    panel.append(node('h2','Native Flat training environment'),node('p','This definition selects the trusted registered Flat training task. A project USD stage is not a training input.','muted'));
    panel.append(node('p',`${environment.numEnvs} environments · up to ${environment.maxIterations} learning iterations · seed ${environment.seed}`));
+   for(const setting of nativeTrainingSettings(environment))panel.append(node('p',setting,'source-note'));
   } else if(selection.scene) {
    panel.append(node('h2',selection.scene.name),link('Open composed USD ↗',selection.scene.viewUri));
    if(selection.sceneThumbnailDataUri) {

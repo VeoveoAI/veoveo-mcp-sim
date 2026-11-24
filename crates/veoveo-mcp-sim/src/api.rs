@@ -86,9 +86,7 @@ pub struct MatchController {
 
 impl RunRequest {
     pub fn scenario_path(&self) -> &str {
-        self.scenario
-            .as_deref()
-            .unwrap_or("scenarios/go2-inspection.json")
+        self.scenario.as_deref().unwrap_or(crate::DEFAULT_SCENARIO)
     }
 }
 
@@ -282,12 +280,19 @@ pub struct NativeTrainingEnvironment {
     pub num_envs: u32,
     pub max_iterations: u64,
     pub seed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rel_standing_envs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheel_vel_penalty_weight: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
 #[serde(rename_all = "camelCase")]
 pub struct RunAssets {
     pub report: ArtifactId,
+    /// Original caller-readable definition, including historical non-executable source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<VerifiedAsset>,
     pub selection: Option<VerifiedRunSelection>,
     pub unavailable: Option<String>,
     pub controller: Option<AssetViewLink>,

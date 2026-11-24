@@ -398,14 +398,15 @@ pub async fn list(
 }
 
 fn enrich_candidate(report: &mut RunCandidate, inspection: &RunInspection, retained_title: bool) {
-    report.source =
+    report.source = recorded_scenario_path(&inspection.document).and_then(|scenario| {
         serde_json::from_value(inspection.document["inputs"]["project"]["revision"].clone())
             .ok()
             .map(|revision| crate::api::SourceRunIdentity {
                 repository: inspection.replay_arguments.repository.clone(),
                 revision,
-                scenario: inspection.replay_arguments.scenario_path().to_owned(),
-            });
+                scenario: scenario.to_owned(),
+            })
+    });
     report.outcome = inspection
         .document
         .pointer("/physical/mission/status")
@@ -715,6 +716,38 @@ pub(crate) async fn inspect_report(
     })?
 }
 
+/// Defaults in a saved report are established by its own admitted identity, never
+/// by the current release's authored default or by a current branch tip.
+pub(crate) fn recorded_scenario_path(document: &Value) -> Option<&str> {
+    if let Some(path) = document
+        .pointer("/replay/arguments/scenario")
+        .and_then(Value::as_str)
+    {
+        return Some(path);
+    }
+    let files = document.pointer("/inputs/files")?.as_array()?;
+    let project = document.pointer("/inputs/project")?;
+    let selected = document
+        .pointer("/selection/scenario/logicalPath")
+        .and_then(Value::as_str);
+    let candidates = files
+        .iter()
+        .filter(|file| {
+            let Some(path) = file["logicalPath"].as_str() else {
+                return false;
+            };
+            (selected == Some(path)
+                || (selected.is_none() && path == "scenarios/go2-inspection.json"))
+                && file["source"]["repository"] == project["repository"]
+                && file["source"]["revision"] == project["revision"]
+                && file["sourcePath"] == path
+        })
+        .collect::<Vec<_>>();
+    (candidates.len() == 1)
+        .then(|| candidates[0]["logicalPath"].as_str())
+        .flatten()
+}
+
 fn validate(document: &Value, task: &str) -> Result<crate::api::RunRequest, ToolError> {
     if document["format"] != REPORT_FORMAT
         || document["taskId"] != task
@@ -731,7 +764,7 @@ fn validate(document: &Value, task: &str) -> Result<crate::api::RunRequest, Tool
             "report contains a number outside the browser's exact integer range",
         ));
     }
-    let replay: crate::api::RunRequest =
+    let mut replay: crate::api::RunRequest =
         serde_json::from_value(document["replay"]["arguments"].clone())
             .map_err(|_| rejected("report replay arguments do not match the run contract"))?;
     if !replay.revision.starts_with('@') || replay.expected_runtime.is_none() {
@@ -739,6 +772,9 @@ fn validate(document: &Value, task: &str) -> Result<crate::api::RunRequest, Tool
     }
     crate::api::Revision::try_from(replay.revision[1..].to_owned())
         .map_err(|_| rejected("report lacks pinned replay inputs"))?;
+    if replay.scenario.is_none() {
+        replay.scenario = recorded_scenario_path(document).map(str::to_owned);
+    }
     Ok(replay)
 }
 
@@ -764,6 +800,23 @@ pub(crate) fn browser_exact(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn historical_omitted_definition_follows_recorded_identity_not_new_default() {
+        let project = serde_json::json!({"repository":"ab".repeat(16), "revision":"cd".repeat(32)});
+        let path = "scenarios/go2-inspection.json";
+        let mut report = serde_json::json!({"inputs":{"project":project,"files":[{
+            "logicalPath":path,"sourcePath":path,"source":project}]},"replay":{"arguments":{}}});
+        assert_eq!(super::recorded_scenario_path(&report), Some(path));
+        report["inputs"]["files"][0]["source"]["revision"] = "ef".repeat(32).into();
+        assert!(super::recorded_scenario_path(&report).is_none());
+        report["replay"]["arguments"]["scenario"] = path.into();
+        assert_eq!(
+            super::recorded_scenario_path(&report),
+            Some(path),
+            "literal old links do not evaluate or rename source"
+        );
+    }
+
     #[test]
     fn report_read_diagnostics_use_only_typed_status_and_static_classes() {
         for status in [Some(403), Some(503), None] {

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u16 = 2;
+pub const DEFAULT_SCENARIO: &str = "scenarios/go2-inspection.rhai";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

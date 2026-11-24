@@ -28,6 +28,12 @@ worker diagnostics. Source availability or passing synthetic fixtures does not
 prove controller qualification. Replaying requires current grants on every input.
 
 
+Project-authored simulation definitions are native `.rhai` source files under
+`scenarios/`. Discovery, inspection and launch evaluate the same pinned Rhai bytes
+through the bounded native authoring host. Source helpers have no filesystem or
+network imports. Old report media and literal source links remain readable; this
+release does not execute an old JSON definition or substitute a current branch.
+
 For a project-owned `train_velocity` scenario, omit both controller fields. Its
 source sets a finite seed, environment count and optimizer-iteration budget. This
 runs the pinned native learner with the selected admitted robot and native Flat

@@ -39,7 +39,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
   if(unknownClock){mission.status='cancelled';mission.completedPhysicsSteps='0';mission.observations=[];mission.unreportedPhysicalTailKnown=false;}
   if(family==='navigation'){mission.resolvedWaypointsM={a:[2,0,0],b:[2,2,0],dock:[0,0,0]};mission.observations=['a','b','dock'].map((waypoint,index)=>({sequence:index+1,waypoint,outcome:'arrived',completedPhysicsSteps:1000,positionM:mission.resolvedWaypointsM[waypoint]}));}
-  const report = { report:'fixture-report', createdAt:'2026-11-24T06:00:00Z', replayArguments:{ scenario:`scenarios/${family === 'training' ? 'train-a1' : 'locomotion'}.json` }, document:{ physical:{ mission, recording:{status:family === 'training'?'not_requested':'complete'} }, outputs:family === 'training'?{}:{video:{artifact:'fixture-video'}}, replay:{arguments:{scenario:`scenarios/${family === 'training'?'train-a1':'locomotion'}.json`}} } };
+  const report = { report:'fixture-report', createdAt:'2026-11-24T06:00:00Z', replayArguments:{ scenario:`scenarios/${family === 'training' ? 'train-a1' : 'locomotion'}.rhai` }, document:{ physical:{ mission, recording:{status:family === 'training'?'not_requested':'complete'} }, outputs:family === 'training'?{}:{video:{artifact:'fixture-video'}}, replay:{arguments:{scenario:`scenarios/${family === 'training'?'train-a1':'locomotion'}.rhai`}} } };
   if(recordedSelection)report.document.selection=recordedSelection;
   if(projectContext)report.document.inputs={project:{repository:'ab'.repeat(16),revision:'cd'.repeat(32)}};
   if(failedProjection)report.document=failedProjection;
@@ -72,7 +72,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     mission.trials=[17,27183,31415,16180].map((seed,index)=>({trialId:`trial-000${index}`,seed,status:gameAdverse?'interrupted':'completed',physicsDtNs:5000000,completedPhysicsSteps:'400',playedRounds:'1',redScore:String(index+1),blueScore:String(4-index),point:{run:`recorded-trial-${index}`,step:4},observations:[{physical:{sequence:1,round:0,startPhysicsStep:0,endPhysicsStep:400,outcome:gameAdverse?'interrupted':'completed',red:{...member('red'),fell:gameAdverse&&index===1},blue:member('blue')},redSemanticRate:'observe/red/tag/tagged',blueSemanticRate:'observe/blue/tag/missed',separationM:.4}]}));
     delete mission.observations;
     report.document.selection={participants:{red:{name:'Source red model'},blue:{name:'Source blue model'}},scene:{logicalPath:'Pillars.usda'}};
-    report.replayArguments.scenario='scenarios/tag-pillars.json';
+    report.replayArguments.scenario='scenarios/tag-pillars.rhai';
     report.document.outputs={trials:mission.trials.map(row=>({trialId:row.trialId,video:{artifact:`movie-${row.trialId}`},frameTimeMap:{artifact:`map-${row.trialId}`}}))};
     report.document.physical.recording={trials:mission.trials.map(row=>({trialId:row.trialId,status:'finalized',capture:{actualPhysicsSteps:400,physicsDtNs:5000000}}))};
     assets.selection={...assets.selection,missionName:'Project proximity case',robot:{name:'Source red model',viewUri:'/source/red'},scene:{name:'Pillars',viewUri:'/source/arena'}};
@@ -149,7 +149,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
       const repository='ab'.repeat(16), revision=(args.branch==='variation'?(projectContext?'cd':'ef'):(projectContext?'ef':'cd')).repeat(32);
       if(!args.repository)value={repositories:projectContext?[{repository:'ef'.repeat(16),name:'Unrelated source'},{repository,name:'Team source project'}]:[{repository,name:'Team source project'}],branches:[],scenarios:[]};
       else if(!args.branch)value={repositories:[],branches:[{name:'main',revision:'ef'.repeat(32)},{name:'variation',revision:'cd'.repeat(32)}],scenarios:[]};
-      else value={repositories:[],branches:[{name:'main'},{name:'variation'}],selected:{repository,revision},scenarios:emptyProject?[]:['scenarios/locomotion.json']};
+      else value={repositories:[],branches:[{name:'main'},{name:'variation'}],selected:{repository,revision},scenarios:emptyProject?[]:['scenarios/locomotion.rhai']};
       respond({structuredContent:value,content:[]});return;
     }
     if(name==='inspect_scenario'){
@@ -251,8 +251,8 @@ test('comparison distinguishes actual declared source inputs and leads with each
 
 test('bare launch prefers a current recorded failure over a newer completed learner without scrolling',async()=>{
  const app=fixture('motion',{ownOrigin:false,listing:[
-  {report:'newer-learning',scenario:'scenarios/train-a1.json',outcome:'completed',createdAt:'2026-11-24T06:02:00Z',recordingAvailable:false},
-  {report:'fixture-report',scenario:'scenarios/locomotion.json',outcome:'failed',createdAt:'2026-11-24T06:01:00Z',recordingAvailable:true}]});
+  {report:'newer-learning',scenario:'scenarios/train-a1.rhai',outcome:'completed',createdAt:'2026-11-24T06:02:00Z',recordingAvailable:false},
+  {report:'fixture-report',scenario:'scenarios/locomotion.rhai',outcome:'failed',createdAt:'2026-11-24T06:01:00Z',recordingAvailable:true}]});
  await settle();assert.deepEqual(app.openedReports,['fixture-report']);
  assert.equal(app.ids.get('inspection').querySelector('h1').scrollCalls,0);
  assert.match(app.ids.get('reports').textContent,/Unitree Go2 · Open Court · Locomotion · Alex authored source/);
@@ -263,8 +263,8 @@ test('bare launch prefers a current recorded failure over a newer completed lear
 });
 test('explicit pushed report remains selected despite another recorded candidate',async()=>{
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,listing:[
-  {report:'another-recording',scenario:'scenarios/another.json',outcome:'completed',createdAt:'2026-11-24T06:02:00Z',recordingAvailable:true},
-  {report:'fixture-report',scenario:'scenarios/locomotion.json',outcome:'failed',createdAt:'2026-11-24T06:01:00Z',recordingAvailable:false}]});
+  {report:'another-recording',scenario:'scenarios/another.rhai',outcome:'completed',createdAt:'2026-11-24T06:02:00Z',recordingAvailable:true},
+  {report:'fixture-report',scenario:'scenarios/locomotion.rhai',outcome:'failed',createdAt:'2026-11-24T06:01:00Z',recordingAvailable:false}]});
  await settle();assert.deepEqual(app.openedReports,['fixture-report']);
 });
 
@@ -352,7 +352,7 @@ test('Projects opens a real source definition without any prior report and keeps
  for(const label of ['Team source project','Unitree Go2','Open Court','Ontology','Strategy','Linked source ancestry','Original source project'])assert.ok(text.includes(label),label);
  assert.equal(app.openedReports.length,0);
  const requests=app.projectCalls.filter(call=>call.name==='inspect_scenario');
- assert.equal(requests.length,1);assert.equal(requests[0].args.revision,'cd'.repeat(32));assert.equal(requests[0].args.scenario,'scenarios/locomotion.json');
+ assert.equal(requests.length,1);assert.equal(requests[0].args.revision,'cd'.repeat(32));assert.equal(requests[0].args.scenario,'scenarios/locomotion.rhai');
  const branch=app.ids.get('project-branch');branch.value='variation';branch.onchange();await settle();
  assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').at(-1).args.revision,'ef'.repeat(32));
  assert.equal(app.ids.get('error').textContent,'');
@@ -434,7 +434,7 @@ test('Run again explicitly selects the current report as parent without changing
  await app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run the pinned simulation again').onclick();
  const request=app.nativeCalls.find(call=>call.method==='tools/call'&&call.params.name==='run');
  assert.equal(request.params.arguments.parentReport,'fixture-report');
- assert.equal(request.params.arguments.scenario,'scenarios/locomotion.json');
+ assert.equal(request.params.arguments.scenario,'scenarios/locomotion.rhai');
 });
 test('independent historical review has no inferred parent and explicit parent uses its authorized title',async()=>{
  const independent=fixture('motion');await settle();assert.equal(independent.ids.get('inspection').querySelector('.related-run'),null);
@@ -473,7 +473,7 @@ test('combined review preserves walking links, native library pin, playback and 
 
 // Direct ScenarioInspection matches the actual two-Computer response envelope.
 // Values below are synthetic typed DTOs, not evidence of grants or rendered media.
-function inspectedDefinition({revision='cd'.repeat(32),scenario='scenarios/train-candidate.json',name='Selected candidate learning'}={}){
+function inspectedDefinition({revision='cd'.repeat(32),scenario='scenarios/train-candidate.rhai',name='Selected candidate learning'}={}){
  const source={repository:'ab'.repeat(16),revision,scenario};
  const asset={repository:source.repository,revision,path:scenario,name:'Selected scenario',sha256:'ef'.repeat(32),viewUri:'/pinned/scenario'};
  return {source,control:'train_velocity',selections:{robot:{scenario:asset,missionName:name,robot:{...asset,path:'robots/candidate.urdf',name:'Verified selected robot'},projectName:'Authorized source project',nativeEnvironment:{initialized:false,numEnvs:4096,maxIterations:5000,seed:17},governingMission:{manifest:{...asset,path:'missions/training/package.rhai'},files:[{...asset,path:'missions/training/ontologies/training.rhai'},{...asset,path:'missions/training/scripts/training.rhai'}]}}},ancestry:null,notices:[],library:null};
@@ -566,7 +566,7 @@ test('explicit user navigation does not allow a late source notification to repl
 });
 
 test('paired source notification keeps both selected robots, composed arena and governing links in Projects',async()=>{
- const data=inspectedDefinition({scenario:'scenarios/tag-selected-court.json',name:'Selected paired definition'});
+ const data=inspectedDefinition({scenario:'scenarios/tag-selected-court.rhai',name:'Selected paired definition'});
  const original=data.selections.robot;
  const scene={...original.scenario,path:'selected-court.usda',name:'Authored court',viewUri:'/view/lore/authorized-project/@exact/selected-court.usda'};
  data.control='virtual_tag';
@@ -611,7 +611,7 @@ test('an unopened requested point preserves the authorized grid and never invent
 });
 
 test('explicit native Projects URL input performs one pinned inspection before initialization',async()=>{
- const data=inspectedDefinition({scenario:'scenarios/selected definition.json'});
+ const data=inspectedDefinition({scenario:'scenarios/selected definition.rhai'});
  const app=fixture('training',{ownOrigin:false,scenarioData:data,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects',...data.source}}}]});await settle();
  assert.equal(app.ids.get('project-view').hidden,false);assert.match(app.ids.get('project-inspection').textContent,/Selected candidate learning/);
  assert.equal(app.projectCalls.length,1);assert.equal(app.projectCalls[0].name,'inspect_scenario');
@@ -716,7 +716,7 @@ test('non-head native point routes through existing native review rather than at
 
 
 function filmedBatchRow(report='fixture-report',recordingTrial='trial-0002'){
- return {report,scenario:'scenarios/tag-pillars.json',outcome:'completed',createdAt:'2026-11-24T06:01:00Z',
+ return {report,scenario:'scenarios/tag-pillars.rhai',outcome:'completed',createdAt:'2026-11-24T06:01:00Z',
   recordingAvailable:recordingTrial!==null,recordingTrial};
 }
 function trialPickerValue(app){return app.ids.get('inspection').querySelector('.trial-picker').querySelector('select').value;}
@@ -754,7 +754,7 @@ test('named unreadable sibling and native point are never replaced by a filmed l
 });
 
 test('related run rows carry their own currently admitted trial rather than the selected report trial',async()=>{
- const source={repository:'ab'.repeat(16),revision:'cd'.repeat(32),scenario:'scenarios/tag-pillars.json'};
+ const source={repository:'ab'.repeat(16),revision:'cd'.repeat(32),scenario:'scenarios/tag-pillars.rhai'};
  const app=fixture('game',{ownOrigin:false,definitionSource:source,listing:[{...filmedBatchRow(),source},{...filmedBatchRow('second-fixture','trial-0003'),source}]});await settle();
  const related=app.ids.get('inspection').querySelector('.related-list');await related.querySelector('button').onclick();await settle();
  assert.equal(app.openedReports.at(-1),'second-fixture');assert.equal(trialPickerValue(app),'trial-0003');
@@ -785,7 +785,7 @@ test('an unlisted bare report may adopt the current native asset default while a
 
 
 function definitionAction(app){return app.ids.get('inspection').querySelector('.hero').querySelectorAll('button').find(button=>button.textContent==='Simulation definition');}
-const pinnedRunDefinition={repository:'ab'.repeat(16),revision:'cd'.repeat(32),scenario:'scenarios/locomotion.json'};
+const pinnedRunDefinition={repository:'ab'.repeat(16),revision:'cd'.repeat(32),scenario:'scenarios/locomotion.rhai'};
 
 test('native full-page and embedded run headers open the exact historical definition without a source RPC',async()=>{
  for(const ownOrigin of [true,false]){
@@ -826,7 +826,7 @@ test('malformed or conflicting retained source pins remove the header link rathe
 });
 
 test('run suggestions use only listed matches for the exact pinned definition and preserve explicit relations',async()=>{
- const match={report:'same-definition',scenario:'scenarios/locomotion.json',outcome:'failed',createdAt:'2026-11-24T05:00:00Z',source:pinnedRunDefinition};
+ const match={report:'same-definition',scenario:'scenarios/locomotion.rhai',outcome:'failed',createdAt:'2026-11-24T05:00:00Z',source:pinnedRunDefinition};
  const unrelated={...match,report:'different-pin',source:{...pinnedRunDefinition,revision:'ef'.repeat(32)}};
  const unknown={...match,report:'unknown-source',source:undefined};
  const app=fixture('motion',{ownOrigin:false,definitionSource:pinnedRunDefinition,explicitReport:true,listing:[match,unrelated,unknown],
@@ -1028,8 +1028,8 @@ test('a paired model result opens its independently readable filmed trial using 
 });
 
 test('actual paired deep-link row keeps both roles after asset enrichment and a Recent runs refresh',async()=>{
- const item={report:'fixture-report',scenario:'scenarios/tag-lite3-go2.json',participant:'Red: Deep Robotics Lite3 · Blue: Unitree Go2',outcome:'completed',createdAt:'2026-11-24T06:00:00Z'};
- const other={report:'other-pair',scenario:'scenarios/tag-a1-go2.json',participant:'Red: Unitree A1 · Blue: Unitree Go2',outcome:'completed'};
+ const item={report:'fixture-report',scenario:'scenarios/tag-lite3-go2.rhai',participant:'Red: Deep Robotics Lite3 · Blue: Unitree Go2',outcome:'completed',createdAt:'2026-11-24T06:00:00Z'};
+ const other={report:'other-pair',scenario:'scenarios/tag-a1-go2.rhai',participant:'Red: Unitree A1 · Blue: Unitree Go2',outcome:'completed'};
  const app=fixture('game',{ownOrigin:false,trial:'trial-0000',holdAssetsRead:true,listing:[item,other],beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{report:item.report,view:'trials',trial:'trial-0000'}}}]});
  app.report.document.selection.participants={red:{name:'Deep Robotics Lite3'},blue:{name:'Unitree Go2'}};
  Object.assign(app.assetData.selection,{missionName:'Lite3 and Go2 in Open Court',robot:{name:'Deep Robotics Lite3'},scene:{name:'OpenCourt'},projectName:'Team source'});
@@ -1048,12 +1048,12 @@ test('actual paired deep-link row keeps both roles after asset enrichment and a 
 });
 
 test('denied paired enrichment preserves only readable retained role labels while ordinary rows remain single-robot',async()=>{
- const item={report:'fixture-report',scenario:'scenarios/tag-pillars.json',participant:'Red: Source red model · Blue: Source blue model',outcome:'completed'};
+ const item={report:'fixture-report',scenario:'scenarios/tag-pillars.rhai',participant:'Red: Source red model · Blue: Source blue model',outcome:'completed'};
  const denied=fixture('game',{ownOrigin:false,deniedAssets:true,listing:[item]});await settle();
  const title=denied.ids.get('reports').querySelector('strong').textContent;
  assert.equal(title,'Red: Source red model · Blue: Source blue model · Tag Pillars');
  assert.doesNotMatch(title,/Current source unavailable|private/);
- const ordinary=fixture('motion',{ownOrigin:false,listing:[{report:'fixture-report',scenario:'scenarios/locomotion.json',participant:'Unitree Go2',outcome:'completed'}]});await settle();
+ const ordinary=fixture('motion',{ownOrigin:false,listing:[{report:'fixture-report',scenario:'scenarios/locomotion.rhai',participant:'Unitree Go2',outcome:'completed'}]});await settle();
  const single=ordinary.ids.get('reports').querySelector('strong').textContent;
  assert.match(single,/Unitree Go2 · Open Court · Locomotion/);assert.doesNotMatch(single,/Red:|Blue:/);
 });
@@ -1225,7 +1225,7 @@ test('retained cancelled and interrupted physical outcomes take precedence over 
 });
 
 test('Projects keeps verified mixed-role cores visible with shared optional context unavailable',async()=>{
- const data=inspectedDefinition({scenario:'scenarios/pair.json',name:'Verified pair'}),core=data.selections.robot;
+ const data=inspectedDefinition({scenario:'scenarios/pair.rhai',name:'Verified pair'}),core=data.selections.robot;
  data.control='virtual_tag';data.selections={red:{...core,robot:{...core.robot,name:'Verified Red model'},governingMission:null,scene:null},blue:{...core,robot:{...core.robot,name:'Verified Blue model'},governingMission:null,scene:null}};
  data.notices=['Red and Blue’s governing mission source did not finish for this request.','Red’s native stage preview is unavailable for this request.'];
  const app=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}}]});await settle();
@@ -1235,7 +1235,7 @@ test('Projects keeps verified mixed-role cores visible with shared optional cont
  assert.equal(app.projectCalls.length,0);assert.equal(app.calls.filter(name=>name==='inspect_scenario').length,0);
 });
 test('Projects retains an unavailable authored seat without guessing its robot or hiding the readable sibling',async()=>{
- const data=inspectedDefinition({scenario:'scenarios/pair.json'}),core=data.selections.robot;
+ const data=inspectedDefinition({scenario:'scenarios/pair.rhai'}),core=data.selections.robot;
  data.control='virtual_tag';data.selections={blue:{...core,robot:{...core.robot,name:'Readable Blue model'}}};data.notices=['Red’s robot source could not be read and verified for this request.'];
  const app=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}}]});await settle();
  const text=app.ids.get('project-inspection').textContent;
@@ -1310,4 +1310,33 @@ test('withheld comparison media keeps its access warning and exposes no substitu
  const pane=app.ids.get('inspection').querySelectorAll('.comparison-pane')[0];assert.equal(pane.querySelectorAll('video').length,0);assert.equal(pane.querySelectorAll('button').filter(button=>button.textContent==='Retry recording').length,0);
  assert.match(pane.querySelector('.recording-status').textContent,/retained recording is not currently readable/);assert.doesNotMatch(pane.textContent,/The recording is available/);
  app.chooseNative(0,{step:4,point:'native-selected-point'});assert.match(pane.querySelector('.comparison-clock').textContent,/no verified frame mapping/);assert.doesNotMatch(pane.querySelector('.comparison-clock').textContent,/semantic-only/);
+});
+
+
+test('authored Flat source shows standing and wheel treatment only when present, including explicit zero',async()=>{
+ for(const settings of [{},{relStandingEnvs:0.20,wheelVelPenaltyWeight:-0.01},{relStandingEnvs:0,wheelVelPenaltyWeight:0}]){
+  const data=inspectedDefinition();Object.assign(data.selections.robot.nativeEnvironment,settings);
+  const app=fixture('training',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}}]});await settle();
+  const text=app.ids.get('project-inspection').textContent;
+  if(Object.keys(settings).length){assert.match(text,new RegExp((settings.relStandingEnvs*100)+'% standing commands'));assert.match(text,new RegExp((settings.wheelVelPenaltyWeight<0?'−0\\.01':'0')+' wheel-speed penalty weight'));}
+  else assert.doesNotMatch(text,/standing commands|wheel-speed penalty weight/);
+  const run=fixture('training',{ownOrigin:false});await settle();Object.assign(run.assetData.selection.nativeEnvironment,settings);
+  run.sendNotification('ui/notifications/tool-input',{arguments:{report:'fixture-report'}});await settle();
+  const retained=run.ids.get('inspection').textContent;
+  if(Object.keys(settings).length){assert.match(retained,new RegExp((settings.relStandingEnvs*100)+'% standing commands'));assert.match(retained,/wheel-speed penalty weight/);}
+  else assert.doesNotMatch(retained,/standing commands|wheel-speed penalty weight/);
+ }
+});
+
+test('historical JSON source stays a raw pinned link while media and inspection remain usable',async()=>{
+ const source={...pinnedRunDefinition,scenario:'scenarios/locomotion.json'};
+ const app=fixture('motion',{ownOrigin:false,definitionSource:source});await settle();
+ app.assetData.definition={viewUri:'/exact/original-source'};
+ app.sendNotification('ui/notifications/tool-input',{arguments:{report:'fixture-report'}});await settle();
+ assert.equal(definitionAction(app),undefined);
+ const original=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Original pinned source');assert.ok(original);
+ await original.onclick();assert.equal(app.nativeCalls.at(-1).params.url,'/exact/original-source');
+ const replay=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run the pinned simulation again');await replay.onclick();
+ assert.equal(app.nativeCalls.filter(call=>call.method==='tools/call'&&call.params.name==='run').length,0);
+ assert.match(app.body.textContent,/older definition/);assert.ok(recordingAction(app));
 });

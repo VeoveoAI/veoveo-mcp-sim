@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const html=fs.readFileSync(new URL('../crates/veoveo-mcp-sim/assets/runs.html',import.meta.url),'utf8');
 const context=vm.createContext({});
 vm.runInContext(html.split('/* app-entry:start */')[1].split('/* app-entry:end */')[0],context);
-const repository='ab'.repeat(16),revision='cd'.repeat(32),scenario='scenarios/locomotion.json';
+const repository='ab'.repeat(16),revision='cd'.repeat(32),scenario='scenarios/locomotion.rhai';
 function fixture(){
  const replay={repository,revision:'@'+revision,scenario};
  return {replayArguments:{...replay},document:{inputs:{project:{repository,revision,path:'/'}},replay:{tool:'sim__run',arguments:{...replay}}}};
@@ -25,18 +25,29 @@ test('a moved branch, mismatched source, malformed path or absent identity never
   value=>{value.document.inputs.project.path='another-root';},
   value=>{value.document.replay.arguments.repository='ef'.repeat(16);},
   value=>{value.document.replay.arguments.revision='@'+'ef'.repeat(32);},
-  value=>{value.document.replay.arguments.scenario='scenarios/other.json';},
+  value=>{value.document.replay.arguments.scenario='scenarios/other.rhai';},
   value=>{value.replayArguments.scenario='../other.json';},
   value=>{delete value.document.inputs.project;},
   value=>{delete value.document.replay.arguments;},
   value=>{delete value.replayArguments.repository;},
  ]){const value=fixture();change(value);assert.equal(context.runDefinitionSource(value),null);}
 });
-test('the supported omitted inspection scenario uses the same immutable default as native RunRequest',()=>{
+test('omitted historical source is resolved only from its own verified input identity',()=>{
  const value=fixture();delete value.replayArguments.scenario;delete value.document.replay.arguments.scenario;
+ assert.equal(context.runDefinitionSource(value),null);
+ const path='scenarios/go2-inspection.json';
+ value.document.inputs.files=[{logicalPath:path,sourcePath:path,source:{repository,revision}}];
  const source=context.runDefinitionSource(value);
- assert.equal(source.scenario,'scenarios/go2-inspection.json');assert.equal(source.repository,repository);assert.equal(source.revision,revision);
- value.document.replay.arguments.scenario='scenarios/other.json';assert.equal(context.runDefinitionSource(value),null);
+ assert.equal(source.scenario,path);assert.equal(context.definitionUrl(source),null);
+ value.document.inputs.files[0].source.revision='ef'.repeat(32);
+ assert.equal(context.runDefinitionSource(value),null);
+});
+test('new omitted Rhai default uses retained selection and exact input rather than current defaults',()=>{
+ const value=fixture();delete value.replayArguments.scenario;delete value.document.replay.arguments.scenario;
+ const path='scenarios/go2-inspection.rhai';value.document.selection={scenario:{logicalPath:path}};
+ value.document.inputs.files=[{logicalPath:path,sourcePath:path,source:{repository,revision}}];
+ assert.equal(context.runDefinitionSource(value).scenario,path);
+ value.document.inputs.files=[];assert.equal(context.runDefinitionSource(value),null);
 });
 if(process.env.SIM_REPORT_JSON)test('the real retained legacy report opens its own exact source without shipping private fixture identities',()=>{
  const document=JSON.parse(fs.readFileSync(process.env.SIM_REPORT_JSON,'utf8'));

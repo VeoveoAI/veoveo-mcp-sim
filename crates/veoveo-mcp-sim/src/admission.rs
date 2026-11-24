@@ -488,14 +488,19 @@ struct Link {
     target: SourceIdentity,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
+#[serde(tag = "control")]
 enum Scenario {
+    #[serde(rename = "waypoint_navigation")]
     WaypointNavigation(WorldScenario),
+    #[serde(rename = "body_velocity")]
     BodyVelocity(WorldScenario),
+    #[serde(rename = "train_velocity")]
     TrainVelocity(TrainingScenario),
+    #[serde(rename = "virtual_tag")]
     VirtualTag(PairScenario),
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorldScenario {
     scene: String,
@@ -512,7 +517,7 @@ struct WorldScenario {
     max_physics_steps_per_request: u64,
     acceptance: Acceptance,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PairScenario {
     #[serde(default)]
@@ -526,7 +531,7 @@ struct PairScenario {
     trial_seeds: [u64; 4],
     spawn_yaw_jitter_degrees: f64,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceParticipant {
     team: String,
@@ -542,7 +547,7 @@ pub struct PairPhysical {
     pub evidence: PairParticipants<crate::prerequisite::MotionEvidence>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TrainingScenario {
     mission_package: String,
@@ -550,7 +555,7 @@ struct TrainingScenario {
     seed: u64,
     training: TrainingBudget,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TrainingBudget {
     num_envs: u32,
@@ -583,22 +588,29 @@ pub struct Materialized {
     pub max_physics_steps_per_request: u64,
 }
 fn parse_scenario(bytes: &[u8]) -> Result<Scenario> {
-    let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
-    let object = value
-        .as_object_mut()
-        .context("scenario must be an object")?;
-    let mode = object
+    let value = crate::definition::evaluate(bytes)?;
+    let mut map = value
+        .try_cast::<rhai::Map>()
+        .context("scenario must return a Rhai map")?;
+    let mode = map
         .remove("control")
         .unwrap_or_else(|| "waypoint_navigation".into());
+    let mode = mode
+        .try_cast::<rhai::ImmutableString>()
+        .context("scenario control must be text")?;
+    let body = rhai::Dynamic::from_map(map);
+    use axionomy_authoring::program::decode;
     match mode.as_str() {
-        Some("waypoint_navigation") => {
-            Ok(Scenario::WaypointNavigation(serde_json::from_value(value)?))
-        }
-        Some("body_velocity") => Ok(Scenario::BodyVelocity(serde_json::from_value(value)?)),
-        Some("train_velocity") => Ok(Scenario::TrainVelocity(serde_json::from_value(value)?)),
-        Some("virtual_tag") => Ok(Scenario::VirtualTag(serde_json::from_value(value)?)),
+        "waypoint_navigation" => Ok(Scenario::WaypointNavigation(decode(&body)?)),
+        "body_velocity" => Ok(Scenario::BodyVelocity(decode(&body)?)),
+        "train_velocity" => Ok(Scenario::TrainVelocity(decode(&body)?)),
+        "virtual_tag" => Ok(Scenario::VirtualTag(decode(&body)?)),
         _ => anyhow::bail!("unsupported ordinary simulation control capability"),
     }
+}
+
+pub(crate) fn scenario_projection(bytes: &[u8]) -> Result<serde_json::Value> {
+    Ok(serde_json::to_value(parse_scenario(bytes)?)?)
 }
 
 #[derive(Clone)]
@@ -1209,7 +1221,7 @@ impl Reader {
         };
         let mut paths = project_files(tree.entries)?
             .into_iter()
-            .filter(|entry| entry.path.starts_with("scenarios/") && entry.path.ends_with(".json"))
+            .filter(|entry| crate::definition::authored_path(&entry.path))
             .map(|entry| entry.path)
             .collect::<Vec<_>>();
         paths.sort();
@@ -1221,10 +1233,15 @@ impl Reader {
         repository: &RepositoryId,
         revision: &Revision,
         path: &str,
-    ) -> Result<(SourceIdentity, SourceIdentity, Vec<InputFile>, Vec<u8>)> {
+    ) -> Result<(
+        SourceIdentity,
+        SourceIdentity,
+        Vec<InputFile>,
+        serde_json::Value,
+    )> {
         safe_relative(path)?;
         ensure!(
-            path.starts_with("scenarios/") && path.ends_with(".json"),
+            crate::definition::authored_path(path),
             "not a simulation definition"
         );
         let Catalog {
@@ -1307,7 +1324,7 @@ impl Reader {
         .await?;
         files.push(scenario_file);
         files.sort_by(|a, b| a.logical_path.cmp(&b.logical_path));
-        Ok((project, library, files, bytes))
+        Ok((project, library, files, serde_json::to_value(scenario)?))
     }
 
     pub(crate) async fn source_ancestry(&self, project: &SourceIdentity) -> Result<SourceIdentity> {
@@ -1352,6 +1369,11 @@ impl Reader {
         runtime: &crate::facts::RuntimeFacts,
     ) -> Result<Materialized> {
         selector_pin(&request.revision)?;
+        ensure!(
+            crate::definition::authored_path(request.scenario_path()),
+            "an ordinary authored definition must be a scenarios/*.rhai source"
+        );
+
         let selected = expected.map_or_else(
             || request.revision.clone(),
             |inputs| format!("@{}", inputs.project.revision.as_str()),
@@ -1991,12 +2013,88 @@ pub(crate) async fn verify_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Fixture construction only. Production definitions are evaluated as native Rhai.
+    fn authored_fixture(value: &serde_json::Value) -> Vec<u8> {
+        fn expr(value: &serde_json::Value) -> String {
+            match value {
+                serde_json::Value::Object(map) => format!(
+                    "#{{{}}}",
+                    map.iter()
+                        .map(|(key, value)| format!(
+                            "{}: {}",
+                            serde_json::to_string(key).unwrap(),
+                            expr(value)
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                serde_json::Value::Array(array) => {
+                    format!("[{}]", array.iter().map(expr).collect::<Vec<_>>().join(","))
+                }
+                serde_json::Value::Null => "()".into(),
+                _ => value.to_string(),
+            }
+        }
+        expr(value).into_bytes()
+    }
+
+    #[test]
+    fn shared_native_definition_projection_preserves_expression_settings_and_raw_identity() {
+        let source = br#"
+            let width = 2048 * 2;
+            let updates = 25 * 200;
+            #{ control: "train_velocity", mission_package: "missions/training",
+               robot_asset: "library/robots/unitree/go2w_description/urdf/go2w_description.urdf",
+               seed: 17, training: #{num_envs: width, max_iterations: updates,
+                   rel_standing_envs: 1.0 / 5.0, wheel_vel_penalty_weight: -1.0 / 100.0} }
+        "#;
+        let Scenario::TrainVelocity(execution) = parse_scenario(source).unwrap() else {
+            panic!("training");
+        };
+        let inspection = scenario_projection(source).unwrap();
+        assert_eq!(
+            inspection["training"]["max_iterations"],
+            execution.training.max_iterations
+        );
+        assert_eq!(inspection["training"]["num_envs"], 4096);
+        assert_eq!(inspection["training"]["rel_standing_envs"], 0.20);
+        assert_eq!(inspection["training"]["wheel_vel_penalty_weight"], -0.01);
+        let temporary = std::str::from_utf8(source)
+            .unwrap()
+            .replace("25 * 200", "2");
+        assert_eq!(
+            scenario_projection(temporary.as_bytes()).unwrap()["training"]["max_iterations"],
+            2
+        );
+        assert_ne!(digest(source), digest(temporary.as_bytes()));
+        assert_ne!(
+            digest(source),
+            digest(&serde_json::to_vec(&inspection).unwrap())
+        );
+        assert!(
+            parse_scenario(&serde_json::to_vec(&inspection).unwrap()).is_err(),
+            "JSON is not an authored source fallback"
+        );
+        let mut zero = inspection.clone();
+        zero["training"]["rel_standing_envs"] = 0.0.into();
+        zero["training"]["wheel_vel_penalty_weight"] = 0.0.into();
+        let projected = scenario_projection(&authored_fixture(&zero)).unwrap();
+        assert_eq!(projected["training"]["rel_standing_envs"], 0.0);
+        assert_eq!(projected["training"]["wheel_vel_penalty_weight"], 0.0);
+        for field in ["num_envs", "max_iterations"] {
+            let mut invalid = inspection.clone();
+            invalid["training"][field] = true.into();
+            assert!(parse_scenario(&authored_fixture(&invalid)).is_err());
+        }
+        assert!(crate::definition::authored_path("scenarios/train.rhai"));
+        assert!(!crate::definition::authored_path("scenarios/train.json"));
+    }
 
     #[test]
     fn authored_training_probability_remains_in_the_ordinary_selected_scenario() {
-        let bytes = serde_json::to_vec(&serde_json::json!({"control":"train_velocity",
+        let bytes = authored_fixture(&serde_json::json!({"control":"train_velocity",
             "mission_package":"missions/training","robot_asset":"library/robots/unitree/a1_description/urdf/a1.urdf",
-            "seed":17,"training":{"num_envs":4096,"max_iterations":5000,"rel_standing_envs":0.20}})).unwrap();
+            "seed":17,"training":{"num_envs":4096,"max_iterations":5000,"rel_standing_envs":0.20}}));
         let Scenario::TrainVelocity(selected) = parse_scenario(&bytes).unwrap() else {
             panic!("ordinary native training expected")
         };
@@ -2015,8 +2113,7 @@ mod tests {
     #[test]
     fn ordinary_wheel_penalty_source_keeps_native_budget_and_rejects_a_reward_map() {
         let source = serde_json::json!({"control":"train_velocity","mission_package":"missions/training","robot_asset":"library/robots/unitree/go2w_description/urdf/go2w_description.urdf","seed":17,"training":{"num_envs":4096,"max_iterations":5000,"rel_standing_envs":0.20,"wheel_vel_penalty_weight":-0.01}});
-        let Scenario::TrainVelocity(selected) =
-            parse_scenario(&serde_json::to_vec(&source).unwrap()).unwrap()
+        let Scenario::TrainVelocity(selected) = parse_scenario(&authored_fixture(&source)).unwrap()
         else {
             panic!("ordinary native training expected")
         };
@@ -2032,7 +2129,7 @@ mod tests {
         );
         let mut arbitrary = source;
         arbitrary["training"]["reward_map"] = serde_json::json!({"code":"custom"});
-        assert!(parse_scenario(&serde_json::to_vec(&arbitrary).unwrap()).is_err());
+        assert!(parse_scenario(&authored_fixture(&arbitrary)).is_err());
     }
 
     fn stage_test_source(repository: &str, revision: &str, path: &str) -> SourceIdentity {
@@ -2657,8 +2754,8 @@ mod tests {
         )
         .unwrap();
         let paths = [
-            "scenarios/train-go2w.json",
-            "scenarios/train-go2.json",
+            "scenarios/train-go2w.rhai",
+            "scenarios/train-go2.rhai",
             "missions/training/package.rhai",
             "missions/training/scripts/training.rhai",
             "missions/training/tests/check.rhai",
@@ -2695,7 +2792,7 @@ mod tests {
                 )
             })
             .collect();
-        let Scenario::TrainVelocity(training)=parse_scenario(br#"{"control":"train_velocity","robot_asset":"library/robots/unitree/go2w_description/urdf/go2w.urdf","mission_package":"missions/training","seed":17,"training":{"num_envs":256,"max_iterations":25}}"#).unwrap() else {panic!("training fixture")};
+        let Scenario::TrainVelocity(training)=parse_scenario(br#"#{"control": "train_velocity", "robot_asset": "library/robots/unitree/go2w_description/urdf/go2w.urdf", "mission_package": "missions/training", "seed": 17, "training": #{"num_envs": 256, "max_iterations": 25}}"#).unwrap() else {panic!("training fixture")};
         (wanted, training)
     }
 
@@ -2705,7 +2802,7 @@ mod tests {
         let package = "library/robots/unitree/go2w_description".to_owned();
         let selected = browse_closure(
             wanted,
-            "scenarios/train-go2w.json",
+            "scenarios/train-go2w.rhai",
             "missions/training",
             &[package],
             &[],
@@ -2719,7 +2816,7 @@ mod tests {
         assert!(
             browse_closure(
                 wanted,
-                "scenarios/train-go2w.json",
+                "scenarios/train-go2w.rhai",
                 "upstream-mission",
                 &[],
                 &[]
@@ -2759,7 +2856,7 @@ mod tests {
         let packages = vec!["library/robots/unitree/go2w_description".to_owned()];
         let training = browse_closure(
             build(),
-            "scenarios/train-go2w.json",
+            "scenarios/train-go2w.rhai",
             "missions/training",
             &packages,
             &[],
@@ -2772,7 +2869,7 @@ mod tests {
         );
         let scene = browse_closure(
             build(),
-            "scenarios/train-go2w.json",
+            "scenarios/train-go2w.rhai",
             "missions/training",
             &packages,
             &[
@@ -2792,7 +2889,7 @@ mod tests {
     #[test]
     fn training_selects_complete_packages_not_prefix_siblings_in_deterministic_order() {
         let (wanted, training) = training_inventory();
-        let selected = training_closure(wanted, "scenarios/train-go2w.json", &training).unwrap();
+        let selected = training_closure(wanted, "scenarios/train-go2w.rhai", &training).unwrap();
         assert_eq!(selected.len(), 11);
         for suffix in [
             "/SOURCE.json",
@@ -2805,10 +2902,10 @@ mod tests {
         assert!(selected.iter().all(|(path, _, _)| !path.contains("-extra")
             && !path.contains("/go2_description/")
             && !path.contains("locomotion")
-            && path != "scenarios/train-go2.json"));
+            && path != "scenarios/train-go2.rhai"));
         let (mut reversed, training) = training_inventory();
         reversed.reverse();
-        let again = training_closure(reversed, "scenarios/train-go2w.json", &training).unwrap();
+        let again = training_closure(reversed, "scenarios/train-go2w.rhai", &training).unwrap();
         let identities = |rows: Vec<WantedFile>| {
             rows.into_iter()
                 .map(|(path, source, entry)| (path, source, entry.path, entry.address, entry.size))
@@ -2831,7 +2928,7 @@ mod tests {
                 }
             }
             let selected =
-                training_closure(wanted, "scenarios/train-go2w.json", &training).unwrap();
+                training_closure(wanted, "scenarios/train-go2w.rhai", &training).unwrap();
             let model = selected
                 .iter()
                 .find(|(path, _, _)| path == &training.robot_asset)
@@ -2851,7 +2948,7 @@ mod tests {
                 source.path = "/".into();
             }
         }
-        let selected = training_closure(wanted, "scenarios/train-go2w.json", &training).unwrap();
+        let selected = training_closure(wanted, "scenarios/train-go2w.rhai", &training).unwrap();
         let model = selected
             .iter()
             .find(|(path, _, _)| path == &training.robot_asset)
@@ -2870,23 +2967,23 @@ mod tests {
         let (mut wanted, training) = training_inventory();
         wanted.retain(|(path, _, _)| path != &training.robot_asset);
         assert!(
-            training_closure(wanted, "scenarios/train-go2w.json", &training)
+            training_closure(wanted, "scenarios/train-go2w.rhai", &training)
                 .unwrap_err()
                 .is::<UnadmittedInput>()
         );
         let (wanted, mut training) = training_inventory();
         training.mission_package = "upstream-mission/missions/training".into();
         assert!(
-            training_closure(wanted, "scenarios/train-go2w.json", &training)
+            training_closure(wanted, "scenarios/train-go2w.rhai", &training)
                 .unwrap_err()
                 .is::<UnadmittedInput>()
         );
         let (wanted, training) = training_inventory();
-        assert!(training_closure(wanted, "scenarios/missing.json", &training).is_err());
+        assert!(training_closure(wanted, "scenarios/missing.rhai", &training).is_err());
         let (wanted, mut training) = training_inventory();
         training.robot_asset =
             "library/robots/unitree/go2w_description/../go2_description/urdf/go2.urdf".into();
-        assert!(training_closure(wanted, "scenarios/train-go2w.json", &training).is_err());
+        assert!(training_closure(wanted, "scenarios/train-go2w.rhai", &training).is_err());
     }
 
     #[tokio::test]
@@ -2906,14 +3003,14 @@ mod tests {
             size: 1,
         };
         let files = vec![
-            make_file("scenarios/train-a1.json"),
+            make_file("scenarios/train-a1.rhai"),
             make_file("missions/training/package.rhai"),
             make_file("library/robots/vendor/a1/urdf/a1.urdf"),
             make_file("library/robots/vendor/a1/meshes/base.dae"),
             make_file("library/robots/vendor/go2/urdf/go2.urdf"),
         ];
-        let scenario = parse_scenario(br#"{"control":"train_velocity","robot_asset":"library/robots/vendor/a1/urdf/a1.urdf","mission_package":"missions/training","seed":17,"training":{"num_envs":256,"max_iterations":25}}"#).unwrap();
-        let selected = selected_inputs(root.path(), &files, "scenarios/train-a1.json", &scenario)
+        let scenario = parse_scenario(br#"#{"control": "train_velocity", "robot_asset": "library/robots/vendor/a1/urdf/a1.urdf", "mission_package": "missions/training", "seed": 17, "training": #{"num_envs": 256, "max_iterations": 25}}"#).unwrap();
+        let selected = selected_inputs(root.path(), &files, "scenarios/train-a1.rhai", &scenario)
             .await
             .unwrap();
         assert_eq!(selected.robot.as_ref().unwrap().name, "a1.urdf");
@@ -2927,7 +3024,7 @@ mod tests {
             selected_inputs(
                 root.path(),
                 &files,
-                "upstream-mission/scenarios/run.json",
+                "upstream-mission/scenarios/run.rhai",
                 &scenario
             )
             .await
@@ -2952,7 +3049,7 @@ mod tests {
         let planned = super::project_files(vec![
             entry("library", super::Kind::Link),
             entry("upstream-mission", super::Kind::Link),
-            entry("scenarios/tag-open-court.json", super::Kind::File),
+            entry("scenarios/tag-open-court.rhai", super::Kind::File),
             entry("missions/tag/package.rhai", super::Kind::File),
         ])
         .unwrap();
@@ -2961,7 +3058,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.path.as_str())
                 .collect::<Vec<_>>(),
-            ["scenarios/tag-open-court.json", "missions/tag/package.rhai"]
+            ["scenarios/tag-open-court.rhai", "missions/tag/package.rhai"]
         );
         assert!(
             super::project_files(vec![
@@ -2985,7 +3082,7 @@ mod tests {
             path: "/".into(),
         };
         let files: Vec<_> = [
-            "scenarios/tag-open-court.json",
+            "scenarios/tag-open-court.rhai",
             "missions/tag/package.rhai",
             "library/OpenCourt/OpenCourt.usda",
         ]
@@ -3002,7 +3099,7 @@ mod tests {
         assert!(super::selected_file(root, &files, "library/OpenCourt/OpenCourt.usda").is_ok());
         assert!(super::selected_package(root, &files, "missions/tag").is_ok());
         for path in [
-            "upstream-mission/scenarios/run.json",
+            "upstream-mission/scenarios/run.rhai",
             "upstream-mission/scene.usda",
             "upstream-mission/robot.urdf",
         ] {
@@ -3021,16 +3118,16 @@ mod tests {
 
     #[test]
     fn native_training_definition_has_no_fabricated_scene_or_controller_fields() {
-        let bytes=br#"{"control":"train_velocity","mission_package":"missions/training","robot_asset":"library/robots/unitree/a1_description/urdf/a1.urdf","seed":17,"training":{"num_envs":256,"max_iterations":25}}"#;
+        let bytes=br#"#{"control": "train_velocity", "mission_package": "missions/training", "robot_asset": "library/robots/unitree/a1_description/urdf/a1.urdf", "seed": 17, "training": #{"num_envs": 256, "max_iterations": 25}}"#;
         let super::Scenario::TrainVelocity(definition) = super::parse_scenario(bytes).unwrap()
         else {
             panic!("wrong capability")
         };
         assert_eq!(definition.training.num_envs, 256);
         assert_eq!(definition.training.max_iterations, 25);
-        let mut value: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        let mut value = super::scenario_projection(bytes).unwrap();
         value["arbitrary_python"] = "untrusted()".into();
-        assert!(super::parse_scenario(&serde_json::to_vec(&value).unwrap()).is_err());
+        assert!(super::parse_scenario(&authored_fixture(&value)).is_err());
     }
     #[test]
     fn exact_revision_selectors_never_fall_back_or_accept_a_different_tree() {

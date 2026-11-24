@@ -15,6 +15,35 @@ used to put an accepted semantic point on the worker presentation boundary;
 by retained snapshots and review, without requiring browser or server hosting.
 External Bioma package fixtures use an explicit test feature.
 
+## Authored simulation definitions
+
+An ordinary simulation definition is a project-owned UTF-8 Rhai expression in
+`scenarios/*.rhai`. The existing restricted native
+`axionomy_authoring::program::Program` evaluates it in memory and decodes the
+returned map into the same bounded simulation capability types used by admission.
+There is no second definition DSL, JSON authoring path, project Python or alternate
+execution host. Native authoring limits apply (five million operations, expression
+depth 128, call depth 64, arrays 250000, maps 100000, strings 4 MiB), within a 128 KiB
+source-file bound. The empty supplied module resolver admits no filesystem/network
+imports; helpers must be defined in the selected expression. Native field and source
+position diagnostics are retained internally. Existing typed path, asset, solver,
+clock, finite-budget and caller-grant checks remain authority after evaluation.
+
+Discovery, source inspection, launch and review use this shared evaluation path.
+The raw pinned Rhai file is retained as its original InputFile address/digest; an
+evaluated projection never replaces its provenance or follows a branch tip. The
+selected native mission package keeps its existing package.rhai, definitions,
+ontologies, laws, scripts, instances and tests conventions and semantic authority.
+The default inspection source is `scenarios/go2-inspection.rhai`. A current Run
+again preserves the exact source revision and authored path. Historical media,
+reports and native histories remain independently readable. Old definitions retain
+their original literal source links and stored selections; no legacy definition
+parser, renamed path or substituted current settings are used. An omitted old
+scenario is resolved only from its recorded input identity. Unsupported old replay
+inputs fail the existing source/executable guard honestly. Source and saved-run Flat
+panels display authored standing-command fraction and wheel-speed penalty weight
+from the evaluated definition, including explicit zero; omitted values remain absent.
+
 ## Run review presentation
 
 Without an explicit report/point link, the initial review selects the newest
@@ -186,8 +215,8 @@ Related reports are matched from the existing authorized, paginated run listing
 by exact project repository, revision and scenario. A partial page remains
 explicitly partial. Opening a report preserves the normal report/trial deep link.
 
-`run.scenario` selects a repository-relative scenario JSON path. Omission selects
-`scenarios/go2-inspection.json`. Selection is frozen into the Task admission,
+`run.scenario` selects a repository-relative authored Rhai source path. Omission selects
+`scenarios/go2-inspection.rhai`. Selection is frozen into the Task admission,
 retained report and replay arguments. The selected scenario names its scene,
 robot asset and native mission source subtree. The report explicitly identifies
 those selected bindings and the controller; a mounted library inventory is never

@@ -4,6 +4,8 @@
 #[cfg(feature = "server")]
 mod active;
 pub mod contract;
+#[cfg(feature = "server")]
+mod definition;
 #[cfg(feature = "engine")]
 pub mod game;
 #[cfg(feature = "engine")]

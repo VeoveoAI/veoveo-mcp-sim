@@ -4819,6 +4819,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axionomy",
+ "axionomy-authoring",
  "axionomy-engine",
  "axionomy-store",
  "axionomy-studio-api",

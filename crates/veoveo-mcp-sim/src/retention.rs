@@ -151,11 +151,13 @@ fn output_metadata(access: &Access, kind: &str, bytes: &[u8]) -> Result<Artifact
         let scenario = report
             .pointer("/replay/arguments/scenario")
             .and_then(Value::as_str)
-            .unwrap_or("scenarios/go2-inspection.json");
+            .or_else(|| crate::runs::recorded_scenario_path(&report))
+            .unwrap_or("Recorded simulation");
         let fallback_name = scenario
             .rsplit('/')
             .next()
             .unwrap_or(scenario)
+            .trim_end_matches(".rhai")
             .trim_end_matches(".json")
             .replace('-', " ");
         let name = report
