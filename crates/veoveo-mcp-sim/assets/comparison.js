@@ -44,7 +44,7 @@ function comparisonEvents(projection){
  for(let index=0;index<(document.frames||[]).length;index++){
   const qualified=document.frames[index].exchange?.rate?.key;if(typeof qualified!=='string')continue;
   const rate=qualified.replace(source+'/rate/',''),parts=rate.split('/'),observed=observations[observationIndex];
-  let cue=null;
+  let cue=null,measuredEvent=false;
   if(mission.trialId){
    const mapped=[];
    for(const observation of observations){
@@ -53,18 +53,29 @@ function comparisonEvents(projection){
     if(candidate!==undefined)mapped.push(candidate);
    }
    const occurrence=pairedOccurrences.get(rate)||0;
-   cue=mapped[occurrence]||null;pairedOccurrences.set(rate,occurrence+1);
+   measuredEvent=mapped.length>occurrence;cue=mapped[occurrence]||null;pairedOccurrences.set(rate,occurrence+1);
   }
   const measured=!mission.trialId&&observed&&(observed.semanticRate?observed.semanticRate===rate:
    parts[0]==='observe'&&parts[1]===observed.waypoint&&parts.at(-1)===observed.outcome?.replaceAll('_','-'));
-  if(measured){cue=cues.find(value=>value.sequence===observed.sequence)||null;previous=cue;observationIndex++}
-  else if(!mission.trialId&&parts[0]==='request'&&parts.slice(1).join('/')===(observed?.waypoint||observed?.action))cue=previous;
+  if(measured){measuredEvent=true;cue=cues.find(value=>value.sequence===observed.sequence)||null;previous=cue;observationIndex++}
+  else if(!mission.trialId&&parts[0]==='request'&&parts.slice(1).join('/')===(observed?.waypoint||observed?.action)){measuredEvent=true;cue=previous;}
   const occurrence=(occurrences.get(rate)||0)+1;occurrences.set(rate,occurrence);
-  events.push({id:rate+'#'+occurrence,namespace,rate,occurrence,step:index+1,cue,
+  const mapping=cue?(Number.isFinite(cue.videoTimeSeconds)?'recorded':'outside-recording'):projection.semanticOnly?'semantic-only':(!projection.media||measuredEvent)?'unavailable':'semantic-only';
+  events.push({id:rate+'#'+occurrence,namespace,rate,occurrence,step:index+1,cue,mapping,
    seekable:!!cue&&Number.isFinite(cue.videoTimeSeconds)&&Number.isFinite(cue.capturedPhysicsStep)});
  }
  return events;
 }
+function comparisonEventSuffix(event){
+ const sides=(event.sides||[event.left,event.right]).filter(Boolean);
+ return event.seekable?'':sides.some(side=>side.mapping==='unavailable')?' · frame mapping unavailable':sides.some(side=>side.mapping==='outside-recording')?' · outside retained recording':' · semantic only';
+}
+function comparisonEventClock(event,reload='Reload comparison'){
+ if(!event)return 'Initial semantic state. Inspect the recording with its own media clock.';
+ const prefix='Native event '+event.namespace+' · '+event.rate;
+ return event.mapping==='unavailable'?prefix+' has no verified frame mapping for this request. Use '+reload+' to check current access.':prefix+' is semantic-only. No recorded frame is associated.';
+}
+function comparisonRecordingUnavailable(projection){const outputs=comparisonTrialDocument(projection)?.outputs;return !projection.media&&!projection.semanticOnly&&!projection.pointUnavailable&&!!(outputs?.video?.artifact||outputs?.frameTimeMap?.artifact)}
 function commonComparisonEvents(left,right){
  const other=new Map(comparisonEvents(right).map(event=>[event.id,event]));
  return comparisonEvents(left).filter(event=>other.has(event.id)).map(event=>({id:event.id,rate:event.rate,occurrence:event.occurrence,
@@ -220,7 +231,7 @@ function renderComparison(){
  const label=node('label','Align to native event '),events=node('select');events.setAttribute('aria-label','Shared native semantic event');
  const independent=node('option','Independent clocks');independent.value='';events.append(independent);
  const shared=gridReview?sharedComparisonEvents(projections):commonComparisonEvents(...projections);
- for(const event of shared){const option=node('option',(event.sides||[event.left,event.right]).filter(Boolean).map(side=>side.namespace).join(' ↔ ')+' · '+event.rate+(event.occurrence>1?' · occurrence '+event.occurrence:'')+(event.seekable?'':' · semantic only'));option.value=event.id;events.append(option)}
+ for(const event of shared){const option=node('option',(event.sides||[event.left,event.right]).filter(Boolean).map(side=>side.namespace).join(' ↔ ')+' · '+event.rate+(event.occurrence>1?' · occurrence '+event.occurrence:'')+comparisonEventSuffix(event));option.value=event.id;events.append(option)}
  label.append(events);toolbar.append(play,pause,label);root.append(toolbar);
  const joint=node('label','Media seconds after selected event '),slider=node('input');slider.type='range';slider.step='0.01';slider.disabled=true;slider.min='0';slider.max='0';slider.value='0';slider.setAttribute('aria-label','Seek both recordings relative to selected event');
  const elapsed=node('output','0.00 s');joint.append(slider,elapsed);root.append(joint);
@@ -263,8 +274,8 @@ function renderComparison(){
   pane.holdingFinalFrame=false;
   const native=comparisonEvents(pane.projection).find(item=>item.step===event.step);
   if(state.alignment&&native?.id!==state.alignment.id)clearAlignment();
-  if(native?.cue)seek(pane,native.cue);
-  else pane.clock.textContent=native?'Native event '+native.namespace+' · '+native.rate+' is semantic-only. No recorded frame is associated.':'Initial semantic state. Inspect the recording with its own media clock.';
+  if(native?.cue){if(native.seekable)seek(pane,native.cue);else pane.clock.textContent=compareBoundary(native.cue);}
+  else pane.clock.textContent=comparisonEventClock(native,gridReview?'Reload trials':'Reload comparison');
   pane.lastPoint=event.point;const url=new URL(location.href);url.searchParams.set(gridReview?'point':pane.index===0?'point':'comparePoint',event.point);if(gridReview)url.searchParams.set('trial',comparisonMission(pane.projection).trialId);window.history.replaceState(null,'',url);
  }
  for(const [index,projection]of projections.entries()){
@@ -284,6 +295,8 @@ function renderComparison(){
   if(selection?.scene)identity.append(link(selection.scene.name+' environment ↗',selection.scene.viewUri));section.append(identity);
 
   pane.clock=node('p','Independent media clock.','comparison-clock');
+  const reloadLabel=gridReview?'Reload trials':'Reload comparison';
+  if(comparisonRecordingUnavailable(projection))pane.clock.textContent='Playback or frame mapping is unavailable for this request. Use '+reloadLabel+' to check current access.';
   if(projection.media?.video){
    const video=node('video');video.controls=true;video.preload='metadata';video.src=projection.media.video;video.setAttribute('aria-label',gridReview?m.trialId+' recording':(index===0?'First':'Second')+' run recording');section.append(video);pane.video=video;
    const retry=node('button','Retry recording');retry.hidden=true;retry.setAttribute('aria-label','Retry '+(gridReview?m.trialId:index===0?'first run':'second run')+' recording');section.append(retry);pane.retry=retry;
@@ -305,7 +318,7 @@ function renderComparison(){
   }else{if(projection.pointUnavailable)section.append(node('p','The requested native point could not be opened. No recording frame was selected. Other trial evidence remains available.','source-note'));else if(projection.semanticOnly)section.append(node('p','This native branch has no matching retained recording. Its semantic history remains inspectable.','source-note'));const visual=sceneContext(m,selection);section.append(visual)}
   section.append(pane.clock,node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),node('p',describeRun(m,m?.trialId?{...selection,participants:r.selection?.participants}:selection),'comparison-narrative'));
   if(!gridReview)section.append(sourceContext(selection,m?.trialId?'Vector environment seed':'Seed'));
-  const evidence=recordingEvidence(comparisonTrialDocument(projection)||r,projection.assets);section.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
+  const evidence=comparisonRecordingUnavailable(projection)?{text:projection.assets?.video?'The recording was retained, but playback or frame mapping is unavailable for this request. Use '+reloadLabel+' to check current access.':'The retained recording is not currently readable in this review. Use '+reloadLabel+' to check current access.',warning:true}:recordingEvidence(comparisonTrialDocument(projection)||r,projection.assets);section.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
   const history=node('div');pane.history=history;pane.pendingStep=null;pane.historyMounted=false;
   const mountHistory=()=>{
    if(pane.historyMounted)return;pane.historyMounted=true;

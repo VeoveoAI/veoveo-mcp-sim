@@ -271,6 +271,16 @@ history and media independently. Embedded App actions still require their normal
 caller-authorized asset result and its matching report/trial review URI. A stale
 selection or an unknown trial cannot open a substitute recording.
 
+Comparison distinguishes an unavailable recording/frame-map projection from an
+exchange positively known to have no associated camera frame. A missing optional
+media projection does not make an accepted physical observation semantic-only,
+even if a separate current member-access check succeeded. The pane states that
+playback or mapping is unavailable for this request and points to the existing
+Reload comparison/Reload trials control. Positive semantic-only branches, refused
+points and withheld members keep their existing meanings. Reload is explicit,
+caller-authorized and does not seek or manufacture a frame. No underlying
+transport or grant cause is inferred from an absent projection.
+
 ## Same-invocation native recording
 
 The pinned worker records its actual live Newton model/state on CUDA and encodes

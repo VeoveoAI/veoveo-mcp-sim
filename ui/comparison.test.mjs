@@ -176,3 +176,12 @@ test('real complete/cancel map bytes retain unequal clocks in a labeled syntheti
  assert.equal(end.cue.capturedTimeSeconds,.005);assert.equal(end.cue.videoTimeSeconds,.05);
  assert.equal(context.recordedGridPosition(values[1],4800).cue.videoTimeSeconds,24);
 });
+
+test('unavailable media or measured-event mapping differs from positively semantic-only exchanges',()=>{
+ const absent=pairedProjection();absent.media=null;
+ const missing=context.comparisonEvents(absent).find(event=>event.rate==='observe/blue/guard/missed');assert.equal(missing.mapping,'unavailable');assert.match(context.comparisonEventClock(missing),/no verified frame mapping/);assert.doesNotMatch(context.comparisonEventClock(missing),/semantic-only/);
+ const common=context.commonComparisonEvents(pairedProjection(),absent).find(event=>event.rate==='observe/blue/guard/missed');assert.equal(context.comparisonEventSuffix(common),' · frame mapping unavailable');
+ absent.semanticOnly=true;assert.equal(context.comparisonEvents(absent).find(event=>event.rate==='observe/blue/guard/missed').mapping,'semantic-only');
+ const present=pairedProjection(),semantic=context.comparisonEvents(present).find(event=>event.rate==='end-round');assert.equal(semantic.mapping,'semantic-only');
+ present.media.cues=[];assert.equal(context.comparisonEvents(present).find(event=>event.rate==='observe/blue/guard/missed').mapping,'unavailable');
+});
