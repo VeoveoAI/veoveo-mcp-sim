@@ -213,12 +213,11 @@ async fn inspect_sources(
     })
 }
 
+type ProjectedRole = (usize, crate::assets::SelectionResult);
+
 fn collect_roles(
     groups: &[ProjectionGroup],
-    results: Vec<(
-        usize,
-        Result<(crate::api::VerifiedRunSelection, Vec<String>)>,
-    )>,
+    results: Vec<ProjectedRole>,
     selections: &mut BTreeMap<String, crate::api::VerifiedRunSelection>,
     notices: &mut Vec<String>,
 ) {
