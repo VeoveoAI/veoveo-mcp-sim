@@ -183,7 +183,9 @@ or after initialization. It neither opens an unrelated recent run nor guesses a
 project or branch from historical evidence. Existing repository/branch discovery
 remains caller-authorized. Exact pinned definition inputs and native tool results
 retain their existing behavior; subsequent explicit run navigation supersedes
-this entry choice.
+this entry choice. An older in-flight Recent runs page also checks the current Projects
+entry choice before automatically opening its first report; it can update the
+caller-readable list without replacing the selected source view.
 
 In motion review, the outcome sentence names the last committed check and the
 measurement that a person can see in the recording. A failed forward check
