@@ -56,6 +56,11 @@ fn admission_error(error: anyhow::Error) -> McpError {
         McpError::invalid_params(crate::admission::SourceUnavailable.to_string(), None)
     } else if error.is::<crate::admission::UnadmittedInput>() {
         McpError::invalid_params(crate::admission::UnadmittedInput.to_string(), None)
+    } else if error.is::<crate::admission::UnsupportedTrainingSetting>() {
+        McpError::invalid_params(
+            crate::admission::UnsupportedTrainingSetting.to_string(),
+            None,
+        )
     } else if error.is::<crate::prerequisite::EvidenceUnavailable>() {
         McpError::invalid_params(crate::prerequisite::EvidenceUnavailable.to_string(), None)
     } else if error.is::<crate::work::ExecutionUnavailable>() {
@@ -262,6 +267,20 @@ mod tests {
             "a selected simulation reference is outside the admitted source inputs"
         );
         assert!(!wire.to_string().contains("upstream-mission"));
+    }
+
+    #[test]
+    fn unsupported_training_is_a_static_input_refusal_before_a_task_is_created() {
+        let wire = serde_json::to_value(admission_error(
+            crate::admission::UnsupportedTrainingSetting.into(),
+        ))
+        .unwrap();
+        assert_eq!(wire["code"], -32602);
+        assert_eq!(
+            wire["message"],
+            crate::admission::UnsupportedTrainingSetting.to_string()
+        );
+        assert!(wire["data"].is_null());
     }
 
     #[test]

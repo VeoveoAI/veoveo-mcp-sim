@@ -25,6 +25,15 @@ pub struct WorkerIdentity {
     pub confine_revision: GitRevision,
 }
 
+impl WorkerIdentity {
+    /// The trusted image includes this implementation in its hash-verified source
+    /// inventory. Project declarations and human revision labels grant nothing.
+    pub(crate) fn wheel_penalty_training(&self) -> bool {
+        self.worker_files_sha256
+            .contains_key("veoveo_runtime_sim/wheel_penalty.py")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeFacts {

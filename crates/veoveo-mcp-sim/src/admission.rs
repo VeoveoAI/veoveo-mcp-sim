@@ -28,6 +28,12 @@ pub(crate) struct SourceUnavailable;
 #[error("a selected simulation reference is outside the admitted source inputs")]
 pub(crate) struct UnadmittedInput;
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the installed worker does not support the authored wheel velocity penalty training setting"
+)]
+pub(crate) struct UnsupportedTrainingSetting;
+
 pub(crate) fn check_read_status(status: reqwest::StatusCode) -> Result<()> {
     if matches!(
         status,
@@ -607,6 +613,19 @@ fn parse_scenario(bytes: &[u8]) -> Result<Scenario> {
         "virtual_tag" => Ok(Scenario::VirtualTag(decode(&body)?)),
         _ => anyhow::bail!("unsupported ordinary simulation control capability"),
     }
+}
+
+fn admit_training_features(
+    scenario: &Scenario,
+    worker: &crate::facts::WorkerIdentity,
+) -> Result<()> {
+    if let Scenario::TrainVelocity(training) = scenario
+        && training.training.wheel_vel_penalty_weight.is_some()
+        && !worker.wheel_penalty_training()
+    {
+        return Err(UnsupportedTrainingSetting.into());
+    }
+    Ok(())
 }
 
 pub(crate) fn scenario_projection(bytes: &[u8]) -> Result<serde_json::Value> {
@@ -1393,6 +1412,7 @@ impl Reader {
             .ok_or(UnadmittedInput)?;
         let (scenario_file, scenario_bytes) = self.input_bytes(scenario_entry).await?;
         let scenario = parse_scenario(&scenario_bytes)?;
+        admit_training_features(&scenario, &runtime.worker)?;
         if let Scenario::TrainVelocity(training) = &scenario {
             wanted = training_closure(wanted, request.scenario_path(), training)?;
         } else {
@@ -2036,6 +2056,47 @@ mod tests {
             }
         }
         expr(value).into_bytes()
+    }
+
+    #[test]
+    fn unsupported_wheel_source_is_inspectable_but_refused_before_task_materialization() {
+        let source = br#"#{control:"train_velocity", mission_package:"missions/training",
+            robot_asset:"library/robots/unitree/go2w_description/urdf/go2w_description.urdf",
+            seed:17, training:#{num_envs:4096,max_iterations:2,rel_standing_envs:0.20,
+                wheel_vel_penalty_weight:-0.01}}"#;
+        let mut worker: crate::facts::WorkerIdentity = serde_json::from_value(serde_json::json!({
+            "worker_revision_label":"a new-sounding label is not a capability",
+            "worker_files_sha256":{"veoveo_runtime_sim/training.py":"ab".repeat(32)},
+            "python":"3.12.12","packages":{},"isaaclab_revision":"ab".repeat(20),
+            "robot_lab_revision":"cd".repeat(20),"confine_revision":"ef".repeat(20)
+        }))
+        .unwrap();
+        let projection = scenario_projection(source).unwrap();
+        assert_eq!(projection["training"]["wheel_vel_penalty_weight"], -0.01);
+        assert_eq!(projection["training"]["rel_standing_envs"], 0.20);
+        let selected = parse_scenario(source).unwrap();
+        assert!(
+            admit_training_features(&selected, &worker)
+                .unwrap_err()
+                .is::<UnsupportedTrainingSetting>()
+        );
+        let zero = std::str::from_utf8(source)
+            .unwrap()
+            .replace("weight:-0.01", "weight:0.0");
+        assert!(
+            admit_training_features(&parse_scenario(zero.as_bytes()).unwrap(), &worker).is_err()
+        );
+        let baseline = std::str::from_utf8(source)
+            .unwrap()
+            .replace(",\n                wheel_vel_penalty_weight:-0.01", "");
+        admit_training_features(&parse_scenario(baseline.as_bytes()).unwrap(), &worker).unwrap();
+        worker.worker_files_sha256.insert(
+            "veoveo_runtime_sim/wheel_penalty.py".into(),
+            "cd".repeat(32).try_into().unwrap(),
+        );
+        admit_training_features(&selected, &worker).unwrap();
+        worker.worker_revision_label = "old label does not disable verified implementation".into();
+        admit_training_features(&selected, &worker).unwrap();
     }
 
     #[test]

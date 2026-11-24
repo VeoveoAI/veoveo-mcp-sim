@@ -44,6 +44,27 @@ inputs fail the existing source/executable guard honestly. Source and saved-run 
 panels display authored standing-command fraction and wheel-speed penalty weight
 from the evaluated definition, including explicit zero; omitted values remain absent.
 
+## Installed training capability and sealed inference
+
+The Rhai-capable server may retain the existing sealed inference worker while a
+separate development branch trains with a newer native implementation. Source
+inspection still returns the authored settings. Execution of an explicit
+`training.wheel_vel_penalty_weight`, including zero, requires the installed
+WorkerIdentity to contain `veoveo_runtime_sim/wheel_penalty.py` in its verified
+source digest map. RuntimeFacts verifies those actual immutable image files at
+startup; neither a project field, a revision label nor an image-name allowlist
+establishes this capability. The native ready receipt remains required to verify
+the actual reward function, weight, clock and ordering after initialization.
+
+Materialization rejects an unsupported authored setting immediately after reading
+and evaluating the exact source, before staging its selected closure. This same
+check runs during synchronous admission before a Task exists and during current
+caller reauthorization before physics. An omitted setting keeps the existing native
+baseline and omits the optional wire field. Read-only inspection does not apply an
+execution capability gate. The source/runtime/controller/evidence guards and
+ordinary physical criteria remain unchanged; a new Rust source revision alone does
+not invalidate a walking report whose actual worker, engine and model still match.
+
 ## Run review presentation
 
 Without an explicit report/point link, the initial review selects the newest
