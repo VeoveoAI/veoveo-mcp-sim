@@ -959,8 +959,13 @@ mod tests {
                 },
             )
             .await;
-            let error = result.unwrap_err().to_string();
-            assert!(error.contains("retained reports are unavailable"));
+            let ToolError::Rejected(error) = result.unwrap_err() else {
+                panic!("unresolved ancestry must return the typed page rejection");
+            };
+            assert_eq!(
+                error,
+                "retained reports are unavailable or not readable by the caller"
+            );
             assert!(!error.contains("synthetic private"));
             assert!(!error.contains(&private_id));
             assert_eq!(cameras.load(Ordering::SeqCst), 0);
