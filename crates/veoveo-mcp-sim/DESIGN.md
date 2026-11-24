@@ -1568,3 +1568,22 @@ typed failure class and numeric upstream status/code when supplied. They never
 log arbitrary errors, source/report identities, URLs or grant values. Media route
 authorization and Range behavior are unchanged; reload performs ordinary current
 caller checks and does not retry a Task or choose another trial.
+
+## Opening a trial’s recorded tag exchange
+
+A paired trial’s outcome offers **Review first score** when its retained scoring
+observation maps to an actual point in the already-loaded native history. A
+trial with both recorded scores zero instead offers **Review first missed tag**
+for its first retained miss. The shortcut uses the existing native exchange
+selection and verified film mapping in single-trial, comparison and grid views.
+It makes no additional source, report, history or media request and never selects
+a point automatically. A reviewer’s explicit point remains selected until they
+choose the action.
+
+The report’s ordered Red/Blue observations identify the event; the loaded native
+trajectory supplies its exact ancestor point. Round numbers, clocks, seeds or
+score totals never synthesize a point. Missing, partial or older histories offer the shortcut only when that exact
+event is present. An unresolved point or a positively unrecorded semantic branch
+keeps its existing inspection surface without a recorded-event shortcut. Media access
+remains independent: a readable native exchange may be inspected without a film,
+and unavailable frame mapping retains its existing honest explanation.

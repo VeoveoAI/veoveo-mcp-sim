@@ -22,6 +22,20 @@ function comparisonTrialDocument(projection){
  return {...report,outputs:report.outputs?.trials?.find(row=>row.trialId===trial.trialId)||{},
   physical:{...report.physical,mission:trial,recording:report.physical.recording?.trials?.find(row=>row.trialId===trial.trialId)}};
 }
+function pairedObservationStep(mission,data,round,team){
+ const source=data?.document?.source?.key,frames=data?.document?.frames;if(typeof source!=='string'||!Array.isArray(frames))return null;
+ let cursor=0;
+ for(const observation of mission?.observations||[]){for(const participant of ['red','blue']){const expected=observation[participant+'SemanticRate'];if(typeof expected!=='string')return null;while(cursor<frames.length){const key=frames[cursor].exchange?.rate?.key,prefix=source+'/rate/',literal=typeof key==='string'&&key.startsWith(prefix)?key.slice(prefix.length):null;const step=++cursor;if(literal===expected){if(observation.physical?.round===round&&participant===team)return step;break}}}}return null;
+}
+function firstTrialTag(mission,data){
+ if(!mission?.trialId||!Array.isArray(mission.observations))return null;
+ const candidates=[];for(const observation of mission.observations){if(!Number.isSafeInteger(observation.physical?.round)||observation.physical.round<0)continue;for(const team of ['red','blue']){const rate=observation[team+'SemanticRate'];if(rate===`observe/${team}/tag/tagged`||rate===`observe/${team}/tag/missed`)candidates.push({round:observation.physical.round,team,rate})}}
+ const scored=candidates.find(event=>event.rate.endsWith('/tagged')),zero=value=>value===0||value==='0';
+ const event=scored||(zero(mission.redScore)&&zero(mission.blueScore)?candidates.find(event=>event.rate.endsWith('/missed')):null);if(!event)return null;
+ const step=pairedObservationStep(mission,data,event.round,event.team),point=data?.ancestors?.[step];
+ if(step===null||typeof point!=='string'||!/^run-[0-9a-f]{32}:(0|[1-9][0-9]{0,2})$/.test(point)||Number(point.split(':')[1])!==step)return null;
+ return {...event,step,point,label:scored?'Review first score':'Review first missed tag'};
+}
 function pairedComparisonCue(rate,observation,cue){
  if(!observation?.physical)return undefined;
  const valid=cue&&cue.sequence===observation.physical.sequence&&cue.round===observation.physical.round;
@@ -289,6 +303,7 @@ function renderComparison(){
   if(typeof report.createdAt==='string'&&Number.isFinite(new Date(report.createdAt).getTime()))published.dateTime=report.createdAt;
   heading.append(published);if(selection?.projectName)heading.append(node('div',selection.projectName,'comparison-source-name'));header.append(heading,link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(report.report)+(projection.trial?'&trial='+encodeURIComponent(projection.trial):'')));section.append(header);
   if(m?.trialId){if(!gridReview)section.append(comparisonTrialPicker(projection,index));section.append(node('p',`${m.trialId} · seed ${m.seed} · Red score ${m.redScore} · Blue score ${m.blueScore}`,'comparison-source-name'))}
+  const firstTag=projection.semanticOnly||projection.pointUnavailable?null:firstTrialTag(m,projection.history);if(firstTag){const reviewTag=node('button',firstTag.label,'link');reviewTag.onclick=()=>{if(pane.historyMounted)window.SimNativeHistory.choose(pane.history,firstTag.step);else{pane.pendingStep=firstTag.step;chosen(pane,firstTag)}};section.append(reviewTag)}
   const identity=node('div',undefined,'comparison-identity');
   if(selection?.thumbnailDataUri){const thumbnail=node('img');thumbnail.src=selection.thumbnailDataUri;thumbnail.alt=selection.robot.name+' static source-model preview';identity.append(thumbnail)}
   if(m?.trialId){for(const team of ['red','blue']){const participant=node('div');participant.append(node('span',human(team)+': '+(projection.assets?.participants?.[team]?.robot?.name||r.selection?.participants?.[team]?.name||'Selected model not verified')));const walking=relatedRun(team,projection.assets?.relatedRuns||{});if(walking)participant.append(walking);identity.append(participant)}}else identity.append(node('span',selection?.robot?.name||'Selected robot not verified'));

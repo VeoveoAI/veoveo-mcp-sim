@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -90,6 +90,10 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
    report.document.outputs.semanticSnapshot={artifact:history.snapshot,sha256:history.snapshotSha256};
    history.document.frames=[{exchange:{rate:{key:'tag/rate/choose/red/'+(mappedChoices?'tag':'advance')}}},{exchange:{rate:{key:'tag/rate/choose/blue/'+(mappedChoices?'tag':'hold')}}},...history.document.frames];
   }
+  if(scorelessTag&&family==='game'){
+   for(const row of mission.trials){row.redScore='0';row.blueScore='0';row.observations[0].redSemanticRate='observe/red/tag/missed';}
+   history.document.frames=history.document.frames.map(frame=>({exchange:{rate:{key:frame.exchange.rate.key.replace('/tag/tagged','/tag/missed')}}}));
+  }
   if(definitionSource){
    report.document.inputs={...report.document.inputs,project:{repository:definitionSource.repository,revision:definitionSource.revision,path:'/'}};
    report.replayArguments={...report.replayArguments,repository:definitionSource.repository,revision:'@'+definitionSource.revision};
@@ -135,7 +139,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   const projectCalls=[];
   const heldModelReads=[];
   const heldListingReads=[];
-  const nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], historySelectionCallbacks=[], reloads=[], openedReports=[],openedWindows=[],navigations=[], heldRunReads=[], heldScenarioReads=[],heldAssetReads=[],heldDerivedReads=[],readRequests=[];let messageHandler;
+  const nativeChoices=[], nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], historySelectionCallbacks=[], reloads=[], openedReports=[],openedWindows=[],navigations=[], heldRunReads=[], heldScenarioReads=[],heldAssetReads=[],heldDerivedReads=[],readRequests=[];let messageHandler;
   const parent={postMessage(message){
     if(message.id===undefined)return;
     const respond=result=>queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,result}}));
@@ -181,10 +185,10 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     else if(name==='inspect_history'){if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nativeHeads&&family==='game'){const id=message.params.arguments.trial??'trial-0000',row=mission.trials.find(row=>row.trialId===id),point=row.point.run+':'+row.point.step;value={...history,point:message.params.arguments.point??point,recordedPoint:point,ancestors:[...history.ancestors.slice(0,4),point]};}}
     respond({structuredContent:value,content:[]});
   }};
-  const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report'+(locationPoint?'?point='+encodeURIComponent(locationPoint):''),assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data,_next,onSelect)=>{selectedHistories.push(data);historySelectionCallbacks.push(onSelect)},choose(){}}} });
+  const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report'+(locationPoint?'?point='+encodeURIComponent(locationPoint):''),assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data,_next,onSelect)=>{selectedHistories.push(data);historySelectionCallbacks.push(onSelect)},choose(element,step){nativeChoices.push({element,step})}}} });
   vm.runInContext(script,context);
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report}}}});
-  return {ids,body,calls,releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
+  return {ids,body,calls,nativeChoices,releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -1425,4 +1429,26 @@ test('an older startup run page cannot override a newer literal Projects entry',
  assert.equal(app.openedReports.length,0);assert.equal(app.ids.get('project-view').hidden,false);assert.equal(app.ids.get('run-view').hidden,true);
  app.ids.get('view-runs').onclick();await settle();app.releaseListingReads();await settle();
  assert.equal(app.openedReports.at(-1),'fixture-report');assert.equal(app.ids.get('project-view').hidden,true);
+});
+
+
+test('selected paired outcome opens its first native score only after explicit choice',async()=>{
+ const app=fixture('game',{nativeHeads:true,mappedChoices:true,locationPoint:'run-'+('b'.repeat(32))+':1'});await settle();
+ const root=app.ids.get('inspection'),button=root.querySelectorAll('button').find(button=>button.textContent==='Review first score');
+ assert.ok(button);assert.equal(app.nativeChoices.length,0);const before=app.readRequests.length;
+ button.onclick();assert.equal(app.nativeChoices.at(-1).step,3);assert.equal(app.readRequests.length,before);
+ app.chooseNative(0,{step:3,point:app.historyData.ancestors[3]});
+ assert.equal(root.querySelector('video').currentTime,2);assert.match(root.textContent,/Observed at 2\.000 simulated seconds \(step 400\)/);
+});
+test('scoreless history-only trial offers its first missed tag with the same native selector',async()=>{
+ const app=fixture('game',{ownOrigin:false,nativeHeads:true,scorelessTag:true,deniedAssets:true});await settle();
+ const root=app.ids.get('inspection'),button=root.querySelectorAll('button').find(button=>button.textContent==='Review first missed tag');
+ assert.ok(button);assert.ok(!root.querySelector('video'));const before=app.readRequests.length;button.onclick();
+ assert.equal(app.nativeChoices.at(-1).step,3);assert.equal(app.readRequests.length,before);
+});
+test('missing native history or a positively semantic-only branch never fabricates a tag shortcut',async()=>{
+ for(const options of [{missingHistory:true},{semanticOnlyStandalone:true}]){
+  const app=fixture('game',{nativeHeads:true,...options});await settle();
+  assert.ok(!app.ids.get('inspection').querySelectorAll('button').some(button=>/^Review first (score|missed tag)$/.test(button.textContent)));
+ }
 });
