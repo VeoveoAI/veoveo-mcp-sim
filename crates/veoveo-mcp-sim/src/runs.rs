@@ -166,10 +166,62 @@ pub(crate) fn participant(document: &Value) -> Option<String> {
     Some(name.replace('-', " "))
 }
 
+async fn authorize_model<F, Fut>(
+    model: &crate::api::ModelRunSource,
+    read: F,
+) -> Result<(), ToolError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    if crate::admission::safe_relative(&model.path).is_err()
+        || !model.path.to_ascii_lowercase().ends_with(".urdf")
+    {
+        return Err(rejected(
+            "selected model source is unavailable or not readable by the caller",
+        ));
+    }
+    let result = tokio::time::timeout(Duration::from_secs(10), read()).await;
+    let valid = result
+        .ok()
+        .and_then(Result::ok)
+        .is_some_and(|bytes| crate::admission::digest(&bytes) == model.sha256);
+    if valid {
+        Ok(())
+    } else {
+        Err(rejected(
+            "selected model source is unavailable or not readable by the caller",
+        ))
+    }
+}
+
+fn model_matches(document: &Value, model: &crate::api::ModelRunSource) -> bool {
+    let Ok(inputs) = serde_json::from_value::<crate::admission::Inputs>(document["inputs"].clone())
+    else {
+        return false;
+    };
+    let selection = &document["selection"];
+    let assets = [
+        selection.pointer("/robot/asset"),
+        selection.pointer("/participants/red/asset"),
+        selection.pointer("/participants/blue/asset"),
+    ];
+    assets.into_iter().flatten().any(|asset| {
+        serde_json::from_value::<crate::admission::InputFile>(asset.clone()).is_ok_and(|asset| {
+            asset.source.repository == model.repository
+                && asset.source.revision == model.revision
+                && asset.source_path == model.path
+                && asset.sha256 == model.sha256
+                && inputs.files.contains(&asset)
+        })
+    })
+}
+
 /// The native cursor stays bound to Artifact's caller/filter/page-size policy.
 pub async fn list(
     request: ListRunsRequest,
     context: RequestContext<RoleServer>,
+    reader: Option<crate::admission::Reader>,
 ) -> Result<RunListing, ToolError> {
     let client = context.client()?;
     let artifacts = ArtifactClient::new(client.clone(), reqwest::Client::new());
@@ -184,6 +236,13 @@ pub async fn list(
     .ok_or_else(|| {
         rejected("selected parent report is unavailable or not readable by the caller")
     })?;
+    let model = request.model;
+    if let Some(model) = &model {
+        let reader = reader.as_ref().ok_or_else(|| {
+            rejected("selected model source is unavailable or not readable by the caller")
+        })?;
+        authorize_model(model, || reader.model_runs_source(model)).await?;
+    }
     let mut read = ReadCollection::new(
         ReadArtifacts {
             filter: Some(ArtifactFilter::MediaType(
@@ -211,10 +270,17 @@ pub async fn list(
         .iter()
         .filter_map(|entry| candidate_for_parent(&entry.artifact, parent.as_ref()))
         .collect();
-    if let Some(parent) = parent {
-        let reports = derived_reports(
+    if parent.is_some() || model.is_some() {
+        let reports = filtered_reports(
             reports,
-            parent,
+            move |document| {
+                parent
+                    .as_ref()
+                    .is_none_or(|parent| crate::relationships::derived_from(document, parent))
+                    && model
+                        .as_ref()
+                        .is_none_or(|model| model_matches(document, model))
+            },
             Duration::from_secs(20),
             |id| {
                 let artifacts = artifacts.clone();
@@ -313,14 +379,39 @@ fn enrich_candidate(report: &mut RunCandidate, inspection: &RunInspection, retai
 
 /// Required report ancestry completes before optional camera discovery. Both
 /// phases share one deadline; only the required phase may refuse the whole page.
+#[cfg(test)]
 async fn derived_reports<F, Fut, M, Media>(
-    mut reports: Vec<RunCandidate>,
+    reports: Vec<RunCandidate>,
     parent: crate::relationships::ParentRun,
     budget: Duration,
     read: F,
     recording: M,
 ) -> Result<Vec<RunCandidate>, ToolError>
 where
+    F: Fn(ArtifactId) -> Fut,
+    Fut: Future<Output = Result<RunInspection, ToolError>> + Send + 'static,
+    M: Fn(Value) -> Media,
+    Media: Future<Output = Option<RecordingAccess>> + Send + 'static,
+{
+    filtered_reports(
+        reports,
+        move |document| crate::relationships::derived_from(document, &parent),
+        budget,
+        read,
+        recording,
+    )
+    .await
+}
+
+async fn filtered_reports<F, Fut, M, Media, P>(
+    mut reports: Vec<RunCandidate>,
+    matches: P,
+    budget: Duration,
+    read: F,
+    recording: M,
+) -> Result<Vec<RunCandidate>, ToolError>
+where
+    P: Fn(&Value) -> bool,
     F: Fn(ArtifactId) -> Fut,
     Fut: Future<Output = Result<RunInspection, ToolError>> + Send + 'static,
     M: Fn(Value) -> Media,
@@ -352,7 +443,7 @@ where
                 "retained reports are unavailable or not readable by the caller",
             ));
         }
-        if !crate::relationships::derived_from(&inspection.document, &parent) {
+        if !matches(&inspection.document) {
             continue;
         }
         enrich_candidate(&mut reports[index], &inspection, true);
@@ -1091,5 +1182,144 @@ mod tests {
         ));
         assert!(!browser_exact(&json!({"unsafe":9007199254740992_u64})));
         assert!(!browser_exact(&json!({"unsafe":-9007199254740992_i64})));
+    }
+    fn model_fixture() -> (crate::api::ModelRunSource, Value) {
+        let scope = crate::api::ModelRunSource {
+            repository: "12".repeat(16).try_into().unwrap(),
+            revision: "ab".repeat(32).try_into().unwrap(),
+            path: "robots/selected/urdf/model.urdf".into(),
+            sha256: crate::admission::digest(b"synthetic model source"),
+        };
+        let source =
+            serde_json::json!({"repository":scope.repository,"revision":scope.revision,"path":"/"});
+        let asset = serde_json::json!({"logicalPath":"library/robots/selected/urdf/model.urdf","source":source,
+            "sourcePath":scope.path,"address":"synthetic-native-address","sha256":scope.sha256,"size":22});
+        let document = serde_json::json!({"inputs":{"project":source,"library":source,"files":[asset],"controllerSize":0},
+            "selection":{"robot":{"asset":asset}},"physical":{"mission":{"status":"failed"}}});
+        (scope, document)
+    }
+
+    #[test]
+    fn model_history_matches_only_actual_selected_native_source_and_admitted_bytes() {
+        let (scope, document) = model_fixture();
+        assert!(model_matches(&document, &scope));
+        for team in ["red", "blue"] {
+            let mut pair = document.clone();
+            pair["selection"] = serde_json::json!({"participants":{team:{"asset":document["selection"]["robot"]["asset"]}}});
+            assert!(model_matches(&pair, &scope));
+        }
+        for field in ["repository", "revision", "path", "sha256"] {
+            let mut other = serde_json::to_value(&scope).unwrap();
+            other[field] = serde_json::json!(match field {
+                "repository" => "34".repeat(16),
+                "revision" | "sha256" => "cd".repeat(32),
+                _ => "robots/another/urdf/model.urdf".into(),
+            });
+            let other = serde_json::from_value(other).unwrap();
+            assert!(!model_matches(&document, &other), "{field}");
+        }
+        let mut inventory = document.clone();
+        inventory["selection"] = serde_json::json!({});
+        assert!(!model_matches(&inventory, &scope));
+        let mut absent = document.clone();
+        absent["inputs"]["files"] = serde_json::json!([]);
+        assert!(!model_matches(&absent, &scope));
+        let mut wrong = document.clone();
+        wrong["selection"]["robot"]["asset"]["address"] = serde_json::json!("unadmitted");
+        assert!(!model_matches(&wrong, &scope));
+    }
+
+    #[tokio::test]
+    async fn model_scope_denial_and_changed_bytes_are_sanitized_before_membership() {
+        let (scope, _) = model_fixture();
+        authorize_model(&scope, || async { Ok(b"synthetic model source".to_vec()) })
+            .await
+            .unwrap();
+        for result in [
+            Err(anyhow::anyhow!("private provider credential details")),
+            Ok(b"changed".to_vec()),
+        ] {
+            let ToolError::Rejected(message) = authorize_model(&scope, || async { result })
+                .await
+                .unwrap_err()
+            else {
+                panic!("typed source refusal required")
+            };
+            assert_eq!(
+                message,
+                "selected model source is unavailable or not readable by the caller"
+            );
+        }
+        let mut invalid = scope;
+        invalid.path = "../private.urdf".into();
+        assert!(
+            authorize_model(&invalid, || async {
+                panic!("invalid scope must not read source")
+            })
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn model_page_keeps_failed_and_cancelled_selected_runs_when_optional_films_are_slow() {
+        let (scope, document) = model_fixture();
+        let rows = vec![candidate(&record()).unwrap()];
+        for status in ["failed", "cancelled"] {
+            let mut document = document.clone();
+            document["physical"]["mission"]["status"] = serde_json::json!(status);
+            let subject = document.clone();
+            let filter = scope.clone();
+            let result = filtered_reports(
+                rows.clone(),
+                move |document| model_matches(document, &filter),
+                Duration::from_millis(30),
+                move |id| {
+                    let document = subject.clone();
+                    async move {
+                        let mut report = derived_inspection(
+                            id,
+                            &crate::relationships::ParentRun {
+                                artifact: id,
+                                sha256: crate::admission::digest(b"fixture"),
+                            },
+                        );
+                        report.document = document;
+                        Ok(report)
+                    }
+                },
+                |_| async {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    None
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].outcome.as_deref(), Some(status));
+            assert!(!result[0].recording_available);
+        }
+    }
+
+    #[test]
+    fn optional_actual_selected_model_uses_retained_native_identity_without_revision_inference() {
+        let Ok(root) = std::env::var("SIM_SIDELINE_REPORT_DIR") else {
+            return;
+        };
+        let document: Value = serde_json::from_slice(
+            &std::fs::read(std::path::Path::new(&root).join("report.json")).unwrap(),
+        )
+        .unwrap();
+        let asset = &document["selection"]["participants"]["red"]["asset"];
+        let source = crate::api::ModelRunSource {
+            repository: serde_json::from_value(asset["source"]["repository"].clone()).unwrap(),
+            revision: serde_json::from_value(asset["source"]["revision"].clone()).unwrap(),
+            path: asset["sourcePath"].as_str().unwrap().into(),
+            sha256: serde_json::from_value(asset["sha256"].clone()).unwrap(),
+        };
+        assert!(model_matches(&document, &source));
+        let mut other = source;
+        other.revision = "ef".repeat(32).try_into().unwrap();
+        assert!(!model_matches(&document, &other));
     }
 }

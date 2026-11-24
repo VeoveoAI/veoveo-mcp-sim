@@ -1337,3 +1337,32 @@ clock label before asynchronous seeking/seeked events, which must preserve it.
 Aligned playback still pauses together when one recording ends; independent
 playback continues on healthy courts. Partial-access checks, media timestamps and
 the shared simulation scrubber keep their current semantics.
+
+## Browsing runs using one selected model
+
+A selected, independently readable frozen robot in Projects or saved review has a
+user-initiated Runs using this model action. Its scope is the native model source
+repository, immutable revision, repository-relative URDF path and SHA-256. The
+listing reauthorizes and verifies that exact source before reading any Artifact
+page, including every continuation. A refused, changed or unreadable source gives
+a generic error, not membership information. The action establishes neither a
+runnable binding nor controller fitness; the generic Repo gallery stays a source
+viewer and gains no Simulation status.
+
+Each click reads one normal caller-authorized Artifact page. Matches require that
+exact source identity in retained selection.robot.asset or either selected paired
+participant's asset, and agreement with the report's admitted inputs. A mounted
+library inventory, display name, matching digest at another revision or use of the
+same checkpoint alone does not match. Failed and cancelled runs retain their own
+outcome, recording marker and review link. Optional parentReport remains an AND
+filter. Required report resolution uses the existing bounded four-read phase and
+optional camera checks cannot discard a verified match. An unresolved required
+page fails without advancing its cursor. Empty pages with continuation explicitly
+offer the next page; exhaustion states only that no readable matches were found
+in the checked scope, never that no simulations exist globally.
+
+No history lookup runs until the user asks. Changing source/run/selection discards
+pending display results. Full-page review sends this intent through the existing
+Hub Simulation App link, where current caller source/report permissions are
+checked again. No new index, background traversal, source copy or qualification
+status is stored.

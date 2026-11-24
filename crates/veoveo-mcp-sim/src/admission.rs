@@ -928,6 +928,38 @@ impl Reader {
         })
     }
 
+    /// Reauthorize one exact model scope before exposing any run membership.
+    pub(crate) async fn model_runs_source(
+        &self,
+        model: &crate::api::ModelRunSource,
+    ) -> Result<Vec<u8>> {
+        safe_relative(&model.path)?;
+        ensure!(
+            model.path.to_ascii_lowercase().ends_with(".urdf"),
+            SourceUnavailable
+        );
+        let (headers, bytes) = self
+            .get(
+                self.route(
+                    &model.repository,
+                    "files",
+                    &format!("@{}", model.revision.as_str()),
+                    &model.path,
+                )?,
+                ReadPhase::File,
+                MAX_FILE_BYTES,
+            )
+            .await?;
+        ensure!(
+            headers
+                .get("lore-revision")
+                .and_then(|value| value.to_str().ok())
+                == Some(model.revision.as_str()),
+            SourceUnavailable
+        );
+        Ok(bytes)
+    }
+
     /// A source link is optional review data, never authority carried by an old report.
     pub(crate) async fn readable_source(&self, source: &SourceIdentity) -> Result<()> {
         if source.path != "/" {

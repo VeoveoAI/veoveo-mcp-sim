@@ -102,9 +102,12 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<ListRunsRequest, _, _>(
-            "Discover one caller-readable page of retained Sim reports through Artifact. Optional parentReport returns only explicitly derived runs after reauthorizing that parent. An empty page with nextCursor is not exhaustion. A historical Task ID is provenance, not an active handle.",
+            "Discover one caller-readable page of retained Sim reports through Artifact. Optional parentReport and exact model source filters are reauthorized on every page. An empty page with nextCursor is not exhaustion. A historical Task ID is provenance, not an active handle.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
-            |_, request, context| async move { crate::runs::list(request, context).await },
+            |domain, request, context| async move {
+                let reader = if request.model.is_some() { Some(domain.reader(&context)?) } else { None };
+                crate::runs::list(request, context, reader).await
+            },
         )
         .tool::<InspectRunRequest, _, _>(
             "Open a caller-readable retained Sim report, validate its producer and pinned replay contract, and inspect actual accepted observations and outcomes. Referenced outputs require their own access.",

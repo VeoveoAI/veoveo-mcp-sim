@@ -122,6 +122,19 @@ pub struct ListRunsRequest {
     /// One caller-authorized page of reports explicitly derived from this readable parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_report: Option<ArtifactId>,
+    /// Exact currently readable selected model source; selection, not library inventory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRunSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelRunSource {
+    pub repository: RepositoryId,
+    pub revision: Revision,
+    /// Repository-relative native URDF source path, independent of a mount name.
+    pub path: String,
+    pub sha256: Digest,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
