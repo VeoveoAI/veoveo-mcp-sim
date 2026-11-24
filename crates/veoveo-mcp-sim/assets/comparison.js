@@ -213,13 +213,28 @@ function renderComparison(){
  const facts=gridReview?['The native snapshot contains all four histories. Each recording requires its own current read access.']:comparisonProvenance(...projections);
  const grid=node('div',undefined,gridReview?'comparison-grid trial-grid':'comparison-grid'),panes=[],state={alignment:null,updating:false,driftSince:null};root.append(grid);
  const pauseAll=()=>panes.forEach(pane=>{if(pane.video&&!pane.video.paused){pane.programmaticPause=true;pane.video.pause()}});
- function clearAlignment(){state.alignment=null;state.driftSince=null;events.value='';slider.disabled=true;status.textContent='Independent clocks. Each player and native history can be inspected separately.'}
+ const playable=pane=>pane.video&&!pane.mediaFailed&&!pane.video.error&&!pane.holdingFinalFrame&&!pane.video.ended;
+ function updatePlaybackControls(){
+  const required=panes.filter(pane=>state.alignment?.sides[pane.index]);
+  play.disabled=required.length?!required.every(playable):!panes.some(playable);
+  if(required.some(pane=>pane.mediaFailed||pane.video?.error))slider.disabled=true;
+  pause.disabled=!panes.some(pane=>pane.video);
+ }
+ function recordingFailed(pane){
+  const coupled=!!state.alignment?.sides[pane.index];
+  pane.mediaFailed=true;pane.retrying=false;pane.holdingFinalFrame=false;clearTimeout(pane.stallTimer);
+  if(coupled){pauseAll();clearAlignment();status.textContent='A required recording could not play. Aligned playback was paused. Retry that recording and align again, or use independent controls.'}
+  else{if(pane.video&&!pane.video.paused){pane.programmaticPause=true;pane.video.pause()}status.textContent=state.alignment?'A recording outside the alignment could not play. Aligned recordings can continue.':'A recording could not play. Other independent recordings can continue.'}
+  pane.clock.textContent='Recording unavailable. Current report and member access are checked on every media request.';
+  pane.retry.hidden=false;pane.retry.disabled=false;updatePlaybackControls();
+ }
+ function clearAlignment(){state.alignment=null;state.driftSince=null;events.value='';slider.disabled=true;status.textContent='Independent clocks. Each player and native history can be inspected separately.';updatePlaybackControls()}
  function refreshRange(){
   const range=sharedMediaRange(state.alignment,panes.map(pane=>pane.video?.duration));
   slider.disabled=!range;if(range){slider.min=String(range.minimum);slider.max=String(range.maximum);slider.value='0';elapsed.textContent='0.00 s'}
  }
  function seek(pane,cue){
-  if(!pane.video||!cue||cue.videoTimeSeconds===null)return;
+  if(!pane.video||pane.mediaFailed||!cue||cue.videoTimeSeconds===null)return;
   pane.holdingFinalFrame=false;
   const apply=()=>{pane.programmaticSeek=cue.videoTimeSeconds;pane.video.currentTime=cue.videoTimeSeconds};
   if(pane.video.readyState>=1)apply();else pane.video.addEventListener('loadedmetadata',apply,{once:true});
@@ -238,7 +253,7 @@ function renderComparison(){
   pane.lastPoint=event.point;const url=new URL(location.href);url.searchParams.set(gridReview?'point':pane.index===0?'point':'comparePoint',event.point);if(gridReview)url.searchParams.set('trial',comparisonMission(pane.projection).trialId);window.history.replaceState(null,'',url);
  }
  for(const [index,projection]of projections.entries()){
-  const pane={projection,index,video:null,clock:null,history:null,holdingFinalFrame:false,programmaticSeek:null,programmaticPause:false,stallTimer:null};panes.push(pane);
+  const pane={projection,index,video:null,clock:null,history:null,mediaFailed:false,retrying:false,retry:null,holdingFinalFrame:false,programmaticSeek:null,programmaticPause:false,stallTimer:null};panes.push(pane);
   const section=node('section',undefined,'comparison-pane');grid.append(section);
   if(projection?.unavailable||!projection?.report){section.append(node('h2','Run unavailable'),node('p','This report is unavailable or not readable by the current caller.','muted'));continue}
   const report=projection.report,r=report.document,m=comparisonMission(projection),selection=projection.assets?.selection;
@@ -256,15 +271,21 @@ function renderComparison(){
   pane.clock=node('p','Independent media clock.','comparison-clock');
   if(projection.media?.video){
    const video=node('video');video.controls=true;video.preload='metadata';video.src=projection.media.video;video.setAttribute('aria-label',gridReview?m.trialId+' recording':(index===0?'First':'Second')+' run recording');section.append(video);pane.video=video;
-   video.addEventListener('loadedmetadata',refreshRange);
-   video.addEventListener('seeking',()=>{if(state.alignment&&(pane.programmaticSeek===null||Math.abs(video.currentTime-pane.programmaticSeek)>.002))clearAlignment();const last=projection.media?.frames?.at(-1);if(gridReview&&pane.holdingFinalFrame&&last&&video.currentTime<last[1]){pane.holdingFinalFrame=false;pane.clock.textContent='Independent media clock.'}});
+   const retry=node('button','Retry recording');retry.hidden=true;retry.setAttribute('aria-label','Retry '+(gridReview?m.trialId:index===0?'first run':'second run')+' recording');section.append(retry);pane.retry=retry;
+   retry.onclick=()=>{
+    if(state.alignment?.sides[index]){pauseAll();clearAlignment()}
+    pane.retrying=true;retry.disabled=true;pane.clock.textContent='Reloading the same recording. Playback stays paused until you choose Play.';
+    try{video.load()}catch{recordingFailed(pane)}
+   };
+   video.addEventListener('loadedmetadata',()=>{if(pane.retrying){pane.retrying=false;pane.mediaFailed=false;retry.hidden=true;retry.disabled=false;pane.clock.textContent='Recording reloaded. Use play to continue.'}refreshRange();updatePlaybackControls()});
+   video.addEventListener('seeking',()=>{if(state.alignment?.sides[index]&&(pane.programmaticSeek===null||Math.abs(video.currentTime-pane.programmaticSeek)>.002))clearAlignment();const last=projection.media?.frames?.at(-1);if(gridReview&&pane.holdingFinalFrame&&last&&video.currentTime<last[1]){pane.holdingFinalFrame=false;pane.clock.textContent='Independent media clock.'}updatePlaybackControls()});
    video.addEventListener('seeked',()=>{pane.programmaticSeek=null});
-   video.addEventListener('ratechange',()=>{if(state.alignment)clearAlignment()});
-   video.addEventListener('pause',()=>{if(pane.programmaticPause){pane.programmaticPause=false;return}if(state.alignment&&!video.ended)clearAlignment()});
-   const stalled=()=>{clearTimeout(pane.stallTimer);if(state.alignment)pane.stallTimer=setTimeout(()=>{if(state.alignment&&video.readyState<3){pauseAll();status.textContent='A recording stalled. The aligned players were paused. Align again or continue with independent controls.'}},1500)};
+   video.addEventListener('ratechange',()=>{if(state.alignment?.sides[index])clearAlignment()});
+   video.addEventListener('pause',()=>{if(pane.programmaticPause){pane.programmaticPause=false;return}if(state.alignment?.sides[index]&&!video.ended)clearAlignment()});
+   const stalled=()=>{clearTimeout(pane.stallTimer);if(state.alignment?.sides[index])pane.stallTimer=setTimeout(()=>{if(state.alignment?.sides[index]&&video.readyState<3){pauseAll();status.textContent='A recording stalled. The aligned players were paused. Align again or continue with independent controls.'}},1500)};
    video.addEventListener('waiting',stalled);video.addEventListener('stalled',stalled);video.addEventListener('playing',()=>clearTimeout(pane.stallTimer));
-   video.addEventListener('error',()=>{pauseAll();clearAlignment();pane.holdingFinalFrame=false;pane.clock.textContent='Recording unavailable. Current report and member access are checked on every media request.'});
-   video.addEventListener('ended',()=>{if(gridReview){const last=projection.media?.frames?.at(-1),position=last?recordedGridPosition(projection,last[0]+1):null;if(position){seek(pane,position.cue);frameHistory(pane,position.cue);pane.holdingFinalFrame=true;pane.clock.textContent=recordedGridEndLabel(position)}}if(state.alignment){pauseAll();status.textContent='One recording ended. Use the individual controls to review any remaining footage.'}});
+   video.addEventListener('error',()=>recordingFailed(pane));
+   video.addEventListener('ended',()=>{if(gridReview){const last=projection.media?.frames?.at(-1),position=last?recordedGridPosition(projection,last[0]+1):null;if(position){seek(pane,position.cue);frameHistory(pane,position.cue);pane.holdingFinalFrame=true;pane.clock.textContent=recordedGridEndLabel(position)}}if(state.alignment?.sides[index]){pauseAll();status.textContent='One recording ended. Use the individual controls to review any remaining footage.'}updatePlaybackControls()});
    video.addEventListener('timeupdate',()=>{if(state.alignment&&!state.updating){const reference=state.alignment.sides.findIndex(Boolean);if(index!==reference)return;const relative=video.currentTime-state.alignment.sides[index].cue.videoTimeSeconds;slider.value=String(relative);elapsed.textContent=relative.toFixed(2)+' s'}});
   }else{if(projection.pointUnavailable)section.append(node('p','The requested native point could not be opened. No recording frame was selected. Other trial evidence remains available.','source-note'));else if(projection.semanticOnly)section.append(node('p','This native branch has no matching retained recording. Its semantic history remains inspectable.','source-note'));const visual=sceneContext(m,selection);section.append(visual)}
   section.append(pane.clock,node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),node('p',describeRun(m,m?.trialId?{...selection,participants:r.selection?.participants}:selection),'comparison-narrative'));
@@ -301,29 +322,37 @@ function renderComparison(){
    for(const pane of panes){
     const position=recordedGridPosition(pane.projection,step),cue=position?.cue;
     if(!cue||!pane.video){pane.holdingFinalFrame=false;pane.clock.textContent='No readable recorded frame is available at this simulation step.';continue}
+    if(pane.mediaFailed){frameHistory(pane,cue);continue}
     if(!observed||cue.observedPhysicsStep>observed.observedPhysicsStep)observed=cue;seek(pane,cue);
     if(position.held){pane.holdingFinalFrame=true;pane.clock.textContent=recordedGridEndLabel(position);}
     frameHistory(pane,cue);
    }
+   updatePlaybackControls();
    readout.textContent=observed?`${observed.observedTimeSeconds.toFixed(3)} simulated s · requested step ${step}`:'Frame unavailable';
    status.textContent='Players were positioned using their retained frame maps. Playback clocks remain independent until a native event is aligned.';
   };
   label.append(clock,readout);root.append(label);
  }
- play.disabled=!panes.some(pane=>pane.video);pause.disabled=play.disabled;
- play.onclick=()=>{Promise.all(panes.filter(pane=>pane.video&&(!state.alignment||state.alignment.sides[pane.index])).map(pane=>pane.video.play())).catch(()=>{pauseAll();status.textContent='A recording could not play. Inspect its current access or use the available player independently.'})};
+ updatePlaybackControls();
+ play.onclick=()=>{
+  const required=panes.filter(pane=>state.alignment?.sides[pane.index]);
+  if(required.length&&!required.every(playable)){status.textContent='A required recording is not ready. Retry it or choose independent clocks.';return Promise.resolve()}
+  return Promise.all(panes.filter(pane=>playable(pane)&&(!state.alignment||state.alignment.sides[pane.index])).map(async pane=>{
+   try{await pane.video.play()}catch(error){if(error?.name==='AbortError'&&pane.video.paused&&!pane.video.error)return;recordingFailed(pane)}
+  }));
+ };
  pause.onclick=pauseAll;
  events.onchange=()=>{
   pauseAll();const selected=shared.find(event=>event.id===events.value);
   if(!selected){clearAlignment();return}
   state.alignment=selected.seekable?selected:null;
   for(const pane of panes){const event=selected.sides[pane.index];if(!event)continue;if(selected.seekable)seek(pane,event.cue);if(pane.historyMounted)window.SimNativeHistory.choose(pane.history,event.step);else pane.pendingStep=event.step}
-  refreshRange();status.textContent=selected.seekable?'Aligned to '+selected.rate+'. Relative controls use media seconds; captured simulation steps are listed for each run.':'Selected '+selected.rate+' in both native histories. No verified frame mapping is available for both sides; playback clocks remain independent.';
+  refreshRange();updatePlaybackControls();status.textContent=selected.seekable?'Aligned to '+selected.rate+'. Relative controls use media seconds; captured simulation steps are listed for each run.':'Selected '+selected.rate+' in both native histories. No verified frame mapping is available for both sides; playback clocks remain independent.';
  };
  slider.oninput=()=>{
   if(!state.alignment)return;const relative=Number(slider.value);state.updating=true;
-  for(const pane of panes){const side=state.alignment.sides[pane.index];if(!side)continue;const anchor=side.cue.videoTimeSeconds;if(pane.video){if(pane.holdingFinalFrame){pane.holdingFinalFrame=false;pane.clock.textContent=compareBoundary(side.cue)}pane.programmaticSeek=anchor+relative;pane.video.currentTime=anchor+relative}}
-  elapsed.textContent=relative.toFixed(2)+' s';state.updating=false;
+  for(const pane of panes){const side=state.alignment.sides[pane.index];if(!side)continue;const anchor=side.cue.videoTimeSeconds;if(pane.video&&!pane.mediaFailed){if(pane.holdingFinalFrame){pane.holdingFinalFrame=false;pane.clock.textContent=compareBoundary(side.cue)}pane.programmaticSeek=anchor+relative;pane.video.currentTime=anchor+relative}}
+  elapsed.textContent=relative.toFixed(2)+' s';state.updating=false;updatePlaybackControls();
  };
  const driftMonitor=setInterval(()=>{
   if(!state.alignment||panes.some(pane=>state.alignment.sides[pane.index]&&(!pane.video||pane.video.paused||pane.video.seeking))){state.driftSince=null;return}

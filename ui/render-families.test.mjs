@@ -24,6 +24,7 @@ class Element {
   scrollIntoView() { this.scrollCalls++; }
   play() { this.paused = false; return Promise.resolve(); }
   pause() { this.paused = true; }
+  load() { this.loadCalls=(this.loadCalls||0)+1;this.paused=true;this.error=null;this.readyState=0;this.currentTime=0;this.ended=false; }
   querySelectorAll(selector) {
     const matches = element => selector.startsWith('.') ? element.className?.split(' ').includes(selector.slice(1)) : element.tagName === selector;
     const all = [];
@@ -32,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -104,6 +105,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     assets:{...assets,trial:trial.trialId},history:{...history,point:`native-${trial.trialId}:2`,recordedPoint:`native-${trial.trialId}:2`,ancestors:[`native-${trial.trialId}:0`,`native-${trial.trialId}:1`,`native-${trial.trialId}:2`]},
     media:{...bootstrap.media,video:movie(index),frames:[[0,0],[400,2]],cues:[{sequence:1,round:0,observedPhysicsStep:400,observedTimeSeconds:2,capturedPhysicsStep:400,capturedTimeSeconds:2,videoTimeSeconds:2,startFrame:{observedPhysicsStep:0,observedTimeSeconds:0,capturedPhysicsStep:0,capturedTimeSeconds:0,videoTimeSeconds:0}}]},focusNativeStep:index===2?1:0}));
   }
+  if(withoutTrialHistory!==null&&bootstrap.trialsGrid)bootstrap.trialsGrid[withoutTrialHistory].history=null;
   if(unequalGrid&&bootstrap.trialsGrid){
    const first=bootstrap.trialsGrid[0];
    mission.trials[0].observations[0].physical.endPhysicsStep=1;
@@ -1048,4 +1050,91 @@ test('denied paired enrichment preserves only readable retained role labels whil
  const ordinary=fixture('motion',{ownOrigin:false,listing:[{report:'fixture-report',scenario:'scenarios/locomotion.json',participant:'Unitree Go2',outcome:'completed'}]});await settle();
  const single=ordinary.ids.get('reports').querySelector('strong').textContent;
  assert.match(single,/Unitree Go2 · Open Court · Locomotion/);assert.doesNotMatch(single,/Red:|Blue:/);
+});
+
+const groupPlay=app=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Play available recordings');
+const comparisonPanes=app=>app.ids.get('inspection').querySelectorAll('.comparison-pane');
+const retryRecording=pane=>pane.querySelectorAll('button').find(button=>button.textContent==='Retry recording');
+function alignRecordedChoice(app){
+ const events=app.ids.get('inspection').querySelectorAll('select').find(element=>element.attributes['aria-label']==='Shared native semantic event');
+ const choice=events.children.find(option=>option.textContent.includes('choose/red/tag')&&!option.textContent.includes('semantic only'));
+ assert(choice);events.value=choice.value;events.onchange();return events;
+}
+test('one rejected independent play leaves healthy grid recordings playing and group Play skips the failed tile',async()=>{
+ const app=fixture('game',{grid:true});await settle();
+ const panes=comparisonPanes(app),videos=panes.map(pane=>pane.querySelector('video'));let attempts=0;
+ videos[1].play=()=>{attempts++;return Promise.reject(new Error('synthetic play rejection, not a native transport diagnosis'))};
+ await groupPlay(app).onclick();await settle();
+ assert.equal(attempts,1);assert.equal(videos[1].paused,true);
+ for(const index of [0,2,3])assert.equal(videos[index].paused,false);
+ assert.equal(retryRecording(panes[1]).hidden,false);
+ assert.match(panes[1].querySelector('.comparison-clock').textContent,/Recording unavailable/);
+ assert.match(app.ids.get('inspection').querySelector('.comparison-status').textContent,/Other independent recordings can continue/);
+ await groupPlay(app).onclick();assert.equal(attempts,1,'a group Play is not an implicit retry');
+ for(const index of [0,2,3])assert.equal(videos[index].paused,false);
+});
+test('native media error stops only its independent tile; explicit retry reloads the same route and stays paused',async()=>{
+ const app=fixture('game',{grid:true});await settle();
+ const panes=comparisonPanes(app),videos=panes.map(pane=>pane.querySelector('video')),failed=videos[2],route=failed.src;
+ await groupPlay(app).onclick();
+ failed.error={code:2};failed.emit('error');
+ assert.equal(failed.paused,true);for(const index of [0,1,3])assert.equal(videos[index].paused,false);
+ const retry=retryRecording(panes[2]);assert.equal(retry.hidden,false);retry.onclick();
+ assert.equal(failed.loadCalls,1);assert.equal(failed.src,route);assert.equal(retry.disabled,true);assert.equal(failed.paused,true);
+ failed.readyState=1;failed.emit('loadedmetadata');
+ assert.equal(retry.hidden,true);assert.equal(failed.paused,true,'metadata success never starts playback');
+ assert.match(panes[2].querySelector('.comparison-clock').textContent,/Recording reloaded/);
+ await groupPlay(app).onclick();assert(videos.every(video=>video.paused===false));
+});
+test('a denied retry stays explicit and never creates a player or retry route for withheld media',async()=>{
+ const app=fixture('game',{grid:true,unequalGrid:true});await settle();
+ const panes=comparisonPanes(app),failed=panes[1].querySelector('video'),healthy=panes[0].querySelector('video');
+ await groupPlay(app).onclick();failed.error={code:4};failed.emit('error');
+ const retry=retryRecording(panes[1]);retry.onclick();failed.error={code:4};failed.emit('error');await settle();
+ assert.equal(failed.loadCalls,1,'no automatic retry on persistent media refusal');
+ assert.equal(retry.hidden,false);assert.equal(retry.disabled,false);assert.equal(healthy.paused,false);
+ assert.equal(panes[3].querySelector('video'),null);assert.equal(retryRecording(panes[3]),undefined);
+ assert.match(panes[1].querySelector('.comparison-clock').textContent,/Current report and member access/);
+});
+test('a rejected play in an explicit native-event alignment pauses the coupled group without marking healthy siblings failed',async()=>{
+ const app=fixture('game',{grid:true,nativeHeads:true,mappedChoices:true});await settle();
+ const panes=comparisonPanes(app),videos=panes.map(pane=>pane.querySelector('video')),events=alignRecordedChoice(app);
+ videos[1].play=()=>Promise.reject(new Error('synthetic aligned play rejection'));
+ await groupPlay(app).onclick();await settle();
+ assert(videos.every(video=>video.paused));assert.equal(events.value,'');
+ assert.match(app.ids.get('inspection').querySelector('.comparison-status').textContent,/Aligned playback was paused/);
+ assert.equal(retryRecording(panes[1]).hidden,false);
+ for(const index of [0,2,3])assert.equal(retryRecording(panes[index]).hidden,true);
+ await groupPlay(app).onclick();for(const index of [0,2,3])assert.equal(videos[index].paused,false);
+});
+test('native media failure during aligned playback pauses peers and failed required media cannot be silently skipped',async()=>{
+ const app=fixture('game',{grid:true,nativeHeads:true,mappedChoices:true});await settle();
+ const panes=comparisonPanes(app),videos=panes.map(pane=>pane.querySelector('video'));alignRecordedChoice(app);
+ await groupPlay(app).onclick();videos[0].error={code:2};videos[0].emit('error');
+ assert(videos.every(video=>video.paused));
+ alignRecordedChoice(app);assert.equal(groupPlay(app).disabled,true);
+ const relative=app.ids.get('inspection').querySelectorAll('input').find(element=>element.attributes['aria-label']==='Seek both recordings relative to selected event');
+ assert.equal(relative.disabled,true);await groupPlay(app).onclick();assert(videos.every(video=>video.paused));
+ const route=videos[0].src;retryRecording(panes[0]).onclick();assert.equal(videos[0].src,route);assert.equal(videos[0].loadCalls,1);
+ videos[0].readyState=1;videos[0].emit('loadedmetadata');assert.equal(groupPlay(app).disabled,false);
+ assert(videos.every(video=>video.paused));
+});
+test('independent group Play preserves mapped held endpoints until the user seeks back',async()=>{
+ const app=fixture('game',{grid:true,unequalGrid:true});await settle();
+ const panes=comparisonPanes(app),ended=panes[0].querySelector('video'),healthy=panes[1].querySelector('video');
+ ended.currentTime=.1;ended.ended=true;ended.emit('ended');await groupPlay(app).onclick();
+ assert.equal(ended.currentTime,.05);assert.equal(ended.paused,true);assert.equal(healthy.paused,false);
+ ended.currentTime=0;ended.ended=false;ended.emit('seeking');await groupPlay(app).onclick();
+ assert.equal(ended.paused,false);assert.equal(ended.currentTime,0);
+});
+
+test('an independently playing tile outside a valid alignment cannot pause the aligned recordings when it fails',async()=>{
+ const app=fixture('game',{grid:true,nativeHeads:true,mappedChoices:true,withoutTrialHistory:2});await settle();
+ const panes=comparisonPanes(app),videos=panes.map(pane=>pane.querySelector('video')),events=alignRecordedChoice(app),id=events.value;
+ await groupPlay(app).onclick();assert.equal(videos[2].paused,true);
+ await videos[2].play();videos[2].error={code:2};videos[2].emit('error');
+ queueMicrotask(()=>videos[2].emit('pause'));await settle();
+ retryRecording(panes[2]).onclick();videos[2].emit('ratechange');videos[2].emit('seeking');
+ assert.equal(videos[2].paused,true);for(const index of [0,1,3])assert.equal(videos[index].paused,false);
+ assert.equal(events.value,id);assert.match(app.ids.get('inspection').querySelector('.comparison-status').textContent,/Aligned recordings can continue/);
 });

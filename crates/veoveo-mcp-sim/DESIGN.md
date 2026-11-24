@@ -930,6 +930,16 @@ continue to come from Engine::ancestor. Two panes maintain independent media
 clocks until a reader explicitly aligns a shared literal/occurrence. Existing
 stall, drift, manual-seek and current-range authorization safeguards apply.
 
+In independent playback, a rejected play or native media error pauses only that
+player. Group Play starts the currently eligible recordings and leaves failed or
+held terminal tiles alone. An error in a player required by an explicit shared
+event pauses the coupled playback and clears that alignment. A failed player has
+an explicit Retry recording control that reloads its unchanged caller-checked
+media route, stays paused and becomes eligible after native metadata loads.
+There are no automatic reloads or retries. A projection without readable media
+gets neither a player nor a retry route. Retained histories and frame maps remain
+inspectable independently of a transport failure.
+
 Shared trial indices alone establish no experimental equivalence. The view shows
 actual seeds and established source/controller/runtime facts separately. Early
 batch interruption remains distinct from an individual participant's observed
