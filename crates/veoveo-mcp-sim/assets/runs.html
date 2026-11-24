@@ -862,7 +862,8 @@ function projectBrowser() {
   state.inspection=data;review.replaceChildren();
   const header = node('div',undefined,'hero'), title = node('div');
   title.append(node('div',project?.name || 'Selected project','eyebrow'),node('h1',first.missionName));
-  const robots = Object.entries(data.selections).map(([team,selection]) => (team === 'robot' ? '' : human(team)+': ')+selection.robot.name);
+  const teams=data.control==='virtual_tag'?['red','blue']:Object.keys(data.selections);
+  const robots = teams.map(team => (team === 'robot' ? '' : human(team)+': ')+(data.selections[team]?.robot.name||'source details unavailable'));
   title.append(node('p',[...robots,first.scene?.name || (first.nativeEnvironment ? 'Native Flat terrain' : null)].filter(Boolean).join(' · '),'run-identity'));
   header.append(title);const pinnedUrl=definitionUrl(data.source);if(pinnedUrl)header.append(link('Open this pinned definition ↗',pinnedUrl));review.append(header,node('p','Pinned simulation definition · '+(state.branch||'revision '+data.source.revision.slice(0,12)),'source-note'));
   if(data.control === 'train_velocity') {
@@ -870,7 +871,7 @@ function projectBrowser() {
    start.onclick = () => { mode(false); runAgain(scenarioRequest(data.source)); }; review.append(start);
   } else review.append(node('p',data.control === 'virtual_tag' ? 'A run requires two controller Artifacts and their independently readable locomotion evidence.' : 'A run requires an authorized controller Artifact and its SHA-256. Related runs below retain their own launch bindings.','muted'));
   const visuals = node('div',undefined,'visuals');
-  for(const [team,selection] of Object.entries(data.selections)){const model=robotContext(selection,true,team);if(team!=='robot')model.prepend(node('h3',human(team)+' participant'));visuals.append(model)}
+  for(const team of teams){const selection=data.selections[team],model=selection?robotContext(selection,true,team):node('section',undefined,'robot-context');if(team!=='robot')model.prepend(node('h3',human(team)+' participant'));if(!selection)model.append(node('p','Robot source details are unavailable for this request. Refresh this pinned definition to check current access.','source-note'));visuals.append(model)}
   if(Object.keys(data.selections).length === 1) visuals.append(sourceScene(first));
   review.append(visuals);
   if(Object.keys(data.selections).length > 1) review.append(sourceScene(first));

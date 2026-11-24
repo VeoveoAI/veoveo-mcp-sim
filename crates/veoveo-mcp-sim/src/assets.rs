@@ -12,10 +12,12 @@ use rmcp::{RoleServer, service::RequestContext};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, time::Duration};
+use tokio::time::Instant;
 
 /// One caller request owns this projection. It is never reused across requests.
 pub(crate) struct SourceProjection<'a> {
     reader: &'a Reader,
+    deadline: Instant,
     artifacts: &'a ArtifactClient,
     scene: tokio::sync::OnceCell<ScenePreview>,
     governing: tokio::sync::OnceCell<GoverningPreview>,
@@ -31,61 +33,60 @@ struct ScenePreview {
 
 impl<'a> SourceProjection<'a> {
     pub(crate) fn new(reader: &'a Reader, artifacts: &'a ArtifactClient) -> Self {
+        Self::before(reader, artifacts, Instant::now() + Duration::from_secs(30))
+    }
+
+    pub(crate) fn before(
+        reader: &'a Reader,
+        artifacts: &'a ArtifactClient,
+        deadline: Instant,
+    ) -> Self {
         Self {
             reader,
+            deadline,
             artifacts,
             scene: tokio::sync::OnceCell::new(),
             governing: tokio::sync::OnceCell::new(),
         }
     }
 
-    async fn governing(&self, files: &[InputFile], package: &str) -> GoverningResult {
+    async fn governing(&self, files: &[InputFile], package: &str, role: &str) -> GoverningResult {
         // Validate the selected closure before sharing either its links or failure.
-        let inputs =
-            governing_inputs(files, package).map_err(|_| GoverningUnavailable::Unreadable)?;
-        let binding =
-            governing_binding(&inputs, package).map_err(|_| GoverningUnavailable::Unreadable)?;
-        shared_governing(&self.governing, &binding, || {
+        let unavailable = |error: anyhow::Error| {
+            log_source_failure(role, "governing-binding", &error);
+            GoverningUnavailable::Unreadable
+        };
+        let inputs = governing_inputs(files, package).map_err(unavailable)?;
+        let binding = governing_binding(&inputs, package).map_err(unavailable)?;
+        shared_governing(self.deadline, role, &self.governing, &binding, || {
             governing_mission(self.reader, &inputs, package)
         })
         .await
     }
 
-    async fn scene(&self, input: &InputFile, files: &[InputFile]) -> Result<ScenePreview> {
-        // Bind the shared result to the entire immutable composition closure.
+    async fn scene(
+        &self,
+        input: &InputFile,
+        files: &[InputFile],
+        role: &str,
+    ) -> Result<ScenePreview> {
         let binding = crate::admission::digest(&serde_json::to_vec(&(input, files))?);
         shared_scene(&self.scene, &binding, || async {
-            let mut asset = reference(input).ok();
-            let mut issues = Vec::new();
-            let verified = self.reader.verified_input(input).await
-                .is_ok_and(|bytes| !bytes.is_empty());
-            let picture = if verified {
-                if let Some(asset) = asset.as_mut() {
-                    let preview = tokio::time::timeout(
-                        Duration::from_secs(8),
-                        scene_presentation(self.reader, self.artifacts, input, files, asset),
-                    ).await;
-                    match preview {
-                        Ok(Ok(picture)) => picture,
-                        _ => {
-                            issues.push("The native stage preview is unavailable for this request. Verified source links remain usable.".into());
-                            None
-                        }
-                    }
+            let mut preview = ScenePreview { binding: binding.clone(), asset: None, picture: None, issues: Vec::new() };
+            let result = bounded_source(optional_deadline(self.deadline), role, "scene", async {
+                ensure!(!self.reader.verified_input(input).await?.is_empty(), "scene source is empty");
+                preview.asset = Some(reference(input)?);
+                preview.picture = scene_presentation(self.reader, self.artifacts, input, files, preview.asset.as_mut().expect("verified scene")).await?;
+                Ok(())
+            }).await;
+            if result.is_err() {
+                preview.issues.push(if preview.asset.is_some() {
+                    "The native stage preview is unavailable for this request. Verified source links remain usable."
                 } else {
-                    None
-                }
-            } else {
-                asset = None;
-                issues.push("The selected scene is unavailable for this request. Readable model and governing source remain usable.".into());
-                None
-            };
-            ScenePreview {
-                binding: binding.clone(),
-                asset,
-                picture,
-                issues,
+                    "The selected scene is unavailable for this request. Readable model and governing source remain usable."
+                }.into());
             }
+            preview
         }).await
     }
 }
@@ -105,7 +106,7 @@ impl GoverningUnavailable {
                 "The governing mission source could not be read and verified for this request."
             }
             Self::TimedOut => {
-                "The source context did not finish for this request. Retry assets to check current access."
+                "The governing mission source did not finish for this request. Retry assets to check current access."
             }
         }
     }
@@ -116,17 +117,74 @@ struct GoverningPreview {
     result: GoverningResult,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("source projection deadline exceeded")]
+struct SourceDeadline;
+
+pub(crate) fn optional_deadline(deadline: Instant) -> Instant {
+    deadline.min(Instant::now() + Duration::from_secs(8))
+}
+
+fn source_failure(error: &anyhow::Error) -> (&'static str, Option<i32>, Option<u16>) {
+    if error.is::<SourceDeadline>() {
+        return ("deadline", None, None);
+    }
+    if let Some(veoveo_hub_sdk::client::CallError::Rejected { code, .. }) = error.downcast_ref() {
+        return ("native_rejected", Some(*code), None);
+    }
+    if let Some(error) = error.downcast_ref::<reqwest::Error>() {
+        return (
+            "http_transport",
+            None,
+            error.status().map(|status| status.as_u16()),
+        );
+    }
+    ("unavailable", None, None)
+}
+
+fn log_source_failure(role: &str, phase: &'static str, error: &anyhow::Error) {
+    let (failure_class, rpc_code, http_status) = source_failure(error);
+    tracing::info!(role, phase, failure_class, rpc_code=?rpc_code, http_status=?http_status, "source context unavailable");
+}
+
+pub(crate) async fn bounded_source<T>(
+    deadline: Instant,
+    role: &str,
+    phase: &'static str,
+    future: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let result = if deadline <= Instant::now() {
+        Err(SourceDeadline.into())
+    } else {
+        tokio::time::timeout_at(deadline, future)
+            .await
+            .unwrap_or_else(|_| Err(SourceDeadline.into()))
+    };
+    if let Err(error) = &result {
+        log_source_failure(role, phase, error);
+    }
+    result
+}
+
 async fn bounded_governing(
+    deadline: Instant,
+    role: &str,
     future: impl Future<Output = Result<GoverningMission>>,
 ) -> GoverningResult {
-    match tokio::time::timeout(Duration::from_secs(8), future).await {
-        Ok(Ok(mission)) => Ok(mission),
-        Ok(Err(_)) => Err(GoverningUnavailable::Unreadable),
-        Err(_) => Err(GoverningUnavailable::TimedOut),
-    }
+    bounded_source(optional_deadline(deadline), role, "governing", future)
+        .await
+        .map_err(|error| {
+            if error.is::<SourceDeadline>() {
+                GoverningUnavailable::TimedOut
+            } else {
+                GoverningUnavailable::Unreadable
+            }
+        })
 }
 
 async fn shared_governing<F, Fut>(
+    deadline: Instant,
+    role: &str,
     cell: &tokio::sync::OnceCell<GoverningPreview>,
     binding: &crate::api::Digest,
     initialize: F,
@@ -139,7 +197,7 @@ where
         .get_or_init(|| async {
             GoverningPreview {
                 binding: binding.clone(),
-                result: bounded_governing(initialize()).await,
+                result: bounded_governing(deadline, role, initialize()).await,
             }
         })
         .await;
@@ -148,7 +206,7 @@ where
     } else {
         // At most two selected roles share this request. A distinct package gets
         // its own current-caller verification instead of another cached entry.
-        bounded_governing(initialize()).await
+        bounded_governing(deadline, role, initialize()).await
     }
 }
 
@@ -172,13 +230,13 @@ where
 #[derive(Debug, thiserror::Error)]
 #[error("asset source phase failed")]
 struct SelectionPhase(&'static str);
-fn failure_phase(error: &anyhow::Error) -> &'static str {
+pub(crate) fn failure_phase(error: &anyhow::Error) -> &'static str {
     error
         .downcast_ref::<SelectionPhase>()
         .map(|phase| phase.0)
         .unwrap_or("binding")
 }
-fn source_message(phase: &str) -> String {
+pub(crate) fn source_message(phase: &str) -> String {
     let component = match phase {
         "scenario" => "The scenario source",
         "robot" => "The robot source",
@@ -329,10 +387,7 @@ pub(crate) async fn inspect_report_trial(
         .and_then(|id| serde_json::from_value::<ArtifactId>(id).ok());
     let projection = SourceProjection::new(&reader, artifacts);
     let (selection, controller, video, checkpoint, blue, related_runs, library) = tokio::join!(
-        tokio::time::timeout(
-            Duration::from_secs(30),
-            selected(&report.document, &projection, None)
-        ),
+        selected(&report.document, &projection, None),
         async {
             if let Some(id) = controller {
                 artifact_link(artifacts, id, None).await.ok()
@@ -360,13 +415,7 @@ pub(crate) async fn inspect_report_trial(
         },
         async {
             if trial_index.is_some() {
-                Some(
-                    tokio::time::timeout(
-                        Duration::from_secs(30),
-                        selected(&report.document, &projection, Some("blue")),
-                    )
-                    .await,
-                )
+                Some(selected(&report.document, &projection, Some("blue")).await)
             } else {
                 None
             }
@@ -409,8 +458,7 @@ pub(crate) async fn inspect_report_trial(
     })
 }
 
-type SelectionResult =
-    std::result::Result<Result<(VerifiedRunSelection, Vec<String>)>, tokio::time::error::Elapsed>;
+pub(crate) type SelectionResult = Result<(VerifiedRunSelection, Vec<String>)>;
 
 fn retain_participant(
     role: &str,
@@ -443,21 +491,14 @@ fn retain_participant(
 
 fn selection_outcome(result: SelectionResult) -> (Option<VerifiedRunSelection>, Option<String>) {
     match result {
-        Ok(Ok((selection, issues))) => (
+        Ok((selection, issues)) => (
             Some(selection),
             (!issues.is_empty()).then(|| issues.join(" ")),
         ),
-        Ok(Err(error)) => {
+        Err(error) => {
             let phase = failure_phase(&error);
             tracing::warn!(phase, "run asset source projection failed");
             (None, Some(source_message(phase)))
-        }
-        Err(_) => {
-            tracing::warn!(
-                phase = "source-projection",
-                "run asset read exceeded its request bound"
-            );
-            (None, Some("Asset reads did not finish for this request. Retry assets at the same recorded revision.".into()))
         }
     }
 }
@@ -554,6 +595,7 @@ pub(crate) async fn selected_source(
 ) -> Result<(VerifiedRunSelection, Vec<String>)> {
     let reader = projection.reader;
     let artifacts = projection.artifacts;
+    let role = participant.unwrap_or("robot");
     ensure!(files.len() <= 4096, "source inventory exceeds bound");
     let scenario_input = file(files, path)?;
     ensure!(
@@ -562,10 +604,14 @@ pub(crate) async fn selected_source(
             && scenario_input.source_path == path,
         "scenario is not the recorded project input"
     );
-    let bytes = reader
-        .verified_input(scenario_input)
-        .await
-        .context(SelectionPhase("scenario"))?;
+    let bytes = bounded_source(
+        projection.deadline,
+        role,
+        "scenario",
+        reader.verified_input(scenario_input),
+    )
+    .await
+    .context(SelectionPhase("scenario"))?;
     ensure!(
         bytes.len() <= 128 * 1024,
         "scenario exceeds read-only projection bound"
@@ -604,28 +650,23 @@ pub(crate) async fn selected_source(
     );
     // Partial source review grants no execution and does not require a scene grant.
     let scene = projected_scene(files, scenario.scene.as_deref());
-    let robot_bytes = reader
-        .verified_input(robot)
-        .await
-        .context(SelectionPhase("robot"))?;
+    let robot_bytes = bounded_source(
+        projection.deadline,
+        role,
+        "robot",
+        reader.verified_input(robot),
+    )
+    .await
+    .context(SelectionPhase("robot"))?;
     ensure!(
         !robot_bytes.is_empty() && robot_bytes.len() <= 2 * 1024 * 1024,
         "invalid selected robot source size"
     );
-    let mut robot_asset = reference(robot)?;
-    let mut scene_asset = None;
+    let robot_asset = reference(robot)?;
     let mut issues = Vec::new();
-    let scene_picture = if let Some(scene) = scene {
-        let preview = projection.scene(scene, files).await?;
-        scene_asset = preview.asset;
-        issues.extend(preview.issues);
-        preview.picture
-    } else {
-        if scenario.scene.is_some() {
-            issues.push("The selected scene is unavailable for this request. Readable model and governing source remain usable.".into());
-        }
-        None
-    };
+    if scene.is_none() && scenario.scene.is_some() {
+        issues.push("The selected scene is unavailable for this request. Readable model and governing source remain usable.".into());
+    }
     let native_environment = if training {
         let budget = scenario
             .training
@@ -668,11 +709,11 @@ pub(crate) async fn selected_source(
                     .unwrap_or("Simulation"),
             )
         });
-    let mut selection = VerifiedRunSelection {
+    let selection = VerifiedRunSelection {
         scenario: reference(scenario_input)?,
         mission_name,
         robot: robot_asset.clone(),
-        scene: scene_asset,
+        scene: None,
         native_environment,
         arrival_radius_m: scenario.acceptance.and_then(|value| {
             (value.arrival_radius_m.is_finite()
@@ -686,7 +727,7 @@ pub(crate) async fn selected_source(
         thumbnail_data_uri: None,
         model: None,
         presentation_revision: None,
-        scene_thumbnail_data_uri: scene_picture,
+        scene_thumbnail_data_uri: None,
         project_name: None,
         seed: scenario.seed,
         start_heading_degrees: scenario.spawn_orientation_wxyz.and_then(start_heading),
@@ -696,70 +737,131 @@ pub(crate) async fn selected_source(
             .and_then(|acceptance| acceptance.dwell_physics_steps)
             .filter(|steps| *steps > 0 && *steps <= 12000),
     };
-    let optional_robot = async {
-        if let Ok((presentation, revision)) = presentation(reader, artifacts, robot, files).await {
-            robot_asset.name = presentation.display_name;
-            selection.robot = robot_asset;
-            selection.presentation_revision = Some(revision);
-            if let Some(preview) = presentation.preview {
-                let wanted_thumbnail = preview.thumbnail.is_some();
-                let wanted_model = preview.model.is_some();
-                let (thumbnail, model) = tokio::join!(
-                    async {
-                        if let Some(image) = preview.thumbnail {
-                            thumbnail(artifacts, image).await.ok()
-                        } else {
-                            None
-                        }
-                    },
-                    async {
-                        if let Some(model) = preview.model {
-                            artifact_link(artifacts, model.artifact_id, Some(&model.name))
-                                .await
-                                .ok()
-                        } else {
-                            None
-                        }
-                    },
-                );
-                if wanted_thumbnail && thumbnail.is_none() {
-                    issues.push("The robot thumbnail is unavailable for this request.".into());
-                }
-                if wanted_model && model.is_none() {
-                    issues.push("The model preview is unavailable for this request.".into());
-                }
-                selection.thumbnail_data_uri = thumbnail;
-                selection.model = model;
+    Ok(finish_selection(
+        selection,
+        issues,
+        async {
+            if let Some(scene) = scene {
+                projection.scene(scene, files, role).await
+            } else {
+                Ok(ScenePreview {
+                    binding: crate::admission::digest(b"no selected scene"),
+                    asset: None,
+                    picture: None,
+                    issues: Vec::new(),
+                })
             }
+        },
+        robot_preview(reader, artifacts, robot, files, projection.deadline, role),
+        bounded_source(
+            optional_deadline(projection.deadline),
+            role,
+            "project-name",
+            reader.repository_name(&project.repository),
+        ),
+        projection.governing(files, &scenario.mission_package, role),
+    )
+    .await)
+}
+
+#[derive(Default)]
+struct RobotPreview {
+    name: Option<String>,
+    revision: Option<crate::api::Revision>,
+    thumbnail: Option<String>,
+    model: Option<AssetViewLink>,
+    issues: Vec<String>,
+}
+
+async fn robot_preview(
+    reader: &Reader,
+    artifacts: &ArtifactClient,
+    robot: &InputFile,
+    files: &[InputFile],
+    deadline: Instant,
+    role: &str,
+) -> RobotPreview {
+    let mut output = RobotPreview::default();
+    let result = bounded_source(optional_deadline(deadline), role, "robot-preview", async {
+        let (presentation, revision) = presentation(reader, artifacts, robot, files).await?;
+        output.name = Some(presentation.display_name);
+        output.revision = Some(revision);
+        if let Some(preview) = presentation.preview {
+            let wanted_thumbnail = preview.thumbnail.is_some();
+            let wanted_model = preview.model.is_some();
+            let (thumbnail, model) = tokio::join!(
+                async {
+                    if let Some(image) = preview.thumbnail {
+                        thumbnail(artifacts, image).await.ok()
+                    } else {
+                        None
+                    }
+                },
+                async {
+                    if let Some(model) = preview.model {
+                        artifact_link(artifacts, model.artifact_id, Some(&model.name))
+                            .await
+                            .ok()
+                    } else {
+                        None
+                    }
+                },
+            );
+            if wanted_thumbnail && thumbnail.is_none() {
+                output
+                    .issues
+                    .push("The robot thumbnail is unavailable for this request.".into());
+            }
+            if wanted_model && model.is_none() {
+                output
+                    .issues
+                    .push("The model preview is unavailable for this request.".into());
+            }
+            output.thumbnail = thumbnail;
+            output.model = model;
         }
-    };
-    let source_context = async {
-        tokio::join!(
-            tokio::time::timeout(
-                Duration::from_secs(8),
-                reader.repository_name(&project.repository)
-            ),
-            projection.governing(files, &scenario.mission_package),
-        )
-    };
-    let (robot_result, (name, governing)) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(8), optional_robot),
-        source_context,
-    );
-    if robot_result.is_err() {
-        tracing::info!(
-            phase = "robot-preview",
-            "optional robot preview unavailable"
-        );
-        issues.push("The robot preview did not finish for this request. Verified source links remain usable.".into());
+
+        Ok(())
+    })
+    .await;
+    if result.is_err() {
+        output.issues.push("The robot preview is unavailable for this request. Verified source links remain usable.".into());
     }
-    selection.project_name = name.ok().and_then(Result::ok);
+    output
+}
+
+async fn finish_selection<S, R, N, G>(
+    mut selection: VerifiedRunSelection,
+    mut issues: Vec<String>,
+    scene: S,
+    robot: R,
+    name: N,
+    governing: G,
+) -> (VerifiedRunSelection, Vec<String>)
+where
+    S: Future<Output = Result<ScenePreview>>,
+    R: Future<Output = RobotPreview>,
+    N: Future<Output = Result<String>>,
+    G: Future<Output = GoverningResult>,
+{
+    let (scene, robot, name, governing) = tokio::join!(scene, robot, name, governing);
+    match scene {
+        Ok(scene) => {selection.scene = scene.asset;selection.scene_thumbnail_data_uri = scene.picture;issues.extend(scene.issues);}
+        Err(_) => issues.push("The selected scene context is unavailable for this request. Other verified source details remain usable.".into()),
+    }
+    if let Some(name) = robot.name {
+        selection.robot.name = name;
+    }
+    selection.presentation_revision = robot.revision;
+    selection.thumbnail_data_uri = robot.thumbnail;
+    selection.model = robot.model;
+    issues.extend(robot.issues);
+    selection.project_name = name.ok();
     match governing {
         Ok(governing) => selection.governing_mission = Some(governing),
-        Err(unavailable) => issues.push(unavailable.notice().into()),
+        Err(error) => issues.push(error.notice().into()),
     }
-
-    Ok((selection, issues))
+    (selection, issues)
 }
 
 fn start_heading(quaternion: [f64; 4]) -> Option<f64> {
@@ -1994,8 +2096,20 @@ mod tests {
         };
         let request = tokio::sync::OnceCell::new();
         let (red, blue) = tokio::join!(
-            shared_governing(&request, &key, initialize),
-            shared_governing(&request, &key, initialize)
+            shared_governing(
+                Instant::now() + Duration::from_secs(8),
+                "test",
+                &request,
+                &key,
+                initialize
+            ),
+            shared_governing(
+                Instant::now() + Duration::from_secs(8),
+                "test",
+                &request,
+                &key,
+                initialize
+            )
         );
         assert_eq!(reads.load(Ordering::SeqCst), files.len());
         assert_eq!(
@@ -2003,9 +2117,15 @@ mod tests {
             serde_json::to_value(blue.unwrap()).unwrap()
         );
         let next_request = tokio::sync::OnceCell::new();
-        shared_governing(&next_request, &key, initialize)
-            .await
-            .unwrap();
+        shared_governing(
+            Instant::now() + Duration::from_secs(8),
+            "test",
+            &next_request,
+            &key,
+            initialize,
+        )
+        .await
+        .unwrap();
         assert_eq!(reads.load(Ordering::SeqCst), files.len() * 2);
     }
 
@@ -2028,11 +2148,27 @@ mod tests {
         };
         let request = tokio::sync::OnceCell::new();
         let (red, blue, other) = tokio::join!(
-            shared_governing(&request, &first, denied),
-            shared_governing(&request, &first, denied),
-            shared_governing(&request, &second, || async {
-                Ok(governing_fixture(&other))
-            }),
+            shared_governing(
+                Instant::now() + Duration::from_secs(8),
+                "test",
+                &request,
+                &first,
+                denied
+            ),
+            shared_governing(
+                Instant::now() + Duration::from_secs(8),
+                "test",
+                &request,
+                &first,
+                denied
+            ),
+            shared_governing(
+                Instant::now() + Duration::from_secs(8),
+                "test",
+                &request,
+                &second,
+                || async { Ok(governing_fixture(&other)) }
+            ),
         );
         assert_eq!(red.unwrap_err(), GoverningUnavailable::Unreadable);
         assert_eq!(blue.unwrap_err(), GoverningUnavailable::Unreadable);
@@ -2044,9 +2180,15 @@ mod tests {
         );
         // A denied result belongs only to this request; a later caller must read again.
         let next = tokio::sync::OnceCell::new();
-        shared_governing(&next, &first, || async { Ok(governing_fixture(&files)) })
-            .await
-            .unwrap();
+        shared_governing(
+            Instant::now() + Duration::from_secs(8),
+            "test",
+            &next,
+            &first,
+            || async { Ok(governing_fixture(&files)) },
+        )
+        .await
+        .unwrap();
     }
 
     #[test]
@@ -2126,10 +2268,10 @@ mod tests {
         let mut unavailable = Some("Existing red notice.".to_owned());
         retain_participant(
             "blue",
-            Ok(Ok((
+            Ok((
                 selection,
                 vec![GoverningUnavailable::Unreadable.notice().into()],
-            ))),
+            )),
             &mut participants,
             &mut unavailable,
         );
@@ -2144,10 +2286,10 @@ mod tests {
         let mut shared_failure = Some(GoverningUnavailable::Unreadable.notice().to_owned());
         retain_participant(
             "blue",
-            Ok(Ok((
+            Ok((
                 participants["blue"].clone(),
                 vec![GoverningUnavailable::Unreadable.notice().into()],
-            ))),
+            )),
             &mut BTreeMap::new(),
             &mut shared_failure,
         );
@@ -2158,9 +2300,7 @@ mod tests {
         let mut unavailable = None;
         retain_participant(
             "blue",
-            Ok(Err(
-                anyhow::anyhow!("private provider failure").context(SelectionPhase("robot"))
-            )),
+            Err(anyhow::anyhow!("private provider failure").context(SelectionPhase("robot"))),
             &mut BTreeMap::new(),
             &mut unavailable,
         );
@@ -2198,5 +2338,80 @@ mod tests {
         assert!(governing_inputs(&files, "missions/locomotion").is_err());
         files[1] = mission_input("catalog.json");
         assert!(governing_inputs(&files, "missions/locomotion").is_err());
+    }
+    fn verified_core_fixture() -> VerifiedRunSelection {
+        let asset = reference(&mission_input("package.rhai")).unwrap();
+        serde_json::from_value(
+            json!({"scenario":asset,"robot":asset,"missionName":"Verified selected core"}),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn verified_core_survives_delayed_scene_and_governing_at_the_same_request_cutoff() {
+        let core = verified_core_fixture();
+        let expected = serde_json::to_value(&core).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let (selection, issues) = tokio::time::timeout(
+            Duration::from_secs(1),
+            finish_selection(
+                core,
+                Vec::new(),
+                bounded_source(deadline, "red", "scene", std::future::pending()),
+                async { RobotPreview::default() },
+                bounded_source(deadline, "red", "project-name", std::future::pending()),
+                bounded_governing(deadline, "red", std::future::pending()),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(serde_json::to_value(selection).unwrap(), expected);
+        assert!(issues.iter().any(|issue| issue.contains("scene context")));
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.contains("governing mission source did not finish"))
+        );
+        assert!(issues.iter().all(|issue| !issue.contains("private")));
+    }
+
+    #[tokio::test]
+    async fn shared_delayed_governing_finishes_once_without_cancelling_a_verified_role() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let request = tokio::sync::OnceCell::new();
+        let key = crate::admission::digest(b"one immutable package");
+        let calls = AtomicUsize::new(0);
+        let initialize = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<Result<GoverningMission>>().await
+        };
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let (red, blue) = tokio::join!(
+            shared_governing(deadline, "red", &request, &key, initialize),
+            shared_governing(deadline, "blue", &request, &key, initialize)
+        );
+        assert_eq!(red.unwrap_err(), GoverningUnavailable::TimedOut);
+        assert_eq!(blue.unwrap_err(), GoverningUnavailable::TimedOut);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn source_diagnostics_keep_typed_code_and_never_provider_text() {
+        let error = anyhow::Error::new(veoveo_hub_sdk::client::CallError::Rejected {
+            code: -32603,
+            message: "private provider URL/grant and body".into(),
+        });
+        assert_eq!(
+            source_failure(&error),
+            ("native_rejected", Some(-32603), None)
+        );
+        assert_eq!(
+            source_failure(&SourceDeadline.into()),
+            ("deadline", None, None)
+        );
+        assert_eq!(
+            source_failure(&anyhow::anyhow!("private details")),
+            ("unavailable", None, None)
+        );
     }
 }

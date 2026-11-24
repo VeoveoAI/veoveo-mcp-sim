@@ -1113,6 +1113,25 @@ with identical shared failures shown once; a failed optional package never hides
 the robot or physical evidence.
 The request owns and discards these results, with no cross-request authority.
 
+Read-only source review gives required scenario/model verification one absolute
+request deadline. Once verified, the core role selection survives optional scene,
+model preview, project-name and governing-source failures. Optional enrichments
+run concurrently within their existing eight-second caps and that remaining
+absolute deadline; the scene cap includes its root-file verification. Safe logs
+name only the role, coded source stage and closed failure class/numeric upstream
+code when available. Notices identify the affected authored role without provider
+text or private source identifiers.
+
+Authored definition reads use the existing 35-second source budget from request
+entry, including optional ancestry, inside the unchanged 40-second outer fuse.
+A slow sibling cannot renew that budget or discard another completed role.
+Ancestry cannot delay completed selections past the source cutoff. Readable core
+roles are returned with bounded partial context; a required unreadable/unfinished
+role exposes only its named seat and neutral notice. The UI keeps both authored
+Red/Blue seats visible without guessing an unavailable robot. Execution admission,
+media authority and pre-physics role projection are unchanged.
+
+
 An idempotent caller-bound Lore GET may retry one HTTP 503 within its existing
 read deadline. Each attempt acquires current caller credentials and reads the
 same URL and immutable input binding. Denials, missing inputs, credential errors,

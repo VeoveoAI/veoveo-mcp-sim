@@ -1221,3 +1221,24 @@ test('retained cancelled and interrupted physical outcomes take precedence over 
   assert.doesNotMatch(app.ids.get('inspection').textContent,/The simulation failed. No physical result was retained/);
  }
 });
+
+test('Projects keeps verified mixed-role cores visible with shared optional context unavailable',async()=>{
+ const data=inspectedDefinition({scenario:'scenarios/pair.json',name:'Verified pair'}),core=data.selections.robot;
+ data.control='virtual_tag';data.selections={red:{...core,robot:{...core.robot,name:'Verified Red model'},governingMission:null,scene:null},blue:{...core,robot:{...core.robot,name:'Verified Blue model'},governingMission:null,scene:null}};
+ data.notices=['Red and Blue’s governing mission source did not finish for this request.','Red’s native stage preview is unavailable for this request.'];
+ const app=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}}]});await settle();
+ const text=app.ids.get('project-inspection').textContent;
+ assert.match(text,/Red: Verified Red model/);assert.match(text,/Blue: Verified Blue model/);
+ assert.match(text,/Red participant/);assert.match(text,/Blue participant/);assert.match(text,/Red and Blue’s governing mission/);
+ assert.equal(app.projectCalls.length,0);assert.equal(app.calls.filter(name=>name==='inspect_scenario').length,0);
+});
+test('Projects retains an unavailable authored seat without guessing its robot or hiding the readable sibling',async()=>{
+ const data=inspectedDefinition({scenario:'scenarios/pair.json'}),core=data.selections.robot;
+ data.control='virtual_tag';data.selections={blue:{...core,robot:{...core.robot,name:'Readable Blue model'}}};data.notices=['Red’s robot source could not be read and verified for this request.'];
+ const app=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}}]});await settle();
+ const text=app.ids.get('project-inspection').textContent;
+ assert.match(text,/Red: source details unavailable/);assert.match(text,/Blue: Readable Blue model/);
+ assert.match(text,/Red participant/);assert.match(text,/Robot source details are unavailable/);
+ assert.doesNotMatch(text,/Red: Readable Blue model/);
+ assert.equal(app.projectCalls.length,0);
+});

@@ -45,15 +45,23 @@ manifest. The project evaluates its `eligible` predicate on the retained measure
 body state. The evidence retains its own actual world, which need not be the
 match court when the project accepts it. An old report without precise selected
 geometry or with another worker image remains reviewable but cannot satisfy this
-first exact-image proof. The paired runtime currently supports its trusted Go2
-binding only.
+exact-image proof. Paired simulation has trusted native locomotion bindings for
+Go2, A1, Lite3 and Go2W, preserving each participant's model, observation and
+action contract. A binding or source preview does not establish a passing
+controller: each selected role still needs its own qualifying ordinary run with
+the exact model, controller and worker image. G1 remains a browsable source model
+without a runnable locomotion binding or an implied qualifying controller.
 
 The finite proximity-tag integration advances four source-seeded native worlds,
 two participants per world. Each trial has its own native ref, observed rounds
-and project scores. The initial physical adverse policy stops the shared batch;
-healthy siblings are interrupted, not declared fallen. Trial-specific continued
-play after a neighbor ends is a separate qualification gate. Inspect the actual
-per-body observations and the report's policy before interpreting the result.
+and project scores. Under the independent-trial policy, an adverse participant
+ends only its own trial at the measured first adverse tick: that trial's semantic
+state, score and film stop while healthy siblings continue on the shared clock.
+Invocation cancellation stops the still-active trials and preserves already
+terminal outcomes. Inspect the recorded policy, per-body causes and retained
+endpoints; older stop-all reports may instead record healthy siblings as
+interrupted and never establish that every participant fell. Missing or partial
+evidence does not establish an unobserved outcome or a complete recording.
 
 `sim__inspect_history` accepts `trial: "trial-0000"` through `"trial-0003"` to
 select the corresponding recorded native head. Use its actual ancestor point
