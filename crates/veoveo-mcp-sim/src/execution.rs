@@ -231,7 +231,9 @@ pub async fn execute(
             && program.runtime_root.starts_with("/usr/local/"),
         "production programs must be trusted installed system inputs"
     );
-    verify_inputs(&materialized, controller_digest).await?;
+    verify_inputs(&materialized, controller_digest)
+        .await
+        .map_err(|cause| anyhow::anyhow!("pre-launch input verification failed: {cause:#}"))?;
     for name in [
         "home",
         "tmp",
@@ -391,7 +393,7 @@ pub async fn execute(
     if cleanup.outcome.confirmed()
         && let Err(error) = verify_inputs(&materialized, controller_digest).await
     {
-        infrastructure_error = Some(error.to_string());
+        infrastructure_error = Some(format!("post-reap input verification failed: {error:#}"));
         // Retain any completed semantic/physical observations, but the containing
         // report marks infrastructure invalid; it cannot qualify these inputs.
     }
