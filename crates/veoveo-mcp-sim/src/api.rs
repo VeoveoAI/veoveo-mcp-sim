@@ -197,6 +197,8 @@ pub struct RunHistory {
 #[veoveo_hub_sdk::tool(provider = SimProvider, output = RunAssets, name = "inspect_assets")]
 pub struct InspectAssetsRequest {
     pub report: ArtifactId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -266,6 +268,10 @@ pub struct RunAssets {
     pub controller: Option<AssetViewLink>,
     pub video: Option<AssetViewLink>,
     pub checkpoint: Option<AssetViewLink>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub participants: BTreeMap<String, VerifiedRunSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<String>,
     #[serde(default)]
     pub review_uri: Option<String>,
 }

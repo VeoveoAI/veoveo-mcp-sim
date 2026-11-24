@@ -41,9 +41,17 @@ pub(crate) fn routes(hub: url::Url, http: reqwest::Client) -> Router {
 #[serde(deny_unknown_fields)]
 struct Selection {
     point: Option<String>,
+    trial: Option<String>,
     compare: Option<String>,
     #[serde(rename = "comparePoint")]
     compare_point: Option<String>,
+    #[serde(rename = "compareTrial")]
+    compare_trial: Option<String>,
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MediaSelection {
+    trial: Option<String>,
 }
 fn refused() -> Response {
     (
@@ -80,10 +88,10 @@ async fn review(
         let other=selection.compare.map(ArtifactId::parse).transpose()?;
         ensure!(other.is_none_or(|other|other!=id),"comparison requires distinct reports");
         let (left,right)=tokio::join!(
-            review_projection(id,selection.point.as_deref(),reader.clone(),&artifacts),
+            review_projection(id,selection.point.as_deref(),selection.trial.as_deref(),reader.clone(),&artifacts),
             async {
                 match other {
-                    Some(id)=>Some(review_projection(id,selection.compare_point.as_deref(),reader,&artifacts).await),
+                    Some(id)=>Some(review_projection(id,selection.compare_point.as_deref(),selection.compare_trial.as_deref(),reader,&artifacts).await),
                     None=>None,
                 }
             }
@@ -112,6 +120,7 @@ async fn review(
 async fn review_projection(
     id: ArtifactId,
     point: Option<&str>,
+    trial: Option<&str>,
     reader: Reader,
     artifacts: &ArtifactClient,
 ) -> Result<Value> {
@@ -122,10 +131,16 @@ async fn review_projection(
     let report = crate::runs::inspect_report(id, artifacts)
         .await
         .map_err(|_| anyhow::anyhow!("report refused"))?;
+    let index = crate::history::trial_index(&report.document, trial)
+        .map_err(|_| anyhow::anyhow!("trial refused"))?;
+    let trial = index.map(|index| format!("trial-{index:04}"));
+    let mut history_report = report.clone();
+    crate::history::select_trial(&mut history_report.document, trial.as_deref())
+        .map_err(|_| anyhow::anyhow!("trial refused"))?;
     let (assets, history, media) = tokio::join!(
-        crate::assets::inspect_report(report.clone(), reader, artifacts),
-        crate::history::inspect_report(report.clone(), None, artifacts),
-        recording(&report, artifacts)
+        crate::assets::inspect_report_trial(report.clone(), reader, artifacts, trial.as_deref()),
+        crate::history::inspect_report(history_report, None, artifacts),
+        recording(&report, artifacts, trial.as_deref())
     );
     let history = match history {
         Ok(history) => Some(history),
@@ -149,17 +164,39 @@ async fn review_projection(
         "selected point not on recorded trajectory"
     );
     Ok(
-        json!({"report":report,"assets":assets.ok(),"history":history,"media":media.ok(),"focusNativeStep":focus_step}),
+        json!({"report":report,"trial":trial,"assets":assets.ok(),"history":history,"media":media.ok(),"focusNativeStep":focus_step}),
     )
 }
 fn comparison_projection(result: Result<Value>) -> Value {
     result.unwrap_or_else(|_| json!({"unavailable":true}))
 }
 
-fn members(report: &RunInspection) -> Result<(ArtifactId, ArtifactId)> {
+pub(crate) fn media_outputs<'a>(document: &'a Value, trial: Option<&str>) -> Result<&'a Value> {
+    let index = crate::history::trial_index(document, trial)
+        .map_err(|_| anyhow::anyhow!("trial refused"))?;
+    match index {
+        Some(index) => {
+            let rows = document["outputs"]["trials"]
+                .as_array()
+                .context("trial recording unavailable")?;
+            let mut matches = rows
+                .iter()
+                .filter(|row| row["trialId"] == format!("trial-{index:04}"));
+            let selected = matches.next().context("trial recording unavailable")?;
+            ensure!(
+                matches.next().is_none(),
+                "trial recording identity is ambiguous"
+            );
+            Ok(selected)
+        }
+        None => Ok(&document["outputs"]),
+    }
+}
+fn members(report: &RunInspection, trial: Option<&str>) -> Result<(ArtifactId, ArtifactId)> {
+    let outputs = media_outputs(&report.document, trial)?;
     Ok((
-        serde_json::from_value(report.document["outputs"]["video"]["artifact"].clone())?,
-        serde_json::from_value(report.document["outputs"]["frameTimeMap"]["artifact"].clone())?,
+        serde_json::from_value(outputs["video"]["artifact"].clone())?,
+        serde_json::from_value(outputs["frameTimeMap"]["artifact"].clone())?,
     ))
 }
 async fn member(artifacts: &ArtifactClient, id: ArtifactId, limit: u64) -> Result<ArtifactRecord> {
@@ -178,8 +215,12 @@ async fn member(artifacts: &ArtifactClient, id: ArtifactId, limit: u64) -> Resul
     );
     Ok(entry.artifact)
 }
-async fn recording(report: &RunInspection, artifacts: &ArtifactClient) -> Result<Value> {
-    let (video, map) = members(report)?;
+async fn recording(
+    report: &RunInspection,
+    artifacts: &ArtifactClient,
+    trial: Option<&str>,
+) -> Result<Value> {
+    let (video, map) = members(report, trial)?;
     let video_record = member(artifacts, video, VIDEO_LIMIT).await?;
     member(artifacts, map, MAP_LIMIT).await?;
     let downloaded = artifacts.download(map).await?;
@@ -196,14 +237,18 @@ async fn recording(report: &RunInspection, artifacts: &ArtifactClient) -> Result
         .await?;
     ensure!(
         bytes.len() as u64 <= MAP_LIMIT
-            && report.document["outputs"]["frameTimeMap"]["sha256"]
+            && media_outputs(&report.document, trial)?["frameTimeMap"]["sha256"]
                 == serde_json::to_value(digest(&bytes))?,
         "frame map binding differs"
     );
     let frames = frame_times(&bytes)?;
-    let observations = report
-        .document
-        .pointer("/physical/mission/observations")
+    let index = crate::history::trial_index(&report.document, trial)
+        .map_err(|_| anyhow::anyhow!("trial refused"))?;
+    let mission = index
+        .map(|index| &report.document["physical"]["mission"]["trials"][index])
+        .unwrap_or(&report.document["physical"]["mission"]);
+    let observations = mission
+        .get("observations")
         .and_then(Value::as_array)
         .context("physical observations missing")?;
     let dt = report
@@ -214,25 +259,38 @@ async fn recording(report: &RunInspection, artifacts: &ArtifactClient) -> Result
     let mut step = 0_u64;
     let mut cues = Vec::new();
     for observation in observations {
-        step = step
-            .checked_add(
+        step = if index.is_some() {
+            observation["physical"]["endPhysicsStep"]
+                .as_u64()
+                .context("paired observation clock missing")?
+        } else {
+            step.checked_add(
                 observation["completedPhysicsSteps"]
                     .as_u64()
                     .context("observation steps missing")?,
             )
-            .context("clock overflow")?;
+            .context("clock overflow")?
+        };
         let frame = frames.iter().find(|frame| frame.0 >= step);
-        cues.push(json!({"sequence":observation["sequence"],"waypoint":observation["waypoint"],"outcome":observation["outcome"],
+        let observed = if index.is_some() {
+            &observation["physical"]
+        } else {
+            observation
+        };
+        cues.push(json!({"sequence":observed["sequence"],"round":observed["round"],"waypoint":observed["waypoint"],"outcome":observed["outcome"],
             "observedPhysicsStep":step,"observedTimeSeconds":step as f64*dt as f64/1e9,
             "capturedPhysicsStep":frame.map(|frame|frame.0),"videoTimeSeconds":frame.map(|frame|frame.1),
             "capturedTimeSeconds":frame.map(|frame|frame.0 as f64*dt as f64/1e9)}));
     }
-    Ok(json!({"video":format!("/review/{}/video",report.report),
+    let query = trial.map_or_else(String::new, |trial| format!("?trial={trial}"));
+    Ok(
+        json!({"video":format!("/review/{}/video{query}",report.report),
         "videoArtifact":video,"frameTimeMapArtifact":map,"videoBytes":video_record.size.map(|size|size.bytes()),
         "framePeriodSeconds":frames.windows(2).map(|pair|pair[1].1-pair[0].1).reduce(f64::min),
         "initialFrame":frames.first().filter(|frame|frame.0==0).map(|frame|json!({"observedPhysicsStep":0,"observedTimeSeconds":0.,
             "capturedPhysicsStep":frame.0,"videoTimeSeconds":frame.1,"capturedTimeSeconds":frame.0 as f64*dt as f64/1e9})),
-        "cues":cues}))
+        "cues":cues}),
+    )
 }
 
 fn frame_times(bytes: &[u8]) -> Result<Vec<(u64, f64)>> {
@@ -267,6 +325,7 @@ fn frame_times(bytes: &[u8]) -> Result<Vec<(u64, f64)>> {
 async fn video(
     State(service): State<Service>,
     Path(id): Path<String>,
+    Query(selection): Query<MediaSelection>,
     method: Method,
     headers: HeaderMap,
     Extension(identity): Extension<HubInternalIdentity>,
@@ -278,7 +337,7 @@ async fn video(
         let report = crate::runs::inspect_report(ArtifactId::parse(id)?, &artifacts)
             .await
             .map_err(|_| anyhow::anyhow!("report refused"))?;
-        let (video, map) = members(&report)?;
+        let (video, map) = members(&report, selection.trial.as_deref())?;
         // Both linked products require current grants on every media request,
         // including HEAD/ranges after the original review page was rendered.
         member(&artifacts, map, MAP_LIMIT).await?;
@@ -384,6 +443,27 @@ fn byte_range(headers: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trial_media_uses_only_its_recorded_member_and_never_a_parent_or_sibling_fallback() {
+        let mut document = serde_json::json!({"physical":{"mission":{"semanticSnapshotVisibility":"caller_owned_batch_all_four_live_refs",
+            "trials":(0..4).map(|index|serde_json::json!({"trialId":format!("trial-{index:04}")})).collect::<Vec<_>>() }},
+            "outputs":{"video":{"artifact":"unrelated-parent-movie"},"trials":[
+                {"trialId":"trial-0000","video":{"artifact":"first-trial-movie"}},
+                {"trialId":"trial-0003","video":{"artifact":"selected-trial-movie"}}]}});
+        assert_eq!(
+            super::media_outputs(&document, Some("trial-0003")).unwrap()["video"]["artifact"],
+            "selected-trial-movie"
+        );
+        assert!(super::media_outputs(&document, Some("trial-0001")).is_err());
+        assert!(super::media_outputs(&document, Some("trial-0004")).is_err());
+        let duplicate = document["outputs"]["trials"][1].clone();
+        document["outputs"]["trials"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        assert!(super::media_outputs(&document, Some("trial-0003")).is_err());
+    }
+
     #[test]
     fn refused_comparison_discards_foreign_identifiers_and_provider_errors() {
         let value = super::comparison_projection(Err(anyhow::anyhow!(

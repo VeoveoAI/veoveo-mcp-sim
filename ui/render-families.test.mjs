@@ -15,6 +15,7 @@ class Element {
   get textContent() { return this.ownText + this.children.map(child => child.textContent ?? String(child)).join(''); }
   get childNodes() { return this.children; }
   append(...children) { this.children.push(...children); }
+  prepend(...children) { this.children.unshift(...children); }
   replaceChildren(...children) { this.children = []; this.ownText = ''; this.append(...children); }
   setAttribute(key, value) { this.attributes[key] = String(value); }
   addEventListener() {}
@@ -29,7 +30,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -50,13 +51,30 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   governing.push(sourceFile('definitions.rhai'));
   assets.selection.governingMission={manifest:governing[0],files:governing};
   const bootstrap = { report,assets:deniedAssets?null:assets,history:missingHistory?null:history,hubOrigin:'https://hub.example',media:family === 'training'?null:{video:'/review/fixture-report/video',cues:[]} };
+  if(family==='game'){
+    // Synthetic UI/report transport only. Native store, GPU media and browser
+    // qualification are separate from this complete-controller DOM fixture.
+    mission.completedPhysicsSteps='400';mission.unreportedPhysicalTailKnown=true;
+    mission.sharedAdversePolicy='stop_all_trials_on_any_physical_adverse_outcome';
+    const member=name=>({positionM:[name==='red'?-.2:.2,0,.32],fell:false,outOfBounds:false});
+    mission.trials=[17,27183,31415,16180].map((seed,index)=>({trialId:`trial-000${index}`,seed,status:gameAdverse?'interrupted':'completed',physicsDtNs:5000000,completedPhysicsSteps:'400',playedRounds:'1',redScore:String(index+1),blueScore:String(4-index),point:{run:`recorded-trial-${index}`,step:4},observations:[{physical:{sequence:1,round:0,startPhysicsStep:0,endPhysicsStep:400,outcome:gameAdverse?'interrupted':'completed',red:{...member('red'),fell:gameAdverse&&index===1},blue:member('blue')},redSemanticRate:'observe/red/tag/tagged',blueSemanticRate:'observe/blue/tag/missed',separationM:.4}]}));
+    delete mission.observations;
+    report.document.selection={participants:{red:{name:'Source red model'},blue:{name:'Source blue model'}},scene:{logicalPath:'Pillars.usda'}};
+    report.replayArguments.scenario='scenarios/tag-pillars.json';
+    report.document.outputs={trials:mission.trials.map(row=>({trialId:row.trialId,video:{artifact:`movie-${row.trialId}`},frameTimeMap:{artifact:`map-${row.trialId}`}}))};
+    report.document.physical.recording={trials:mission.trials.map(row=>({trialId:row.trialId,status:'finalized',capture:{actualPhysicsSteps:400,physicsDtNs:5000000}}))};
+    assets.selection={...assets.selection,missionName:'Project proximity case',robot:{name:'Source red model',viewUri:'/source/red'},scene:{name:'Pillars',viewUri:'/source/arena'}};
+    assets.participants={red:assets.selection,blue:{...assets.selection,robot:{name:'Source blue model',viewUri:'/source/blue'}}};assets.trial=trial;assets.reviewUri=`https://sim.example/review/fixture-report?trial=${trial}`;
+    history.point=`native-${trial}:4`;history.recordedPoint=history.point;history.document={source:{key:'tag'},frames:[{exchange:{rate:{key:'tag/rate/observe/red/tag/tagged'}}},{exchange:{rate:{key:'tag/rate/observe/blue/tag/missed'}}}]};
+    bootstrap.trial=trial;bootstrap.media={video:`/review/fixture-report/video?trial=${trial}`,cues:[{sequence:1,observedPhysicsStep:400,observedTimeSeconds:2,capturedPhysicsStep:400,capturedTimeSeconds:2,videoTimeSeconds:2}]};
+  }
   if (paired) bootstrap.comparison = {...bootstrap,assets:{...assets,selection:{...assets.selection,projectName:'Bioma team source',seed:17,startHeadingDegrees:0}},report:{...report,report:'second-fixture',createdAt:'2026-11-24T06:01:00Z'}};
   const body = new Element('body'), ids = new Map();
   for (const id of ['refresh','library','error','task','cancel','task-status','retention-status','task-detail','reports','page-status','more','report-id','open','inspection']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
   const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection'].includes(n.id)));
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
   const document = { body,getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
-  const nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], reloads=[], openedReports=[];let messageHandler;
+  const nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], reloads=[], openedReports=[],navigations=[];let messageHandler;
   const parent={postMessage(message){
     if(message.id===undefined)return;
     const respond=result=>queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,result}}));
@@ -74,10 +92,10 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     else if(name==='inspect_history'){if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;}
     respond({structuredContent:value,content:[]});
   }};
-  const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:'https://sim.example/review/fixture-report',assign(){},reload(){reloads.push(true)}},window:{open(){},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data)=>selectedHistories.push(data),choose(){}}} });
+  const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:'https://sim.example/review/fixture-report',assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(){},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data)=>selectedHistories.push(data),choose(){}}} });
   vm.runInContext(script,context);
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report}}}});
-  return {ids,body,calls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls};
+  return {ids,body,calls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -213,4 +231,27 @@ test('actual cancelled review does not invent zero elapsed physics from zero acc
  assert.match(metrics,/Unmeasured elapsed physics time/);
  assert.match(metrics,/0 accepted physics steps/);
  assert.doesNotMatch(metrics,/0.0 simulated seconds/);
+});
+
+
+test('actual own-origin paired review binds the selected trial score seed movie and native head',async()=>{
+ const app=fixture('game',{trial:'trial-0003'});await settle();
+ assert.equal(app.ids.get('error').textContent,'');
+ const text=app.ids.get('inspection').textContent;
+ assert.match(text,/Red: Source red model/);assert.match(text,/Blue: Source blue model/);assert.match(text,/Pillars/);
+ assert.match(text,/Seed 16180/);assert.match(text,/Red score 4 · Blue score 1/);
+ assert.equal(app.ids.get('inspection').querySelector('video').src,'/review/fixture-report/video?trial=trial-0003');
+ assert.equal(app.selectedHistories[0].recordedPoint,'native-trial-0003:4');
+ const picker=app.ids.get('inspection').querySelector('select');assert.equal(picker.value,'trial-0003');picker.value='trial-0001';picker.onchange();
+ assert.deepEqual(app.navigations,['/review/fixture-report?trial=trial-0001']);
+});
+test('a healthy sibling is interrupted without being relabeled as fallen and missing assets keep its score usable',async()=>{
+ const healthy=fixture('game',{trial:'trial-0002',gameAdverse:true,deniedAssets:true});await settle();
+ assert.equal(healthy.ids.get('error').textContent,'');
+ const narrative=healthy.ids.get('inspection').querySelector('.narrative').textContent;
+ assert.match(narrative,/trial was interrupted/);assert.doesNotMatch(narrative,/Red fell|Blue fell/);
+ assert.match(healthy.ids.get('inspection').textContent,/Red score 3 · Blue score 2/);
+ const adverse=fixture('game',{trial:'trial-0001',gameAdverse:true});await settle();
+ assert.match(adverse.ids.get('inspection').querySelector('.narrative').textContent,/Red fell/);
+ assert.doesNotMatch(adverse.ids.get('inspection').querySelector('.narrative').textContent,/Blue fell/);
 });

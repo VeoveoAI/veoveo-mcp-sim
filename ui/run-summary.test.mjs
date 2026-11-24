@@ -74,3 +74,30 @@ test('unknown cancelled work is not presented as zero simulated time',()=>{
  assert.equal(context.clockMetrics(partial,{capture:{actualPhysicsSteps:4800,physicsDtNs:5000000}})[3][0],'24.00');
  assert.equal(context.clockMetrics(partial,{})[0][1],'accepted simulated seconds');
 });
+
+
+test('one measured physics tick stays nonzero while unknown elapsed work remains unmeasured',()=>{
+ const measured={status:'cancelled',physicsDtNs:5000000,completedPhysicsSteps:'1',unreportedPhysicalTailKnown:true,
+  observations:[{sequence:1,waypoint:'a',outcome:'cancelled',completedPhysicsSteps:1}]};
+ assert.equal(context.clockMetrics(measured,{capture:{actualPhysicsSteps:1,physicsDtNs:5000000}})[0][0],'0.005');
+ assert.equal(describe(measured),'The run was cancelled during the A leg after 0.005 simulated seconds.');
+ const unknown={...measured,completedPhysicsSteps:'0',observations:[],unreportedPhysicalTailKnown:false};
+ assert.equal(context.clockMetrics(unknown,{})[0][0],'Unmeasured');
+ assert.equal(context.durationNumber(0.05),'0.05');
+ assert.equal(context.durationNumber(0),'0.0');
+ assert.equal(context.durationNumber(0.000000001),'0.000000001');
+ assert.equal(context.durationNumber(23.9),'23.9');
+ // Media samples are separate retained timestamps, not a rewritten semantic clock.
+ const cue={observedTimeSeconds:0.005,videoTimeSeconds:0.05};
+ assert.notEqual(context.durationNumber(cue.observedTimeSeconds),context.durationNumber(cue.videoTimeSeconds));
+});
+
+
+test('a failed forward check reports measured command travel without inventing the source criterion',()=>{
+ const measured={status:'failed',physicsDtNs:5000000,completedPhysicsSteps:'1600',observations:[
+  {action:'stand',outcome:'completed',semanticRate:'observe/stand/pass',completedPhysicsSteps:1000},
+  {action:'forward',outcome:'completed',semanticRate:'observe/forward/fail',completedPhysicsSteps:600,displacementAlongStartM:0.047441}]};
+ const text=describe(measured,{robot:{name:'Unitree Lite3'}});
+ assert.equal(text,'Unitree Lite3 did not meet the forward criterion after 8.0 simulated seconds. It moved 0.047 m along its starting heading during 3.0 simulated seconds of that command.');
+ assert.doesNotMatch(text,/0\.60|fell/);
+});

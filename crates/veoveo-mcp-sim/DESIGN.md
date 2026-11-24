@@ -81,6 +81,43 @@ asset/history reads. Missing map identifiers must not stall media admission.
 
 ## Selected ordinary scenarios
 
+### Browse a simulation before it runs
+
+The review App offers **Projects** alongside **Recent runs**. A person can open
+a readable project, choose a branch, and inspect a simulation before it has
+produced its first report. The project chooser uses the caller's native Lore
+repository listing through Repo. Repo activity supplies branch names and tips.
+Opening a branch resolves its revision once. The scenario listing, scenario
+bytes, mission package, linked models and stage all use that exact revision
+and the current caller's grants. Changing branches selects a new revision.
+An existing report continues to open its recorded inputs.
+
+For the selected project, the App lists the definitions in its `scenarios/`
+directory. The scenario defines which robot or participants and which stage
+appear. A training definition using a registered Flat environment shows that
+environment when established by its native binding. The ontology view follows
+the selected mission package to its definitions, laws and strategy. The review
+offers source-model previews, URDF and composed USD inspection using the same
+read paths as run review. A missing or denied preview leaves the verified
+source link usable. A project with no definitions has an ordinary empty state.
+
+In motion review, the outcome sentence names the last committed check and the
+measurement that a person can see in the recording. A failed forward check
+shows measured travel along the starting heading and the duration of that
+command. A comparison with a required distance needs a verified value from
+the governing project. A rule implemented only in Rhai remains inspectable
+through its pinned source. Selecting an observation uses its actual native
+ancestor and the retained frame-time map.
+
+Branch ancestry comes from Lore. A separately owned project's pinned link can
+establish where its source came from. Sharing a model, a seed or the last push
+author does not establish a fork or ownership. Related runs come from the
+caller's paginated Artifact results. The App matches a project's own runs by
+recorded repository, revision and scenario. Participant evidence and producing
+training runs open through explicit retained references when present. Paging
+does not turn a partial result into an assertion that no related runs exist.
+Project discovery and inspection add no inventory database or authoring tools.
+
 `run.scenario` selects a repository-relative scenario JSON path. Omission selects
 `scenarios/go2-inspection.json`. Selection is frozen into the Task admission,
 retained report and replay arguments. The selected scenario names its scene,
@@ -733,3 +770,18 @@ frozen outside the worker subtree and then uploaded under the current caller
 with a distinct native idempotency key. Lost authority leaves the protected
 bytes retryable. The report is published last and explicitly lists any missing
 trial member. The ordinary report remains inspectable without a movie.
+
+Measured durations below one tenth of a second retain their nonzero native clock
+precision in the header, outcome sentence and observation cards. A confirmed
+one-tick 5 ms result is 0.005 simulated seconds, never 0.0 seconds. Unknown
+elapsed work remains unmeasured, and proven zero remains zero. Semantic
+observation time and the selected sampled media time remain separately labeled.
+
+
+Paired review uses the same report and optional canonical `trial` selector in
+its App and own-origin review URL. Only the four trial IDs actually recorded in
+that report are accepted. Its robot labels, arena, seed, project score, media
+and native history all belong to the selected trial. The shared-batch adverse
+limitation is visible. Movie/map read grants are checked independently and on
+each media request. Cross-batch comparison and source-first navigation remain
+separate acceptance checks.

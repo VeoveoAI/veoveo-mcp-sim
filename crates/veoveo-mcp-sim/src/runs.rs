@@ -253,23 +253,42 @@ where
     F: FnMut(ArtifactId) -> Fut,
     Fut: Future<Output = bool>,
 {
-    let parse = |field| {
-        document
+    let parse = |output: &Value, field: &str| {
+        output
             .pointer(field)
             .cloned()
             .and_then(|value| serde_json::from_value::<ArtifactId>(value).ok())
     };
-    let (Some(video), Some(map)) = (
-        parse("/outputs/video/artifact"),
-        parse("/outputs/frameTimeMap/artifact"),
-    ) else {
-        return false;
-    };
-    if video == map {
-        return false;
+    let mut outputs = Vec::new();
+    match crate::history::trial_index(document, None) {
+        Ok(Some(_)) => {
+            for index in 0..4 {
+                if let Ok(output) =
+                    crate::playback::media_outputs(document, Some(&format!("trial-{index:04}")))
+                {
+                    outputs.push(output)
+                }
+            }
+        }
+        Ok(None) => outputs.push(&document["outputs"]),
+        Err(_) => return false,
     }
-    let (video, map) = tokio::join!(readable(video), readable(map));
-    video && map
+    for output in outputs {
+        let (Some(video), Some(map)) = (
+            parse(output, "/video/artifact"),
+            parse(output, "/frameTimeMap/artifact"),
+        ) else {
+            continue;
+        };
+        if video == map {
+            continue;
+        }
+        let (video, map) = tokio::join!(readable(video), readable(map));
+        if video && map {
+            return true;
+        }
+    }
+    false
 }
 
 /// No byte cache carries authority. Every inspection starts a fresh authorized download.
@@ -416,6 +435,20 @@ mod tests {
         let report = serde_json::json!({"replay":{"arguments":{"scenario":"scenarios/go2-inspection.json"}},
             "inputs":{"files":[{"logicalPath":"library/go2.urdf","sha256":"ab".repeat(32)}]}});
         assert!(super::participant(&report).is_none());
+    }
+
+    #[tokio::test]
+    async fn batch_recording_marker_requires_a_currently_readable_trial_pair() {
+        let video = ArtifactId::new();
+        let map = ArtifactId::new();
+        let mut report = serde_json::json!({"physical":{"mission":{"semanticSnapshotVisibility":"caller_owned_batch_all_four_live_refs",
+            "trials":(0..4).map(|index|serde_json::json!({"trialId":format!("trial-{index:04}")})).collect::<Vec<_>>() }},
+            "outputs":{"video":{"artifact":video},"frameTimeMap":{"artifact":map},"trials":[
+                {"trialId":"trial-0003","video":{"artifact":video},"frameTimeMap":{"artifact":map}}]}});
+        assert!(super::recording_access(&report, |_| async { true }).await);
+        assert!(!super::recording_access(&report, |id| async move { id != map }).await);
+        report["outputs"]["trials"] = serde_json::json!([]);
+        assert!(!super::recording_access(&report, |_| async { true }).await);
     }
 
     #[tokio::test]

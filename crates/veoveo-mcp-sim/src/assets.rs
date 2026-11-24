@@ -49,7 +49,10 @@ struct Scenario {
     seed: Option<u64>,
     #[serde(default)]
     training: Option<TrainingBudget>,
-    robot_asset: String,
+    #[serde(default)]
+    robot_asset: Option<String>,
+    #[serde(default)]
+    participants: Vec<ScenarioParticipant>,
     mission_package: String,
     #[serde(default, alias = "displayName")]
     display_name: Option<String>,
@@ -59,6 +62,11 @@ struct Scenario {
     spawn_position_m: Option<[f64; 3]>,
     #[serde(default)]
     spawn_orientation_wxyz: Option<[f64; 4]>,
+}
+#[derive(Deserialize)]
+struct ScenarioParticipant {
+    team: String,
+    robot_asset: String,
 }
 #[derive(Deserialize)]
 struct TrainingBudget {
@@ -111,7 +119,11 @@ pub async fn inspect(
         context,
     )
     .await?;
-    inspect_report(report, reader, &artifacts).await
+    if request.trial.is_none() {
+        inspect_report(report, reader, &artifacts).await
+    } else {
+        inspect_report_trial(report, reader, &artifacts, request.trial.as_deref()).await
+    }
 }
 
 pub(crate) async fn inspect_report(
@@ -119,12 +131,25 @@ pub(crate) async fn inspect_report(
     reader: Reader,
     artifacts: &ArtifactClient,
 ) -> Result<RunAssets, ToolError> {
+    inspect_report_trial(report, reader, artifacts, None).await
+}
+
+pub(crate) async fn inspect_report_trial(
+    report: crate::api::RunInspection,
+    reader: Reader,
+    artifacts: &ArtifactClient,
+    selected_trial: Option<&str>,
+) -> Result<RunAssets, ToolError> {
+    let trial_index = crate::history::trial_index(&report.document, selected_trial)?;
+    let trial = trial_index.map(|index| format!("trial-{index:04}"));
     let controller =
         serde_json::from_value::<ArtifactId>(report.document["controller"]["artifact"].clone())
             .ok();
-    let video = report
-        .document
-        .pointer("/outputs/video/artifact")
+    let missing = Value::Null;
+    let outputs =
+        crate::playback::media_outputs(&report.document, selected_trial).unwrap_or(&missing);
+    let video = outputs
+        .pointer("/video/artifact")
         .cloned()
         .and_then(|id| serde_json::from_value::<ArtifactId>(id).ok());
     let checkpoint = report
@@ -132,10 +157,14 @@ pub(crate) async fn inspect_report(
         .pointer("/outputs/checkpoint/artifact")
         .cloned()
         .and_then(|id| serde_json::from_value::<ArtifactId>(id).ok());
-    let (selection, controller, video, checkpoint) = tokio::join!(
+    let map = outputs
+        .pointer("/frameTimeMap/artifact")
+        .cloned()
+        .and_then(|id| serde_json::from_value::<ArtifactId>(id).ok());
+    let (selection, controller, video, checkpoint, blue) = tokio::join!(
         tokio::time::timeout(
             Duration::from_secs(30),
-            selected(&report.document, &reader, artifacts)
+            selected(&report.document, &reader, artifacts, None)
         ),
         async {
             if let Some(id) = controller {
@@ -145,8 +174,12 @@ pub(crate) async fn inspect_report(
             }
         },
         async {
-            if let Some(id) = video {
-                artifact_link(artifacts, id, None).await.ok()
+            if let (Some(id), Some(map)) = (video, map) {
+                if artifact_link(artifacts, map, None).await.is_ok() {
+                    artifact_link(artifacts, id, None).await.ok()
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -154,6 +187,19 @@ pub(crate) async fn inspect_report(
         async {
             if let Some(id) = checkpoint {
                 artifact_link(artifacts, id, None).await.ok()
+            } else {
+                None
+            }
+        },
+        async {
+            if trial_index.is_some() {
+                tokio::time::timeout(
+                    Duration::from_secs(30),
+                    selected(&report.document, &reader, artifacts, Some("blue")),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
             } else {
                 None
             }
@@ -177,12 +223,23 @@ pub(crate) async fn inspect_report(
             (None,Some("Asset reads did not finish for this request. Retry assets at the same recorded revision.".into()))
         }
     };
+    let mut participants = BTreeMap::new();
+    if trial_index.is_some() {
+        if let Some(red) = &selection {
+            participants.insert("red".into(), red.clone());
+        }
+        if let Some((blue, _)) = blue {
+            participants.insert("blue".into(), blue);
+        }
+    }
     Ok(RunAssets {
         unavailable,
         selection,
         controller,
         video,
         checkpoint,
+        participants,
+        trial,
         review_uri: None,
     })
 }
@@ -199,6 +256,7 @@ async fn selected(
     report: &Value,
     reader: &Reader,
     artifacts: &ArtifactClient,
+    participant: Option<&str>,
 ) -> Result<(VerifiedRunSelection, Vec<String>)> {
     let files: Vec<InputFile> = serde_json::from_value(report["inputs"]["files"].clone())?;
     ensure!(
@@ -251,7 +309,27 @@ async fn selected(
     );
     let scenario: Scenario = serde_json::from_slice(&bytes).context(SelectionPhase("scenario"))?;
     safe_relative(&scenario.mission_package)?;
-    let robot = file(&files, &scenario.robot_asset)?;
+    let robot_path = if scenario.control.as_deref() == Some("virtual_tag") {
+        let team = participant.unwrap_or("red");
+        ensure!(
+            scenario.participants.len() == 2,
+            "paired source participants differ"
+        );
+        let mut members = scenario
+            .participants
+            .iter()
+            .filter(|member| member.team == team);
+        let member = members.next().context("selected source team missing")?;
+        ensure!(members.next().is_none(), "selected source team ambiguous");
+        member.robot_asset.as_str()
+    } else {
+        ensure!(participant.is_none(), "ordinary source has no paired team");
+        scenario
+            .robot_asset
+            .as_deref()
+            .context("selected source robot missing")?
+    };
+    let robot = file(&files, robot_path)?;
     let training = scenario.control.as_deref() == Some("train_velocity");
     ensure!(
         training || scenario.scene.is_some(),
