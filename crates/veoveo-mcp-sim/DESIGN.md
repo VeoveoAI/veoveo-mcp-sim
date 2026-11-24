@@ -582,3 +582,73 @@ link to the corresponding single-run review. The same timestamp is available on
 the single-run header. Identically named reports remain distinguishable after a
 deep link, including on narrow screens. Missing dates are labeled unavailable;
 no time or owner is inferred from UUIDs or caller-authored report text.
+
+## Retained selected inputs
+
+New reports retain a typed `selection` derived during caller-authorized admission,
+before dispatch. It identifies the exact selected scenario, mission manifest,
+robot URDF and package-local geometry members, plus the project stage for physical
+missions. Each member reuses its admitted InputFile with repository, revision,
+logical/native path and SHA-256. Mounted sibling robot packages are not selected
+participants. Native Flat training has no project scene in this selection.
+
+The optional pinned robot SOURCE manifest supplies a display name only when its
+entry and complete model geometry hashes agree with the admitted package. Without
+usable presentation metadata the label is the literal selected URDF filename,
+not a guessed manufacturer or a model inferred from controller dimensions. Stage
+identity likewise retains the selected file; richer authored scene presentation
+remains the existing independently authorized source projection. No current-head
+read or preview Artifact becomes an execution dependency. Existing historical
+reports remain unchanged and keep their read-only projection behavior.
+
+The final report includes this selection even when worker initialization fails.
+Artifact's existing summary metadata uses the retained selected participant so
+run discovery needs no extra source fanout. Worker/backend/controller identities
+remain separate measured or pinned execution facts. Selection is input provenance,
+not evidence that a controller passed a mission or that two worker images are
+compatible. No robot catalog, qualification registry or new persistence is added.
+
+Measured coordinate plots select their legend from actual observation metrics.
+Body-velocity observations have no waypoint targets or arrival-radius legend.
+These plots show discrete measurements, not a rendered preview of a USD stage.
+
+## Bounded cold-work cancellation and retained evidence
+
+Caller cancellation stops future dispatch immediately. An already-running native
+operation may reach its next Python cancellation boundary only after cold work.
+The owner allows at most forty seconds after caller cancellation for one matching
+cooperative reply, independently of the original operational wall deadline. A
+service interruption still aborts that wait. This is cleanup of existing bounded
+work, never permission for another request or an extension of the Task's grant.
+
+Normal shutdown closes stdin and allows a separate fifteen-second native
+camera/encoder finalization grace, then retains the existing direct owned-child
+kill and five-second reap bound. Service interruption keeps its former shorter
+five-second exit grace. A missing reply, forced child kill, failed I/O and unknown
+cleanup remain distinct facts. No observation, step or successful video is invented.
+The measured first A leg's 28.984 seconds includes both cold work and all 1296
+physics steps; it is not a measured compiler-only duration. Observed normal cleanup
+was 3.749 seconds. Real cold cancellation and encoder flush require deployed proof.
+
+Native tasks/cancel always requests cancellation first. Its current-owner evidence
+publication remains bounded to thirty seconds per request. Only expiry while
+waiting for stopped evidence returns a fixed `simulation_retention_pending` error
+reason, with no Task identifiers or provider detail. Other denials/failures do not
+acquire a retry marker. The App may make a bounded sequence of fresh native
+cancel requests for that same captured Task after this marker. Each request
+reauthorizes the current caller. Selection changes, a new Task, teardown or a
+permanent refusal stop automatic continuation. No saved revoked Task token is used.
+
+Zero accepted steps with unknown physical tail are shown as unmeasured elapsed
+work. Accepted totals and an available native capture clock are separately named.
+A proven recorded zero remains zero. Learning iterations stay distinct from both.
+
+Selected package grouping follows the actual materialized logical path, not an
+assumed repository directory layout. A package-root link may make the native URDF
+address `urdf/model.urdf`; each geometry member still retains its own real native
+source identity. Missing, malformed or nonmatching SOURCE presentation never
+rejects an otherwise admitted ordinary simulation. The literal selected asset
+remains available and `manifestMatchesPackage` records only precise pinned-manifest
+geometry agreement, independently of a usable display name. This boolean is not
+a robot qualification status. Unproved package identity cannot satisfy match
+eligibility merely because the displayed model names agree.

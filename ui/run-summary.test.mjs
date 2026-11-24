@@ -53,3 +53,24 @@ test('insufficient declared slow-upright dwell is distinct from a physical fall'
  assert.equal(describe(fallen,selection),'Unitree A1 fell during the stand command after 5.0 simulated seconds.');
  assert.match(describe(failed,null),/did not meet the stand criterion/);
 });
+
+
+test('unknown cancelled work is not presented as zero simulated time',()=>{
+ const unknown={status:'cancelled',physicsDtNs:5000000,completedPhysicsSteps:'0',observations:[],unreportedPhysicalTailKnown:false};
+ assert.equal(context.simulationSeconds(unknown),null);
+ assert.equal(context.clockMetrics(unknown,{status:'unavailable'})[0][0],'Unmeasured');
+ assert.equal(context.clockMetrics(unknown,{status:'unavailable'})[1][0],'0');
+ assert.equal(context.clockMetrics(unknown,{status:'unavailable'})[1][1],'accepted physics steps');
+ const capture={capture:{actualPhysicsSteps:73,physicsDtNs:5000000}};
+ assert.equal(context.clockMetrics(unknown,capture)[0][1],'native capture clock seconds');
+ assert.equal(context.clockMetrics(unknown,capture)[0][0],'0.4');
+ capture.capture.actualPhysicsSteps=0;
+ assert.equal(context.clockMetrics(unknown,capture)[0][0],'0.0');
+ const provedZero={...unknown,unreportedPhysicalTailKnown:true};
+ assert.equal(context.simulationSeconds(provedZero),0);
+ assert.equal(context.clockMetrics(provedZero,{})[0][0],'0.0');
+ assert.equal(context.clockMetrics(completed,{})[0][0],'23.9');
+ const partial={...completed,status:'cancelled'};
+ assert.equal(context.clockMetrics(partial,{capture:{actualPhysicsSteps:4800,physicsDtNs:5000000}})[3][0],'24.00');
+ assert.equal(context.clockMetrics(partial,{})[0][1],'accepted simulated seconds');
+});

@@ -29,11 +29,14 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
+  if(unknownClock){mission.status='cancelled';mission.completedPhysicsSteps='0';mission.observations=[];mission.unreportedPhysicalTailKnown=false;}
+  if(family==='navigation'){mission.resolvedWaypointsM={a:[2,0,0],b:[2,2,0],dock:[0,0,0]};mission.observations=['a','b','dock'].map((waypoint,index)=>({sequence:index+1,waypoint,outcome:'arrived',completedPhysicsSteps:1000,positionM:mission.resolvedWaypointsM[waypoint]}));}
   const report = { report:'fixture-report', createdAt:'2026-11-24T06:00:00Z', replayArguments:{ scenario:`scenarios/${family === 'training' ? 'train-a1' : 'locomotion'}.json` }, document:{ physical:{ mission, recording:{status:family === 'training'?'not_requested':'complete'} }, outputs:family === 'training'?{}:{video:{artifact:'fixture-video'}}, replay:{arguments:{scenario:`scenarios/${family === 'training'?'train-a1':'locomotion'}.json`}} } };
+  if(recordedSelection)report.document.selection=recordedSelection;
   const assets = { selection: family === 'training' ? { missionName:'Native A1 learning',robot:{name:'Unitree A1',viewUri:'/model'},nativeEnvironment:{numEnvs:256,seed:17,maxIterations:25} } : { missionName:'Go2 locomotion gates',robot:{name:'Unitree Go2',viewUri:'/model'},scene:{name:'Open Court',viewUri:'/scene'} }, video:family === 'training'?null:{viewUri:'/private-video'},reviewUri:'https://sim.example/review/fixture-report' };
   const history = { point:'native:0',package:{name:family},document:{source:{key:family},frames:[]} };
   assets.selection.projectName = family==='training'?'Bioma native learner':'Alex authored source';
@@ -49,27 +52,32 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   const bootstrap = { report,assets:deniedAssets?null:assets,history:missingHistory?null:history,hubOrigin:'https://hub.example',media:family === 'training'?null:{video:'/review/fixture-report/video',cues:[]} };
   if (paired) bootstrap.comparison = {...bootstrap,assets:{...assets,selection:{...assets.selection,projectName:'Bioma team source',seed:17,startHeadingDegrees:0}},report:{...report,report:'second-fixture',createdAt:'2026-11-24T06:01:00Z'}};
   const body = new Element('body'), ids = new Map();
-  for (const id of ['refresh','library','error','task','cancel','task-status','task-detail','reports','page-status','more','report-id','open','inspection']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
+  for (const id of ['refresh','library','error','task','cancel','task-status','retention-status','task-detail','reports','page-status','more','report-id','open','inspection']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
   const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection'].includes(n.id)));
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
   const document = { body,getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
-  const calls=[], initialTitles=[], selectedHistories=[], reloads=[], openedReports=[];let messageHandler;
+  const nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], reloads=[], openedReports=[];let messageHandler;
   const parent={postMessage(message){
     if(message.id===undefined)return;
     const respond=result=>queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,result}}));
     if(message.method==='ui/initialize'){respond({});return;}
+    if(message.method==='tasks/cancel'){
+     nativeCalls.push(message);if(cancelPermanent||cancelPending-->0){queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,error:{code:-32603,message:cancelPermanent?'Current owner refused':'retention pending',data:cancelPermanent?{}:{reason:'simulation_retention_pending'}}}}));return;}respond({});return;
+    }
+    if(message.method==='tasks/get'){nativeCalls.push(message);respond({status:'cancelled',statusMessage:'exact Artifact name: simulation-019a5b30-0000-7000-8000-000000000001-report.json'});return;}
     if(message.method!=='tools/call'){respond({});return;}
     const {name}=message.params;calls.push(name);let value;
-    if(name==='list_runs')value={reports:listing||[{report:report.report,scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}],nextCursor:null};
+    if(name==='run'){respond({resultType:'task',taskId:'current-owner-opaque-task',pollIntervalMs:500});return;}
+    if(name==='list_runs')value={reports:listing||[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}],nextCursor:null};
     else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value=report;}
     else if(name==='inspect_assets'){initialTitles.push(ids.get('inspection').querySelector('h1')?.textContent);if(deniedAssets){respond({isError:true,content:[{text:'Current source unavailable'}]});return;}value=assets;}
     else if(name==='inspect_history'){if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;}
     respond({structuredContent:value,content:[]});
   }};
-  const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:'https://sim.example/review/fixture-report',assign(){},reload(){reloads.push(true)}},window:{open(){},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data)=>selectedHistories.push(data),choose(){}}} });
+  const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:'https://sim.example/review/fixture-report',assign(){},reload(){reloads.push(true)}},window:{open(){},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data)=>selectedHistories.push(data),choose(){}}} });
   vm.runInContext(script,context);
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report}}}});
-  return {ids,body,calls,initialTitles,selectedHistories,reloads,openedReports};
+  return {ids,body,calls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -82,10 +90,10 @@ for(const family of ['motion','training']) test(`actual opaque App renders ${fam
   assert.match(app.ids.get('reports').textContent,family==='training'?/Train A1/:/Locomotion/);
   assert.match(app.ids.get('inspection').textContent,family==='training'?/0 confirmed learning iterations/:/15.0 simulated seconds/);
 });
-test('actual own-origin motion review reaches real player and measured map scope',async()=>{
+test('actual own-origin motion review reaches real player and measured position scope',async()=>{
   const app=fixture('motion');await settle();assert.equal(app.ids.get('error').textContent,'');
   assert.equal(app.ids.get('inspection').querySelectorAll('video').length,1);
-  assert.equal(app.ids.get('inspection').querySelectorAll('svg').length,1);
+  assert.equal(app.ids.get('inspection').querySelectorAll('.motion-measurements').length,1);
   assert.equal(app.selectedHistories.length,1);
 });
 test('actual comparison renders motion and training safely without a waypoint-only dependency',async()=>{
@@ -154,4 +162,55 @@ test('explicit pushed report remains selected despite another recorded candidate
   {report:'another-recording',scenario:'scenarios/another.json',outcome:'completed',createdAt:'2026-11-24T06:02:00Z',recordingAvailable:true},
   {report:'fixture-report',scenario:'scenarios/locomotion.json',outcome:'failed',createdAt:'2026-11-24T06:01:00Z',recordingAvailable:false}]});
  await settle();assert.deepEqual(app.openedReports,['fixture-report']);
+});
+
+
+test('body-velocity review shows compact measured positions without waypoint targets or arrival legends',async()=>{
+ const app=fixture('motion');await settle();
+ const view=app.ids.get('inspection');
+ assert.match(view.querySelector('.motion-measurements').textContent,/Measured action-end positions/);
+ assert.match(view.querySelector('.motion-measurements').textContent,/X 0.600 m · Y 0.000 m · Z 0.320 m/);
+ assert.doesNotMatch(view.textContent,/arrival radius|Authored target|Numbered final observations/);
+ assert.ok(view.querySelectorAll('button').find(button=>button.textContent==='Open composed USD ↗'));
+});
+
+
+test('retained selected input identity remains readable without granting its source or previews',async()=>{
+ const app=fixture('motion',{deniedAssets:true,recordedSelection:{robot:{name:'Authored A1 label'}}});await settle();
+ const view=app.ids.get('inspection');
+ assert.match(view.querySelector('.run-identity').textContent,/Authored A1 label/);
+ assert.doesNotMatch(view.textContent,/Unitree Go2/);
+ assert.equal(view.querySelectorAll('button').filter(button=>button.textContent==='Pinned URDF ↗').length,0);
+ assert.equal(app.selectedHistories.length,1);
+});
+
+
+test('navigation retains authored target markers and arrival-radius legend',async()=>{
+ const app=fixture('navigation');await settle();
+ const view=app.ids.get('inspection');
+ assert.equal(view.querySelectorAll('svg').length,1);
+ assert.match(view.textContent,/Authored target/);
+ assert.match(view.textContent,/Numbered final observations/);
+ assert.equal(view.querySelectorAll('.motion-measurements').length,0);
+});
+
+
+test('actual opaque App retains native RPC pending reason and continues owner cancellation automatically',async()=>{
+ const app=fixture('motion',{ownOrigin:false,cancelPending:1,taskTiming:true});await settle();
+ const again=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run the pinned simulation again');
+ await again.onclick();await app.ids.get('cancel').onclick();await settle();
+ const cancellations=app.nativeCalls.filter(call=>call.method==='tasks/cancel');
+ assert.equal(cancellations.length,2);
+ assert.ok(cancellations.every(call=>call.params.taskId==='current-owner-opaque-task'));
+ assert.match(app.ids.get('retention-status').textContent,/evidence is retained/);
+ assert.equal(app.ids.get('error').textContent,'');
+});
+
+
+test('actual cancelled review does not invent zero elapsed physics from zero accepted observations',async()=>{
+ const app=fixture('motion',{unknownClock:true});await settle();
+ const metrics=app.ids.get('inspection').querySelector('.run-meta').textContent;
+ assert.match(metrics,/Unmeasured elapsed physics time/);
+ assert.match(metrics,/0 accepted physics steps/);
+ assert.doesNotMatch(metrics,/0.0 simulated seconds/);
 });

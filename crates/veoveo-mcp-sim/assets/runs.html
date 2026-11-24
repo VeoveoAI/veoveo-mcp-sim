@@ -20,7 +20,7 @@
 <main class="shell">
 <header class="app-nav"><span class="brand">Simulation</span><span class="nav-title">Run review</span><span class="spacer"></span><button id="refresh">Refresh runs</button><button id="library">Artifacts</button></header>
 <p id="error" class="error" role="alert"></p>
-<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="cancel">Cancel</button></div><p id="task-status"></p><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
+<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="cancel">Cancel</button></div><p id="task-status"></p><p id="retention-status" class="muted" aria-live="polite"></p><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
 <div class="layout">
 <aside class="sidebar"><h2>Recent runs</h2><div id="reports" class="run-list" aria-live="polite"></div><div class="list-footer"><p id="page-status" class="muted"></p><button id="more" hidden>Load earlier runs</button><details><summary>Open a report directly</summary><div class="advanced-open"><input id="report-id" aria-label="Report Artifact ID" placeholder="Artifact ID" spellcheck="false"><button id="open">Open</button></div></details></div></aside>
 <article id="inspection" aria-live="polite"><div class="empty"><div class="eyebrow">Simulation</div><h1>Reading your recent runs</h1><p>A run brings together its selected robot, environment, recorded observations and native decisions.</p></div></article>
@@ -32,20 +32,20 @@
 'use strict';
 const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.getElementById('sim-review-data').textContent):null;
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
-let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null;
+let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null,retentionEpoch=0,retentionTimer=null;
 function post(message){if(fullReview)return;parent.postMessage({jsonrpc:'2.0',...message},'*')}
 function notify(method,params){if(!closed)post({method,params})}
 function request(method,params){if(fullReview)return fullRequest(method,params);return new Promise((resolve,reject)=>{if(closed)return reject(Error('The view has closed'));const id=next++;const timer=setTimeout(()=>{pending.delete(id);reject(Error('The host did not answer '+method))},45000);pending.set(id,{resolve,reject,timer});post({id,method,params})})}
 addEventListener('message',event=>{
  if(event.source!==parent)return;const m=event.data;if(!m||m.jsonrpc!=='2.0')return;
  if(m.method){
-  if(m.method==='ui/resource-teardown'){closed=true;clearTimeout(pollTimer);for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('The view has closed'))}pending.clear();post({id:m.id,result:{}})}
+  if(m.method==='ui/resource-teardown'){closed=true;clearTimeout(pollTimer);clearTimeout(retentionTimer);for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('The view has closed'))}pending.clear();post({id:m.id,result:{}})}
   else if(m.method==='ping'&&m.id!==undefined)post({id:m.id,result:{}});
   else if(m.method==='ui/notifications/tool-result')selectToolResult(m.params);
   else if(m.method==='ui/notifications/tool-input'&&typeof m.params?.arguments?.report==='string')selectReport(m.params.arguments.report);
   return;
  }
- const p=pending.get(m.id);if(!p)return;clearTimeout(p.timer);pending.delete(m.id);m.error?p.reject(Error(m.error.message||'Request failed')):p.resolve(m.result);
+ const p=pending.get(m.id);if(!p)return;clearTimeout(p.timer);pending.delete(m.id);if(m.error){const error=Error(m.error.message||'Request failed');error.data=m.error.data;p.reject(error)}else p.resolve(m.result);
 });
 /* review-transport:start */
 async function fullRequest(method,params){
@@ -104,7 +104,17 @@ function runTitle(value,selection,row){
  return 'Recorded simulation';
 }
 
-function simulationSeconds(m){const steps=Number(m?.completedPhysicsSteps),dt=Number(m?.physicsDtNs);return Number.isSafeInteger(steps)&&steps>=0&&Number.isSafeInteger(dt)&&dt>0?steps*dt/1e9:null}
+function simulationSeconds(m){const steps=Number(m?.completedPhysicsSteps),dt=Number(m?.physicsDtNs);if(steps===0&&m?.unreportedPhysicalTailKnown===false&&!m?.observations?.length)return null;return Number.isSafeInteger(steps)&&steps>=0&&Number.isSafeInteger(dt)&&dt>0?steps*dt/1e9:null}
+function clockMetrics(m,recording){
+ const accepted=simulationSeconds(m),steps=Number(m?.completedPhysicsSteps),dt=Number(m?.physicsDtNs),capture=recording?.capture;
+ const recordedSteps=capture?.actualPhysicsSteps,recordedDt=capture?.physicsDtNs;
+ const recorded=Number.isSafeInteger(recordedSteps)&&recordedSteps>=0&&recordedSteps>=steps&&recordedDt===dt&&Number.isSafeInteger(dt)&&dt>0?recordedSteps*dt/1e9:null;
+ const partial=['cancelled','interrupted'].includes(m?.status);
+ const duration=accepted===null?(recorded===null?['Unmeasured','elapsed physics time']:[recorded.toFixed(1),'native capture clock seconds']):[accepted.toFixed(1),partial?'accepted simulated seconds':'simulated seconds'];
+ const metrics=[duration,[Number.isSafeInteger(steps)&&steps>=0?String(steps):'Unmeasured','accepted physics steps'],[Number.isSafeInteger(dt)&&dt>0?(1e9/dt).toFixed(0)+' Hz':'—','physics clock']];
+ if(accepted!==null&&recorded!==null&&recorded!==accepted)metrics.push([recorded.toFixed(2),'native capture clock seconds']);
+ return metrics;
+}
 function destination(value){return value==='dock'?'dock':String(value||'').toUpperCase()}
 function describeRun(m,selection){
  if(!m)return 'The run ended without a retained physical result.';
@@ -223,9 +233,9 @@ async function loadAssets(value,generation){try{const result=await tool('inspect
 function detail(title,value){const d=node('details');d.append(node('summary',title),node('pre',JSON.stringify(value,null,2)));return d}
 function render(){
  if(!selected)return;
- const value=selected,r=value.document,p=r.physical,m=p?.mission,selection=assets?.selection,root=$('inspection'),row=rows.get(value.report),seconds=simulationSeconds(m);
- root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(selection?.robot?.name)title.append(node('p',[selection.robot.name,selection.scene?.name||selection.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(value.report)));if(assets?.video&&!fullReview){const play=node('button',assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,selection),'narrative'));const evidence=recordingEvidence(r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
- const meta=node('div',undefined,'run-meta');for(const [number,label]of (m?.completedIterations!==undefined?[[m.completedIterations,'completed learning iterations'],[m.trainingInputs?.numEnvs??selection?.nativeEnvironment?.numEnvs??'—','parallel environments'],[Number.isFinite(m.observations?.[0]?.learnerWallSeconds)?m.observations[0].learnerWallSeconds.toFixed(2):'—','learner wall seconds']]:[[seconds===null?'—':seconds.toFixed(1),'simulated seconds'],[m?.completedPhysicsSteps??'—','physics steps'],[m?.physicsDtNs?(1e9/m.physicsDtNs).toFixed(0)+' Hz':'—','physics clock']])){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
+ const value=selected,r=value.document,p=r.physical,m=p?.mission,selection=assets?.selection,identity=selection||r.selection,root=$('inspection'),row=rows.get(value.report),seconds=simulationSeconds(m);
+ root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(value.report)));if(assets?.video&&!fullReview){const play=node('button',assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,identity),'narrative'));const evidence=recordingEvidence(r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
+ const meta=node('div',undefined,'run-meta');for(const [number,label]of (m?.completedIterations!==undefined?[[m.completedIterations,'completed learning iterations'],[m.trainingInputs?.numEnvs??selection?.nativeEnvironment?.numEnvs??'—','parallel environments'],[Number.isFinite(m.observations?.[0]?.learnerWallSeconds)?m.observations[0].learnerWallSeconds.toFixed(2):'—','learner wall seconds']]:clockMetrics(m,p?.recording))){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
  const player=playbackFor(value);if(player)root.append(player);
  const visuals=node('div',undefined,'visuals');visuals.append(robotContext(selection),sceneContext(m,selection));root.append(visuals,sourceContext(selection));
 
@@ -261,6 +271,10 @@ function sceneContext(m,selection){
 function svg(tag,attributes={},text){const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const[k,v]of Object.entries(attributes))n.setAttribute(k,String(v));if(text!==undefined)n.textContent=String(text);return n}
 function mapView(m,selection){
  const targets=Object.entries(m?.resolvedWaypointsM||{}).filter(([,p])=>Array.isArray(p)&&p.slice(0,2).every(Number.isFinite));const observed=(m?.observations||[]).filter(o=>o.positionM?.slice(0,2).every(Number.isFinite));if(!targets.length&&!observed.length)return null;
+ if(!targets.length&&observed.some(o=>typeof o.action==='string')){
+  const panel=node('section',undefined,'motion-measurements');panel.append(node('h3','Measured action-end positions'));
+  const positions=node('dl');for(const o of observed){positions.append(node('dt',`${o.sequence}. ${human(o.action)}`),node('dd',`X ${o.positionM[0].toFixed(3)} m · Y ${o.positionM[1].toFixed(3)} m · Z ${o.positionM[2].toFixed(3)} m`))}panel.append(positions);return panel;
+ }
  const positions=[...targets.map(([,p])=>p),...observed.map(o=>o.positionM)];if(selection?.spawnPositionM)positions.push(selection.spawnPositionM);const radius=Number(selection?.arrivalRadiusM)||0,pad=Math.max(.4,radius+.15);let minX=Math.min(...positions.map(p=>p[0]))-pad,maxX=Math.max(...positions.map(p=>p[0]))+pad,minY=Math.min(...positions.map(p=>p[1]))-pad,maxY=Math.max(...positions.map(p=>p[1]))+pad;
  const width=600,height=330,left=48,top=28,plotW=510,plotH=250,scale=Math.min(plotW/(maxX-minX),plotH/(maxY-minY)),cx=(minX+maxX)/2,cy=(minY+maxY)/2,X=x=>left+plotW/2+(x-cx)*scale,Y=y=>top+plotH/2-(y-cy)*scale;
  const view=svg('svg',{viewBox:`0 0 ${width} ${height}`,class:'scene-map',role:'img','aria-label':'Authored waypoint targets and discrete measured robot observations, in metres'});view.append(svg('title',{},'Measured positions in the simulation scene'),svg('desc',{},'Targets and numbered final observations for each leg. No continuous robot trajectory is drawn.'));
@@ -268,7 +282,7 @@ function mapView(m,selection){
  view.append(svg('text',{x:left+plotW,y:top+plotH+43,fill:'#93a3b8','text-anchor':'end','font-size':11},'X · metres'),svg('text',{x:left-32,y:14,fill:'#93a3b8','font-size':11},'Y · metres'));
  for(const[name,p]of targets){if(radius)view.append(svg('circle',{cx:X(p[0]),cy:Y(p[1]),r:radius*scale,fill:'none',stroke:'#6b9bd8','stroke-width':1.2,'stroke-dasharray':'4 4'}));view.append(svg('path',{d:`M${X(p[0])-5},${Y(p[1])}h10 M${X(p[0])},${Y(p[1])-5}v10`,stroke:'#93bdff','stroke-width':2}),svg('text',{x:X(p[0])+11,y:Y(p[1])-13,fill:'#bad4ff','font-size':12},destination(name)))}
  for(const o of observed){const p=o.positionM,color=o.outcome==='arrived'?'#edf4ff':o.outcome==='cancelled'?'#e0bb7c':'#ffaaa0';view.append(svg('circle',{cx:X(p[0]),cy:Y(p[1]),r:11,fill:color,stroke:'#171d26','stroke-width':2}),svg('text',{x:X(p[0]),y:Y(p[1])+4,fill:'#17202e','text-anchor':'middle','font-size':11,'font-weight':700},o.sequence))}
- const wrap=node('div',undefined,'map-wrap');wrap.append(view);const caption=node('div',undefined,'map-caption'),t=node('span'),o=node('span');t.append(node('i',undefined,'legend-target'),document.createTextNode(radius?`Target · ${radius.toFixed(2)} m arrival radius`:'Authored target'));o.append(node('i',undefined,'legend-point'),document.createTextNode('Numbered final observations'));caption.append(t,o);wrap.append(caption);return wrap;
+ const wrap=node('div',undefined,'map-wrap');wrap.append(view);const caption=node('div',undefined,'map-caption'),t=node('span'),o=node('span');t.append(node('i',undefined,'legend-target'),document.createTextNode(radius?`Target · ${radius.toFixed(2)} m arrival radius`:'Authored target'));o.append(node('i',undefined,'legend-point'),document.createTextNode('Numbered final observations'));if(targets.length)caption.append(t);caption.append(o);wrap.append(caption);return wrap;
 }
 function historyFor(value){
  if(activeHistory?.report===value.report)return activeHistory;
@@ -319,7 +333,41 @@ async function runAgain(args){if(currentTask)return;$('error').textContent='';tr
 function schedule(ms){clearTimeout(pollTimer);if(currentTask&&!closed)pollTimer=setTimeout(poll,Math.min(10000,Math.max(500,Number(ms)||1000)))}
 async function poll(){const task=currentTask;if(!task||closed)return;try{const value=await request('tasks/get',{taskId:task.id});if(currentTask!==task)return;taskView(value);if(['working','input_required'].includes(value.status)){schedule(value.pollIntervalMs);return}currentTask=null;$('cancel').hidden=true;render();await listing();const report=resultReport(value.result);if(report)await open(report)}catch(e){error(e)}}
 /* SIM_COMPARISON_CODE */
-$('cancel').onclick=async()=>{if(!currentTask)return;$('cancel').disabled=true;try{await request('tasks/cancel',{taskId:currentTask.id});schedule(500)}catch(e){error(e);schedule(500)}finally{$('cancel').disabled=false}};
+/* cancelled-retention:start */
+function retentionPending(error){return error?.data?.reason==='simulation_retention_pending'}
+function retentionStatus(text){const element=$('retention-status');if(element)element.textContent=text}
+function cancelledReportName(value){const message=value?.statusMessage;return typeof message==='string'?message.match(/exact Artifact name: (simulation-[0-9a-f-]{36}-report\.json)/)?.[1]||null:null}
+async function cancelAndRetain(task){
+ if(!task||currentTask!==task)return;
+ const generation=openGeneration,epoch=++retentionEpoch,started=performance.now();
+ const active=()=>!closed&&epoch===retentionEpoch&&generation===openGeneration&&(!currentTask||currentTask===task);
+ $('cancel').disabled=true;
+ try{
+  for(let attempt=0;attempt<5&&active()&&performance.now()-started<180000;attempt++){
+   try{
+    await request('tasks/cancel',{taskId:task.id});
+    if(!active())return;
+    const state=await request('tasks/get',{taskId:task.id});if(!active())return;
+    if(currentTask===task)taskView(state);
+    await listing();if(!active())return;
+    const report=resultReport(state.result),name=cancelledReportName(state);
+    const found=report||[...rows.values()].find(row=>name&&row.name===name)?.report;
+    retentionStatus(found?'The cancelled invocation’s evidence is retained.':'Cancellation requested. No retained report is visible yet.');
+    schedule(500);if(found)await open(found);return;
+   }catch(failure){
+    if(!active())return;
+    if(!retentionPending(failure))throw failure;
+    retentionStatus('Cancellation requested. Waiting for the stopped invocation’s evidence…');schedule(500);
+    if(attempt===4)break;
+    await new Promise(resolve=>{retentionTimer=setTimeout(resolve,[1000,2500,5000,10000][attempt])});
+   }
+  }
+  if(active())retentionStatus('Cancellation was requested. Retained evidence has not finished loading.');
+ }catch(failure){if(active())error(failure)}
+ finally{if(epoch===retentionEpoch)$('cancel').disabled=false}
+}
+/* cancelled-retention:end */
+$('cancel').onclick=()=>cancelAndRetain(currentTask);
 $('refresh').onclick=()=>listing(false,!selected);$('more').onclick=()=>listing(true,!selected);$('open').onclick=()=>open($('report-id').value.trim());$('report-id').onkeydown=e=>{if(e.key==='Enter')open($('report-id').value.trim())};$('library').onclick=()=>openLink('/apps/artifact/library');
 if(!fullReview){comparisonButton=node('button','Compare selected runs (0/2)','comparison-start');comparisonButton.disabled=true;comparisonButton.onclick=openComparison;document.querySelector('.sidebar').append(comparisonButton)}
 if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to Simulation');back.onclick=()=>location.assign(new URL('/apps/sim/runs?report='+encodeURIComponent(fullReview.report.report),fullReview.hubOrigin));document.querySelector('.app-nav').append(back)}

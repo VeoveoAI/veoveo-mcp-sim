@@ -156,10 +156,19 @@ impl DurableTaskService for SimTasks {
         cancel_durable_task(&query, task_id).await?;
         tokio::time::timeout(
             std::time::Duration::from_secs(35),
-            self.work.retain_cancelled(query, original.task_id, caller.client.clone()),
-        ).await.map_err(anyhow::Error::from).and_then(|result| result).map_err(|error| {
-            tracing::warn!(phase = "cancelled-evidence-retention", failure_class = crate::retention::failure_class(&error), "current-authority publication remains pending or unavailable");
-            McpError::internal_error("cancellation requested; evidence retention remains pending or unavailable; inspect Task status and retry tasks/cancel with current authority", None)
+            self.work
+                .retain_cancelled(query, original.task_id, caller.client.clone()),
+        )
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|result| result)
+        .map_err(|error| {
+            tracing::warn!(
+                phase = "cancelled-evidence-retention",
+                failure_class = crate::retention::failure_class(&error),
+                "current-authority publication remains pending or unavailable"
+            );
+            cancelled_retention_error(error)
         })
     }
     async fn subscribe_tasks(
@@ -173,6 +182,22 @@ impl DurableTaskService for SimTasks {
             task_ids,
         )
         .await
+    }
+}
+
+fn cancelled_retention_error(error: anyhow::Error) -> McpError {
+    if error.is::<crate::work::CancelledRetentionPending>()
+        || error.is::<tokio::time::error::Elapsed>()
+    {
+        McpError::internal_error(
+            "cancellation requested; stopped evidence retention is pending",
+            Some(serde_json::json!({"reason":"simulation_retention_pending"})),
+        )
+    } else {
+        McpError::internal_error(
+            "cancellation requested; evidence retention could not complete with this request's current authority",
+            None,
+        )
     }
 }
 
@@ -206,6 +231,23 @@ fn cancelled_report_locator(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_stopped_evidence_wait_expiry_has_the_bounded_retry_reason() {
+        let pending = serde_json::to_value(super::cancelled_retention_error(
+            crate::work::CancelledRetentionPending.into(),
+        ))
+        .unwrap();
+        assert_eq!(pending["data"]["reason"], "simulation_retention_pending");
+        for error in [
+            crate::retention::AuthorityUnavailable.into(),
+            anyhow::anyhow!("private provider credentials"),
+        ] {
+            let refused = serde_json::to_value(super::cancelled_retention_error(error)).unwrap();
+            assert!(refused["data"].is_null());
+            assert!(!refused.to_string().contains("private provider"));
+        }
+    }
+
     #[test]
     fn selected_unadmitted_reference_is_a_normal_non_disclosing_input_error() {
         let wire = serde_json::to_value(admission_error(crate::admission::UnadmittedInput.into()))

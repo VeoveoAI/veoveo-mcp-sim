@@ -107,6 +107,28 @@ pub struct Inputs {
     pub controller_size: u64,
 }
 
+/// Actual scenario-selected inputs, distinct from the complete admitted library inventory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectedInputs {
+    pub scenario: InputFile,
+    pub mission: InputFile,
+    pub robot: SelectedRobot,
+    pub scene: Option<InputFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectedRobot {
+    /// Pinned, verified display name or the literal selected URDF filename.
+    pub name: String,
+    pub asset: InputFile,
+    pub package_files: Vec<InputFile>,
+    pub source_manifest: Option<InputFile>,
+    /// Exact pinned manifest entry and package geometry hashes matched; not fitness evidence.
+    pub manifest_matches_package: bool,
+}
+
 #[derive(Debug, Deserialize)]
 struct Tree {
     entries: Vec<Entry>,
@@ -189,6 +211,7 @@ impl PhysicalSpec {
 }
 pub struct Materialized {
     pub inputs: Inputs,
+    pub selection: SelectedInputs,
     pub physical: PhysicalSpec,
     pub input_root: PathBuf,
     pub mission_package: PathBuf,
@@ -582,6 +605,7 @@ impl Reader {
         let scenario = parse_scenario(
             &tokio::fs::read(selected_file(root, &files, request.scenario_path())?).await?,
         )?;
+        let selection = selected_inputs(root, &files, request.scenario_path(), &scenario).await?;
         let (physical, mission_package, max_steps, checkpoint) = match scenario {
             Scenario::TrainVelocity(scenario) => {
                 ensure!(
@@ -689,12 +713,73 @@ impl Reader {
         }
         Ok(Materialized {
             inputs,
+            selection,
             physical,
             input_root: root.to_owned(),
             mission_package,
             max_physics_steps_per_request: max_steps,
         })
     }
+}
+
+async fn selected_inputs(
+    root: &Path,
+    files: &[InputFile],
+    scenario_path: &str,
+    scenario: &Scenario,
+) -> Result<SelectedInputs> {
+    let (robot_path, mission_path, scene_path) = match scenario {
+        Scenario::TrainVelocity(s) => (&s.robot_asset, &s.mission_package, None),
+        Scenario::WaypointNavigation(s) | Scenario::BodyVelocity(s) => {
+            (&s.robot_asset, &s.mission_package, Some(s.scene.as_str()))
+        }
+    };
+    let recorded = |path: &str| -> Result<InputFile> {
+        selected_file(root, files, path)?;
+        files
+            .iter()
+            .find(|file| file.logical_path == path)
+            .cloned()
+            .context("selected input is absent from admitted files")
+    };
+    let robot = recorded(robot_path)?;
+    let manifest = robot
+        .logical_path
+        .rsplit_once("/urdf/")
+        .and_then(|(package, _)| {
+            files
+                .iter()
+                .find(|file| file.logical_path == format!("{package}/SOURCE.json"))
+        })
+        .cloned();
+    let bytes = match &manifest {
+        Some(file) if file.size <= 128 * 1024 => {
+            Some(tokio::fs::read(selected_file(root, files, &file.logical_path)?).await?)
+        }
+        _ => None,
+    };
+    let (display_name, package_files, manifest_matches_package) =
+        crate::assets::admitted_model(&robot, files, bytes.as_deref())?;
+    let name = display_name.unwrap_or_else(|| {
+        robot
+            .source_path
+            .rsplit('/')
+            .next()
+            .unwrap_or("Selected URDF")
+            .to_owned()
+    });
+    Ok(SelectedInputs {
+        scenario: recorded(scenario_path)?,
+        mission: recorded(&format!("{mission_path}/package.rhai"))?,
+        robot: SelectedRobot {
+            name,
+            asset: robot,
+            package_files,
+            source_manifest: manifest,
+            manifest_matches_package,
+        },
+        scene: scene_path.map(recorded).transpose()?,
+    })
 }
 
 /// Parent entries remain parent-only. Unused native targets are never fetched.
@@ -883,6 +968,58 @@ pub(crate) async fn verify_file(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn selected_inputs_retain_actual_chassis_and_no_project_scene_for_native_training() {
+        use super::*;
+        let root = tempfile::tempdir().unwrap();
+        let make_file = |path: &str| InputFile {
+            logical_path: path.into(),
+            source: SourceIdentity {
+                repository: "ab".repeat(16).try_into().unwrap(),
+                revision: "cd".repeat(32).try_into().unwrap(),
+                path: "/".into(),
+            },
+            source_path: path.strip_prefix("library/").unwrap_or(path).into(),
+            address: "address".into(),
+            sha256: "ef".repeat(32).try_into().unwrap(),
+            size: 1,
+        };
+        let files = vec![
+            make_file("scenarios/train-a1.json"),
+            make_file("missions/training/package.rhai"),
+            make_file("library/robots/vendor/a1/urdf/a1.urdf"),
+            make_file("library/robots/vendor/a1/meshes/base.dae"),
+            make_file("library/robots/vendor/go2/urdf/go2.urdf"),
+        ];
+        let scenario = parse_scenario(br#"{"control":"train_velocity","robot_asset":"library/robots/vendor/a1/urdf/a1.urdf","mission_package":"missions/training","seed":17,"training":{"num_envs":256,"max_iterations":25}}"#).unwrap();
+        let selected = selected_inputs(root.path(), &files, "scenarios/train-a1.json", &scenario)
+            .await
+            .unwrap();
+        assert_eq!(selected.robot.name, "a1.urdf");
+        assert_eq!(selected.robot.asset, files[2]);
+        assert_eq!(selected.robot.package_files, files[2..4]);
+        assert!(selected.scene.is_none());
+        assert!(selected.robot.source_manifest.is_none());
+        assert_eq!(selected.mission, files[1]);
+        assert_eq!(selected.scenario, files[0]);
+        assert!(
+            selected_inputs(
+                root.path(),
+                &files,
+                "upstream-mission/scenarios/run.json",
+                &scenario
+            )
+            .await
+            .is_err()
+        );
+        let serialized = serde_json::to_value(&selected).unwrap();
+        assert_eq!(
+            serialized["robot"]["asset"]["sha256"],
+            files[2].sha256.as_str()
+        );
+        assert!(serialized["robot"].get("packageFiles").is_some());
+    }
+
     #[test]
     fn project_ancestry_mount_is_not_an_executable_input_or_parent_file_source() {
         let entry = |path: &str, kind| super::Entry {

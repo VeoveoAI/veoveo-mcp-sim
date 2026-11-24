@@ -77,6 +77,7 @@ struct Acceptance {
 struct Presentation {
     entry: String,
     files: BTreeMap<String, SourceFile>,
+    #[serde(default)]
     display_name: String,
     #[serde(default)]
     preview: Option<Previews>,
@@ -586,6 +587,9 @@ fn package_root(robot: &InputFile) -> Result<&str> {
         .source_path
         .rsplit_once('/')
         .context("model has no native directory")?;
+    if directory == "urdf" {
+        return Ok("");
+    }
     let (package, leaf) = directory
         .rsplit_once('/')
         .context("model has no package directory")?;
@@ -601,7 +605,12 @@ async fn presentation(
     robot: &InputFile,
     files: &[InputFile],
 ) -> Result<(Presentation, crate::api::Revision)> {
-    let path = format!("{}/SOURCE.json", package_root(robot)?);
+    let package = package_root(robot)?;
+    let path = if package.is_empty() {
+        "SOURCE.json".to_owned()
+    } else {
+        format!("{package}/SOURCE.json")
+    };
     let original = reader
         .presentation_file(&robot.source, &path)
         .await
@@ -617,6 +626,75 @@ async fn presentation(
         ))
     })
     .await
+}
+
+/// Freeze only the selected package's geometry. Optional presentation never changes execution inputs.
+pub(crate) fn admitted_model(
+    robot: &InputFile,
+    files: &[InputFile],
+    manifest: Option<&[u8]>,
+) -> Result<(Option<String>, Vec<InputFile>, bool)> {
+    // Logical package layout is what the worker actually consumes. Native file
+    // addresses may start at a repository root or belong to distinct linked origins.
+    let Some((package, _)) = robot.logical_path.rsplit_once("/urdf/") else {
+        return Ok((None, vec![robot.clone()], false));
+    };
+    let prefix = format!("{package}/");
+    let selected: Vec<_> = files
+        .iter()
+        .filter(|file| {
+            file.logical_path
+                .strip_prefix(&prefix)
+                .is_some_and(geometry)
+        })
+        .cloned()
+        .collect();
+    let proof = manifest.and_then(|bytes| {
+        let presentation: Presentation = serde_json::from_slice(bytes).ok()?;
+        safe_relative(&presentation.entry).ok()?;
+        if format!("{prefix}{}", presentation.entry) != robot.logical_path
+            || !selected.iter().any(|file| file == robot)
+            || !presentation
+                .files
+                .get(&presentation.entry)
+                .is_some_and(|file| file.sha256 == robot.sha256)
+        {
+            return None;
+        }
+        let recorded: BTreeMap<_, _> = selected
+            .iter()
+            .map(|file| {
+                (
+                    file.logical_path
+                        .strip_prefix(&prefix)
+                        .expect("selected package prefix"),
+                    &file.sha256,
+                )
+            })
+            .collect();
+        if presentation.files.iter().any(|(path, expected)| {
+            safe_relative(path).is_err()
+                || (geometry(path)
+                    && recorded
+                        .get(path.as_str())
+                        .is_none_or(|actual| **actual != expected.sha256))
+        }) || recorded.iter().any(|(path, digest)| {
+            presentation
+                .files
+                .get(*path)
+                .is_none_or(|expected| &expected.sha256 != *digest)
+        }) {
+            return None;
+        }
+        Some(presentation)
+    });
+    let verified = proof.is_some();
+    let name = proof.and_then(|presentation| {
+        let name = presentation.display_name;
+        (!name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control))
+            .then_some(name)
+    });
+    Ok((name, selected, verified))
 }
 
 fn verified_presentation(
@@ -684,7 +762,12 @@ fn geometry(path: &str) -> bool {
 }
 
 fn matches_run(presentation: &Presentation, robot: &InputFile, files: &[InputFile]) -> Result<()> {
-    let prefix = format!("{}/", package_root(robot)?);
+    let package = package_root(robot)?;
+    let prefix = if package.is_empty() {
+        String::new()
+    } else {
+        format!("{package}/")
+    };
     safe_relative(&presentation.entry)?;
     ensure!(
         format!("{prefix}{}", presentation.entry) == robot.source_path,
@@ -862,6 +945,82 @@ mod tests {
     fn input(model: &str, file: &str, digest: &str) -> InputFile {
         serde_json::from_value(json!({"logicalPath":format!("library/robots/vendor/{model}/{file}"),"source":{"repository":"ab".repeat(16),"revision":"cd".repeat(32),"path":"/"},"sourcePath":format!("robots/vendor/{model}/{file}"),"address":"recorded-address","sha256":digest.repeat(32),"size":1})).unwrap()
     }
+    #[test]
+    fn materialized_package_root_and_mixed_native_origins_do_not_reject_ordinary_inputs() {
+        let mut robot = input("go2", "urdf/go2.urdf", "ab");
+        robot.source_path = "urdf/go2.urdf".into();
+        let mut mesh = input("go2", "meshes/base.dae", "cd");
+        mesh.source_path = "meshes/base.dae".into();
+        mesh.source.repository = "ef".repeat(16).try_into().unwrap();
+        let files = vec![robot.clone(), mesh.clone()];
+        let manifest = json!({"entry":"urdf/go2.urdf","displayName":"Pinned authored model",
+            "files":{"urdf/go2.urdf":{"sha256":"ab".repeat(32)},"meshes/base.dae":{"sha256":"cd".repeat(32)}}});
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let (name, actual, verified) = admitted_model(&robot, &files, Some(&bytes)).unwrap();
+        assert_eq!(name.as_deref(), Some("Pinned authored model"));
+        assert_eq!(actual, files);
+        assert!(verified);
+        assert_ne!(actual[0].source.repository, actual[1].source.repository);
+        assert_eq!(package_root(&robot).unwrap(), "");
+        let (name, actual, verified) = admitted_model(&robot, &files, None).unwrap();
+        assert!(name.is_none());
+        assert_eq!(actual, files);
+        assert!(!verified);
+        let mut direct = robot.clone();
+        direct.logical_path = "chosen.urdf".into();
+        let (name, actual, verified) =
+            admitted_model(&direct, &[direct.clone()], Some(&bytes)).unwrap();
+        assert!(name.is_none());
+        assert_eq!(actual, [direct]);
+        assert!(!verified);
+    }
+
+    #[test]
+    fn admitted_identity_keeps_only_selected_package_and_verified_display_name() {
+        let robot = input("a1", "urdf/a1.urdf", "ab");
+        let mesh = input("a1", "meshes/base.dae", "cd");
+        let sibling = input("go2", "urdf/go2.urdf", "ef");
+        let files = vec![robot.clone(), mesh.clone(), sibling];
+        let mut manifest = json!({"entry":"urdf/a1.urdf","displayName":"Authored A1 label",
+            "files":{"urdf/a1.urdf":{"sha256":"ab".repeat(32)},"meshes/base.dae":{"sha256":"cd".repeat(32)}}});
+        let (name, selected, _) = admitted_model(
+            &robot,
+            &files,
+            Some(&serde_json::to_vec(&manifest).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(name.as_deref(), Some("Authored A1 label"));
+        assert_eq!(selected, [robot.clone(), mesh]);
+        manifest["files"]["meshes/base.dae"]["sha256"] = json!("ef".repeat(32));
+        let (name, selected, _) = admitted_model(
+            &robot,
+            &files,
+            Some(&serde_json::to_vec(&manifest).unwrap()),
+        )
+        .unwrap();
+        assert!(name.is_none());
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0], robot);
+    }
+
+    #[test]
+    fn older_or_unusable_model_metadata_does_not_invent_a_display_identity() {
+        let robot = input("a1", "urdf/a1.urdf", "ab");
+        let files = vec![robot.clone()];
+        let old =
+            json!({"entry":"urdf/a1.urdf","files":{"urdf/a1.urdf":{"sha256":"ab".repeat(32)}}});
+        let old_bytes = serde_json::to_vec(&old).unwrap();
+        for bytes in [
+            None,
+            Some(b"not json".as_slice()),
+            Some(old_bytes.as_slice()),
+        ] {
+            let (name, selected, _) = admitted_model(&robot, &files, bytes).unwrap();
+            assert!(name.is_none());
+            assert_eq!(selected, files);
+        }
+    }
+
     #[test]
     fn source_failures_name_a_safe_component_without_leaking_provider_text() {
         let error =

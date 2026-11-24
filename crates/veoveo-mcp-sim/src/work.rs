@@ -1,7 +1,7 @@
 //! Finite owner-scoped Task work. Domain history is native Axionomy; outputs use Artifact.
 use crate::{
     InvocationId, MissionStatus,
-    admission::{Inputs, Reader},
+    admission::{Inputs, Reader, SelectedInputs},
     api::RunRequest,
     execution::{self, Program, StopSignals},
     facts::RuntimeFacts,
@@ -32,6 +32,10 @@ use veoveo_types::{TaskId, TaskTypeName};
 pub const RUN: TaskTypeName = TaskTypeName::from_static("sim.run");
 
 #[derive(Debug, thiserror::Error)]
+#[error("cancellation requested; stopped evidence is not yet ready")]
+pub(crate) struct CancelledRetentionPending;
+
+#[derive(Debug, thiserror::Error)]
 #[error(
     "simulation execution is unavailable after unconfirmed worker cleanup; native restart is required"
 )]
@@ -42,6 +46,7 @@ pub(crate) struct ExecutionUnavailable;
 pub struct Admitted {
     pub request: RunRequest,
     pub inputs: Inputs,
+    pub selection: SelectedInputs,
 }
 
 pub struct Work {
@@ -74,6 +79,7 @@ impl Work {
         Ok(Admitted {
             request,
             inputs: materialized.inputs,
+            selection: materialized.selection,
         })
     }
 
@@ -213,7 +219,7 @@ impl Work {
             .map(|(artifact, sha256)| json!({"artifact":artifact,"sha256":sha256}));
         let report = json!({
             "format":"https://veoveo.ai/formats/simulation-run", "taskId":task, "invocationId":invocation,
-            "inputs":admitted.inputs, "controller":controller,
+            "inputs":admitted.inputs, "selection":admitted.selection, "controller":controller,
             "executables":*self.facts, "physical":physical.as_ref().ok(), "infrastructureError":infrastructure_error,
             "executionGateClosed":execution_gate_closed,
             "outputs":published, "incompleteOutputs":incomplete_outputs,
@@ -382,10 +388,9 @@ impl Work {
             if current.is_terminal() {
                 return Ok(());
             }
-            ensure!(
-                tokio::time::Instant::now() < until,
-                "cancellation requested; stopped evidence is not yet ready; retry tasks/cancel"
-            );
+            if tokio::time::Instant::now() >= until {
+                return Err(CancelledRetentionPending.into());
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }

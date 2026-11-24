@@ -19,7 +19,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const MAX_MESSAGE: usize = 128 * 1024;
-const CANCEL_GRACE: Duration = Duration::from_secs(2);
+const CANCEL_GRACE: Duration = Duration::from_secs(40);
 
 #[derive(Debug, thiserror::Error)]
 enum WaitStop {
@@ -60,6 +60,7 @@ pub struct Executed {
     pub mission: MissionEvidence,
     pub execution_outcome: ExecutionOutcome,
     pub infrastructure_error: Option<String>,
+    pub cancellation_acknowledgement: Option<CancellationAcknowledgement>,
     pub worker_exit_success: Option<bool>,
     pub worker_cleanup: WorkerCleanup,
     /// No process scan or arbitrary-descendant termination is performed.
@@ -69,6 +70,15 @@ pub struct Executed {
     pub trained_checkpoint: Option<CheckpointObservation>,
     #[serde(skip)]
     pub worker_log: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CancellationAcknowledgement {
+    NoPendingRequest,
+    MeasuredReply,
+    DeadlineExceeded,
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -95,7 +105,7 @@ impl Default for ShutdownLimits {
     fn default() -> Self {
         Self {
             write: Duration::from_secs(1),
-            grace: Duration::from_secs(5),
+            grace: Duration::from_secs(15),
             reap: Duration::from_secs(5),
         }
     }
@@ -315,18 +325,28 @@ pub async fn execute(
         .err()
         .filter(|error| !matches!(error.downcast_ref::<WaitStop>(), Some(WaitStop::Cancelled)))
         .map(ToString::to_string);
+    let mut cancellation_acknowledgement = None;
     if caller_cancelled && infrastructure_error.is_none() {
         tracing::info!(invocation = %invocation.0, pending = mission.cancel_command().is_some(), "simulation cancellation observed");
-        match cancel_pending(&mut mission, &mut input, &mut output, deadline, &stop).await {
-            Ok(_) => {}
+        match cancel_pending(&mut mission, &mut input, &mut output, &stop).await {
+            Ok(acknowledgement) => cancellation_acknowledgement = Some(acknowledgement),
             Err(error) => {
+                cancellation_acknowledgement = Some(CancellationAcknowledgement::Failed);
                 infrastructure_error = Some(error.to_string());
             }
         }
+        tracing::info!(invocation=%invocation.0, acknowledgement=?cancellation_acknowledgement,
+            "simulation cooperative cancellation acknowledgement finished");
     }
-    let cleanup = worker
-        .shutdown(input, invocation, ShutdownLimits::default())
-        .await;
+    let limits = if stop.interruption.is_cancelled() {
+        ShutdownLimits {
+            grace: Duration::from_secs(5),
+            ..ShutdownLimits::default()
+        }
+    } else {
+        ShutdownLimits::default()
+    };
+    let cleanup = worker.shutdown(input, invocation, limits).await;
     tracing::info!(invocation = %invocation.0, cleanup = ?cleanup.outcome, exit_success = ?cleanup.exit_success,
         descendants_checked = false, "simulation worker leader cleanup");
     let caller_cancelled = stop.cancellation.is_cancelled() && !stop.interruption.is_cancelled();
@@ -393,6 +413,7 @@ pub async fn execute(
         mission: report,
         execution_outcome,
         infrastructure_error,
+        cancellation_acknowledgement,
         worker_exit_success: cleanup.exit_success,
         worker_cleanup: cleanup.outcome,
         worker_descendants_checked: false,
@@ -496,20 +517,21 @@ async fn cancel_pending(
     mission: &mut ActiveMission,
     input: &mut ChildStdin,
     output: &mut BufReader<ChildStdout>,
-    deadline: tokio::time::Instant,
     stop: &StopSignals,
-) -> Result<bool> {
+) -> Result<CancellationAcknowledgement> {
     let Some(cancel) = mission.cancel_command() else {
-        return Ok(false);
+        return Ok(CancellationAcknowledgement::NoPendingRequest);
     };
-    let until = deadline.min(tokio::time::Instant::now() + CANCEL_GRACE);
+    // No further dispatch occurs. The original work deadline cannot erase the
+    // bounded opportunity to receive the already-running native operation's stop.
+    let until = tokio::time::Instant::now() + CANCEL_GRACE;
     if let Some(observed) =
         cancellation_reply(input, output, &cancel, until, &stop.interruption).await?
     {
         accept_observation(mission, observed)?;
-        Ok(true)
+        Ok(CancellationAcknowledgement::MeasuredReply)
     } else {
-        Ok(false)
+        Ok(CancellationAcknowledgement::DeadlineExceeded)
     }
 }
 
@@ -825,7 +847,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cooperative_cancel_retains_a_partial_reply_over_the_actual_jsonl_transport() {
+    async fn cold_cooperative_cancel_retains_a_partial_reply_after_the_previous_two_second_limit() {
         let cancel = cancellation();
         let expected_cancel = cancel.clone();
         let reply = WorkerOutput {
@@ -859,6 +881,9 @@ mod tests {
                 serde_json::from_str::<WorkerInput>(&line).unwrap(),
                 expected_cancel
             );
+            // Synthetic native-operation latency over the real JSONL transport,
+            // not a measured GPU/JIT duration.
+            tokio::time::sleep(Duration::from_millis(2200)).await;
             let mut bytes = serde_json::to_vec(&reply).unwrap();
             bytes.push(b'\n');
             worker_write.write_all(&bytes).await.unwrap();
@@ -867,13 +892,38 @@ mod tests {
             &mut write,
             &mut BufReader::new(read),
             &cancel,
-            tokio::time::Instant::now() + Duration::from_secs(2),
+            tokio::time::Instant::now() + CANCEL_GRACE,
             &CancellationToken::new(),
         )
         .await
         .unwrap();
         assert_eq!(measured, Some(expected_reply));
         responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn service_interruption_still_aborts_the_longer_cancel_acknowledgement_wait() {
+        let cancel = cancellation();
+        let (owner, _unresponsive_worker) = tokio::io::duplex(4096);
+        let (read, mut write) = tokio::io::split(owner);
+        let interruption = CancellationToken::new();
+        interruption.cancel();
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            cancellation_reply(
+                &mut write,
+                &mut BufReader::new(read),
+                &cancel,
+                tokio::time::Instant::now() + CANCEL_GRACE,
+                &interruption,
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            result.unwrap_err().downcast_ref::<WaitStop>(),
+            Some(WaitStop::Interrupted)
+        ));
     }
 
     #[tokio::test]
