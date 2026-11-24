@@ -436,10 +436,7 @@ where
     let mut wanted = wanted.into_iter();
     let mut size = initial_size;
     let mut files = Vec::new();
-    loop {
-        let Some(first) = wanted.next() else {
-            break;
-        };
+    while let Some(first) = wanted.next() {
         let one = |wanted: Option<WantedFile>| {
             let read = &read;
             async move {
