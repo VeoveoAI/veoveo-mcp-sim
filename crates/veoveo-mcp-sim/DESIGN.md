@@ -9,7 +9,11 @@ The `server` feature hosts the `sim` MCP service through the Hub SDK. Its `run`
 tool requires native Task support and creates an owner-scoped finite Task with
 `InterruptedIndeterminate` recovery. It uses core's Task store directly and owns
 no PostgreSQL domain tables. The semantic library remains usable
-without server hosting. External Bioma package fixtures use an explicit test feature.
+without server hosting. The `engine` feature owns the native Studio API point codec
+used to put an accepted semantic point on the worker presentation boundary;
+`server` inherits it through `engine`. This is the same native point spelling used
+by retained snapshots and review, without requiring browser or server hosting.
+External Bioma package fixtures use an explicit test feature.
 
 ## Run review presentation
 
