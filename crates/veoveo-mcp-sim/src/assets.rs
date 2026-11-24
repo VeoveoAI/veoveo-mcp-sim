@@ -11,13 +11,14 @@ use base64::Engine as _;
 use rmcp::{RoleServer, service::RequestContext};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::BTreeMap, future::Future, time::Duration};
+use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 
 /// One caller request owns this projection. It is never reused across requests.
 pub(crate) struct SourceProjection<'a> {
     reader: &'a Reader,
     artifacts: &'a ArtifactClient,
     scene: tokio::sync::OnceCell<ScenePreview>,
+    governing: GoverningSources,
 }
 
 #[derive(Clone)]
@@ -34,7 +35,17 @@ impl<'a> SourceProjection<'a> {
             reader,
             artifacts,
             scene: tokio::sync::OnceCell::new(),
+            governing: GoverningSources::default(),
         }
+    }
+
+    async fn governing(&self, files: &[InputFile], package: &str) -> GoverningResult {
+        // Validate the selected closure before sharing either its links or failure.
+        let binding =
+            governing_binding(files, package).map_err(|_| GoverningUnavailable::Unreadable)?;
+        self.governing
+            .get(binding, || governing_mission(self.reader, files, package))
+            .await
     }
 
     async fn scene(&self, input: &InputFile, files: &[InputFile]) -> Result<ScenePreview> {
@@ -73,6 +84,59 @@ impl<'a> SourceProjection<'a> {
                 issues,
             }
         }).await
+    }
+}
+
+type GoverningResult = std::result::Result<GoverningMission, GoverningUnavailable>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GoverningUnavailable {
+    Unreadable,
+    TimedOut,
+}
+
+impl GoverningUnavailable {
+    fn notice(self) -> &'static str {
+        match self {
+            Self::Unreadable => {
+                "The governing mission source could not be read and verified for this request."
+            }
+            Self::TimedOut => {
+                "The source context did not finish for this request. Retry assets to check current access."
+            }
+        }
+    }
+}
+
+type GoverningCell = Arc<tokio::sync::OnceCell<GoverningResult>>;
+
+#[derive(Default)]
+struct GoverningSources {
+    cells: tokio::sync::Mutex<BTreeMap<String, GoverningCell>>,
+}
+
+impl GoverningSources {
+    async fn get<F, Fut>(&self, binding: crate::api::Digest, initialize: F) -> GoverningResult
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<GoverningMission>>,
+    {
+        let cell = self
+            .cells
+            .lock()
+            .await
+            .entry(binding.as_str().to_owned())
+            .or_default()
+            .clone();
+        cell.get_or_init(|| async {
+            match tokio::time::timeout(Duration::from_secs(8), initialize()).await {
+                Ok(Ok(mission)) => Ok(mission),
+                Ok(Err(_)) => Err(GoverningUnavailable::Unreadable),
+                Err(_) => Err(GoverningUnavailable::TimedOut),
+            }
+        })
+        .await
+        .clone()
     }
 }
 
@@ -284,13 +348,13 @@ pub(crate) async fn inspect_report_trial(
         },
         async {
             if trial_index.is_some() {
-                tokio::time::timeout(
-                    Duration::from_secs(30),
-                    selected(&report.document, &projection, Some("blue")),
+                Some(
+                    tokio::time::timeout(
+                        Duration::from_secs(30),
+                        selected(&report.document, &projection, Some("blue")),
+                    )
+                    .await,
                 )
-                .await
-                .ok()
-                .and_then(Result::ok)
             } else {
                 None
             }
@@ -308,31 +372,14 @@ pub(crate) async fn inspect_report_trial(
             library_link(&source).ok()
         },
     );
-    let (selection, unavailable) = match selection {
-        Ok(Ok((selection, issues))) => (
-            Some(selection),
-            (!issues.is_empty()).then(|| issues.join(" ")),
-        ),
-        Ok(Err(error)) => {
-            let phase = failure_phase(&error);
-            tracing::warn!(phase, "run asset source projection failed");
-            (None, Some(source_message(phase)))
-        }
-        Err(_) => {
-            tracing::warn!(
-                phase = "source-projection",
-                "run asset read exceeded its request bound"
-            );
-            (None,Some("Asset reads did not finish for this request. Retry assets at the same recorded revision.".into()))
-        }
-    };
+    let (selection, mut unavailable) = selection_outcome(selection);
     let mut participants = BTreeMap::new();
     if trial_index.is_some() {
         if let Some(red) = &selection {
             participants.insert("red".into(), red.clone());
         }
-        if let Some((blue, _)) = blue {
-            participants.insert("blue".into(), blue);
+        if let Some(blue) = blue {
+            retain_participant("blue", blue, &mut participants, &mut unavailable);
         }
     }
     Ok(RunAssets {
@@ -348,6 +395,49 @@ pub(crate) async fn inspect_report_trial(
         related_runs,
         library,
     })
+}
+
+type SelectionResult =
+    std::result::Result<Result<(VerifiedRunSelection, Vec<String>)>, tokio::time::error::Elapsed>;
+
+fn retain_participant(
+    role: &str,
+    result: SelectionResult,
+    participants: &mut BTreeMap<String, VerifiedRunSelection>,
+    unavailable: &mut Option<String>,
+) {
+    let (selection, issues) = selection_outcome(result);
+    if let Some(selection) = selection {
+        participants.insert(role.into(), selection);
+    }
+    if let Some(issues) = issues {
+        let notice = format!("{role}: {issues}");
+        *unavailable = Some(match unavailable.take() {
+            Some(existing) => format!("{existing} {notice}"),
+            None => notice,
+        });
+    }
+}
+
+fn selection_outcome(result: SelectionResult) -> (Option<VerifiedRunSelection>, Option<String>) {
+    match result {
+        Ok(Ok((selection, issues))) => (
+            Some(selection),
+            (!issues.is_empty()).then(|| issues.join(" ")),
+        ),
+        Ok(Err(error)) => {
+            let phase = failure_phase(&error);
+            tracing::warn!(phase, "run asset source projection failed");
+            (None, Some(source_message(phase)))
+        }
+        Err(_) => {
+            tracing::warn!(
+                phase = "source-projection",
+                "run asset read exceeded its request bound"
+            );
+            (None, Some("Asset reads did not finish for this request. Retry assets at the same recorded revision.".into()))
+        }
+    }
 }
 
 pub(crate) fn library_link(source: &SourceIdentity) -> Result<SourceLibrary> {
@@ -627,10 +717,7 @@ pub(crate) async fn selected_source(
                 Duration::from_secs(8),
                 reader.repository_name(&project.repository)
             ),
-            tokio::time::timeout(
-                Duration::from_secs(8),
-                governing_mission(reader, files, &scenario.mission_package)
-            ),
+            projection.governing(files, &scenario.mission_package),
         )
     };
     let (robot_result, (name, governing)) = tokio::join!(
@@ -646,13 +733,8 @@ pub(crate) async fn selected_source(
     }
     selection.project_name = name.ok().and_then(Result::ok);
     match governing {
-        Ok(Ok(governing)) => {
-            selection.governing_mission = Some(governing);
-        }
-        Ok(Err(_)) => {
-            issues.push("The governing mission source could not be read and verified for this request.".into());
-        }
-        Err(_) => issues.push("The source context did not finish for this request. Retry assets to check current access.".into()),
+        Ok(governing) => selection.governing_mission = Some(governing),
+        Err(unavailable) => issues.push(unavailable.notice().into()),
     }
 
     Ok((selection, issues))
@@ -708,6 +790,14 @@ fn governing_inputs<'a>(files: &'a [InputFile], package: &str) -> Result<Vec<&'a
     }
     ensure!(!result.is_empty(), "governing mission has no source");
     Ok(result)
+}
+
+fn governing_binding(files: &[InputFile], package: &str) -> Result<crate::api::Digest> {
+    let mut inputs = governing_inputs(files, package)?;
+    inputs.sort_by(|a, b| a.logical_path.cmp(&b.logical_path));
+    Ok(crate::admission::digest(&serde_json::to_vec(&(
+        package, inputs,
+    ))?))
 }
 
 async fn governing_mission(
@@ -1847,6 +1937,191 @@ mod tests {
         )
         .unwrap()
     }
+    fn governing_fixture(files: &[InputFile]) -> GoverningMission {
+        GoverningMission {
+            manifest: reference(&files[0]).unwrap(),
+            files: files
+                .iter()
+                .map(|input| reference(input).unwrap())
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn governing_request_shares_each_exact_file_once_and_reauthorizes_next_request() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let files = vec![
+            mission_input("package.rhai"),
+            mission_input("scripts/locomotion.rhai"),
+        ];
+        let key = governing_binding(&files, "missions/locomotion").unwrap();
+        let reads = AtomicUsize::new(0);
+        let initialize = || async {
+            for _ in &files {
+                reads.fetch_add(1, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+            }
+            Ok(governing_fixture(&files))
+        };
+        let request = GoverningSources::default();
+        let (red, blue) = tokio::join!(
+            request.get(key.clone(), initialize),
+            request.get(key.clone(), initialize)
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), files.len());
+        assert_eq!(
+            serde_json::to_value(red.unwrap()).unwrap(),
+            serde_json::to_value(blue.unwrap()).unwrap()
+        );
+        let next_request = GoverningSources::default();
+        next_request.get(key, initialize).await.unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), files.len() * 2);
+    }
+
+    #[tokio::test]
+    async fn governing_request_keeps_distinct_closures_and_denied_results_separate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let files = vec![
+            mission_input("package.rhai"),
+            mission_input("scripts/locomotion.rhai"),
+        ];
+        let first = governing_binding(&files, "missions/locomotion").unwrap();
+        let mut other = files.clone();
+        other[1].sha256 = crate::admission::digest(b"different pinned strategy");
+        let second = governing_binding(&other, "missions/locomotion").unwrap();
+        let calls = AtomicUsize::new(0);
+        let denied = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            anyhow::bail!("private provider URL, source identity and response body must not escape")
+        };
+        let request = GoverningSources::default();
+        let (red, blue, other) = tokio::join!(
+            request.get(first.clone(), denied),
+            request.get(first.clone(), denied),
+            request.get(second, || async { Ok(governing_fixture(&other)) }),
+        );
+        assert_eq!(red.unwrap_err(), GoverningUnavailable::Unreadable);
+        assert_eq!(blue.unwrap_err(), GoverningUnavailable::Unreadable);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(other.unwrap().files.len(), 2);
+        assert_eq!(
+            GoverningUnavailable::Unreadable.notice(),
+            "The governing mission source could not be read and verified for this request."
+        );
+        // A denied result belongs only to this request; a later caller must read again.
+        let next = GoverningSources::default();
+        next.get(first, || async { Ok(governing_fixture(&files)) })
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn governing_request_binding_covers_full_selected_native_identity_not_inventory_order() {
+        let files = vec![
+            mission_input("package.rhai"),
+            mission_input("scripts/locomotion.rhai"),
+        ];
+        let key = governing_binding(&files, "missions/locomotion").unwrap();
+        let mut reversed = files.clone();
+        reversed.reverse();
+        reversed.push(input("unrelated", "urdf/unused.urdf", "ab"));
+        assert_eq!(
+            governing_binding(&reversed, "missions/locomotion").unwrap(),
+            key
+        );
+        for field in [
+            "repository",
+            "revision",
+            "root",
+            "address",
+            "digest",
+            "size",
+            "native_path",
+        ] {
+            let mut changed = files.clone();
+            match field {
+                "repository" => {
+                    for file in &mut changed {
+                        file.source.repository =
+                            crate::api::RepositoryId::try_from("11".repeat(16)).unwrap();
+                    }
+                }
+                "revision" => {
+                    for file in &mut changed {
+                        file.source.revision =
+                            crate::api::Revision::try_from("11".repeat(32)).unwrap();
+                    }
+                }
+                "root" => {
+                    for file in &mut changed {
+                        file.source.path = "mounted-package".into();
+                    }
+                }
+                "address" => changed[1].address = "another-native-address".into(),
+                "digest" => changed[1].sha256 = crate::admission::digest(b"changed bytes"),
+                "size" => changed[1].size += 1,
+                "native_path" => {
+                    for file in &mut changed {
+                        file.source_path = format!("nested/{}", file.source_path);
+                    }
+                }
+                _ => unreachable!(),
+            }
+            assert_ne!(
+                governing_binding(&changed, "missions/locomotion").unwrap(),
+                key,
+                "{field}"
+            );
+        }
+        let mut incomplete = files;
+        incomplete.pop();
+        assert_ne!(
+            governing_binding(&incomplete, "missions/locomotion").unwrap(),
+            key
+        );
+    }
+
+    #[test]
+    fn governing_request_blue_keeps_optional_failure_and_verified_robot_visible() {
+        let asset = reference(&mission_input("package.rhai")).unwrap();
+        let selection: VerifiedRunSelection = serde_json::from_value(json!({
+            "scenario":asset, "robot":asset, "missionName":"Synthetic mission"
+        }))
+        .unwrap();
+        let mut participants = BTreeMap::new();
+        let mut unavailable = Some("Existing red notice.".to_owned());
+        retain_participant(
+            "blue",
+            Ok(Ok((
+                selection,
+                vec![GoverningUnavailable::Unreadable.notice().into()],
+            ))),
+            &mut participants,
+            &mut unavailable,
+        );
+        assert!(participants.contains_key("blue"));
+        assert!(participants["blue"].governing_mission.is_none());
+        assert_eq!(
+            unavailable.as_deref(),
+            Some(
+                "Existing red notice. blue: The governing mission source could not be read and verified for this request."
+            )
+        );
+        let mut unavailable = None;
+        retain_participant(
+            "blue",
+            Ok(Err(
+                anyhow::anyhow!("private provider failure").context(SelectionPhase("robot"))
+            )),
+            &mut BTreeMap::new(),
+            &mut unavailable,
+        );
+        let notice = unavailable.unwrap();
+        assert!(notice.starts_with("blue: The robot source"));
+        assert!(!notice.contains("private provider failure"));
+    }
+
     #[test]
     fn governing_source_is_the_selected_native_subtree_and_excludes_other_missions() {
         let mut files = vec![

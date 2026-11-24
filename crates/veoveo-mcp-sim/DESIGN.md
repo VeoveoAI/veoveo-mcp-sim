@@ -1051,6 +1051,14 @@ shared optional result includes both a verified source link and any native USD
 thumbnail or neutral unavailable notice. It is discarded after the request and
 never carries source or Artifact authority into another request.
 
+The selected governing package is likewise verified once per exact closure in a
+caller request, including every file's logical path, native source identity,
+address, digest and size. Concurrent participant projections share the bounded
+result, including a neutral failure notice. Different package closures perform
+independent current-caller reads. Each selected role retains its unavailable
+notice; a failed optional package never hides the robot or physical evidence.
+The request owns and discards these results, with no cross-request authority.
+
 An idempotent caller-bound Lore GET may retry one HTTP 503 within its existing
 read deadline. Each attempt acquires current caller credentials and reads the
 same URL and immutable input binding. Denials, missing inputs, credential errors,
