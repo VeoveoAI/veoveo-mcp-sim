@@ -39,7 +39,7 @@
 'use strict';
 const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.getElementById('sim-review-data').textContent):null;
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
-let derivedState=null,requestedDerivedReport=null,modelRunsState=null,requestedModelRuns=null;
+let derivedState=null,requestedDerivedReport=null,modelRunsState=null,requestedModelRuns=null,requestedProjects=false;
 let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=null,requestedSource=null,acceptScenarioResult=true,sourceEntryRead=false,sourceLinkStarted=null,nativeInput=null,nativeEntry=null,requestedPoint=null;
 let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null,retentionEpoch=0,retentionTimer=null;
 function post(message){if(fullReview)return;parent.postMessage({jsonrpc:'2.0',...message},'*')}
@@ -177,6 +177,10 @@ function definitionUrl(source){
  const pin=sourcePin(source);if(!pin||!pin.scenario.startsWith('scenarios/')||!pin.scenario.endsWith('.rhai'))return null;
  return '/apps/sim/runs?'+Object.entries({view:'projects',...pin}).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(value)).join('&');
 }
+function projectFilesUrl(pin){
+ if(!sourcePin({...pin,scenario:'scenarios'}))return null;
+ return '/apps/repo/activity?'+Object.entries({view:'files',repository:pin.repository,branch:'@'+pin.revision,revision:pin.revision}).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(value)).join('&');
+}
 function runDefinitionSource(value){
  const project=value?.document?.inputs?.project,replay=value?.replayArguments,original=value?.document?.replay?.arguments;
  if(!project||!replay||!original||typeof replay.revision!=='string'||!replay.revision.startsWith('@'))return null;
@@ -196,13 +200,17 @@ function openSourceEntry(){
  if(sourceEntryRead&&!pushedScenario){sourceEntryRead=false;sourceLinkStarted=requestedSource;projects?.inspect(requestedSource.scenario)}
 }
 function selectSource(source,data=null,fromLink=false){
- derivedState=null;requestedDerivedReport=null;modelRunsState=null;requestedModelRuns=null;
+ requestedProjects=false;derivedState=null;requestedDerivedReport=null;modelRunsState=null;requestedModelRuns=null;
  if(fromLink&&sameSource(sourceLinkStarted,source))return;
  nativeInput=null;nativeEntry=null;requestedPoint=null;requestedSource=source;pushedScenario=data;pushedReport=null;acceptScenarioResult=true;sourceEntryRead=fromLink&&!data;openGeneration++;
  if(initialized)openSourceEntry();
 }
-function selectReport(report,trial,point=null,entry=null){modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
+function selectReport(report,trial,point=null,entry=null){requestedProjects=false;modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
 function selectToolInput(args){
+ if(args?.view==='projects'&&Object.keys(args).length===1){
+  requestedProjects=true;requestedSource=null;pushedScenario=null;pushedReport=null;nativeInput=null;nativeEntry=null;requestedPoint=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;openGeneration++;
+  if(initialized)$('view-projects').onclick();return;
+ }
  if(typeof args?.report==='string'){const model=args.model==null?null:modelRunSource(args.model);if(args.model!=null&&!model)return;if(args.derived==='1')requestedDerivedReport=args.report;if(args.point!=null&&!nativePointId(args.point))return;const input={report:args.report,trial:args.trial,point:args.point??null};selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point});requestedModelRuns=model;return}
  const fromLink=args?.view==='projects',source=sourcePin(args);
  const fields=fromLink?['view','repository','revision','scenario']:['repository','revision','scenario'];
@@ -830,7 +838,10 @@ function projectBrowser() {
     button.dataset.scenario = path; button.setAttribute('aria-pressed','false');
     button.onclick = () => inspect(path); definitions.append(button);
    }
-   if(!data.scenarios.length) { message('No simulation definitions were found in this branch’s scenarios folder.'); return; }
+   if(!data.scenarios.length) {
+    message('This revision has no Rhai simulations in scenarios/. Choose another branch or browse its files.');
+    const files=projectFilesUrl(state.pin);if(files)review.append(link('Browse pinned project files ↗',files));return;
+   }
    await inspect(data.scenarios[0]);
   } catch(failure) { if(query === state.query) message(failure.message); }
  }
@@ -937,8 +948,8 @@ function projectBrowser() {
  }
  projectSelect.onchange = () => branches(projectSelect.value);
  branchSelect.onchange = () => selectBranch(branchSelect.value);
- $('view-projects').onclick = () => {mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(!state.repositories.length)repositories();};
- $('view-runs').onclick = () => {acceptScenarioResult=false;requestedSource=null;pushedScenario=null;++state.query;mode(false);if(!selected)listing(false,true);};
+ $('view-projects').onclick = () => {requestedProjects=true;mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(!state.repositories.length)repositories();};
+ $('view-runs').onclick = () => {requestedProjects=false;acceptScenarioResult=false;requestedSource=null;pushedScenario=null;++state.query;mode(false);if(!selected)listing(false,true);};
  return {state,mode,repositories,branches,selectBranch,inspect,accept,failed,refreshRelated};
 }
 /* project-browser:end */
@@ -950,7 +961,7 @@ $('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(
 if(!fullReview){comparisonButton=node('button','Compare selected runs (0/2)','comparison-start');comparisonButton.disabled=true;comparisonButton.onclick=openComparison;document.querySelector('.sidebar').append(comparisonButton)}
 if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to Simulation');back.onclick=()=>location.assign(new URL(runUrl(fullReview.report.report),fullReview.hubOrigin));document.querySelector('.app-nav').append(back)}
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.body.scrollHeight})).observe(document.body);
-(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedSource)openSourceEntry();const initialSelectionGeneration=openGeneration;await listing(false,!requestedSource);if(pushedReport&&openGeneration===initialSelectionGeneration)await open(pushedReport,nativeEntry)}catch(e){error(e)}})();
+(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedSource)openSourceEntry();else if(requestedProjects)$('view-projects').onclick();const initialSelectionGeneration=openGeneration;await listing(false,!requestedSource&&!requestedProjects);if(pushedReport&&openGeneration===initialSelectionGeneration)await open(pushedReport,nativeEntry)}catch(e){error(e)}})();
 })();
 </script>
 </body>

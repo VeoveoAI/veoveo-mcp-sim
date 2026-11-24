@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -146,6 +146,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     const {name}=message.params;calls.push(name);readRequests.push({name,args:message.params.arguments});let value;
     if(name==='list_projects'){
       const args=message.params.arguments;projectCalls.push({name,args});
+      if(deniedProject&&args.branch){respond({isError:true,content:[{text:'The selected project is unavailable or not readable for this request.'}]});return;}
       const repository='ab'.repeat(16), revision=(args.branch==='variation'?(projectContext?'cd':'ef'):(projectContext?'ef':'cd')).repeat(32);
       if(!args.repository)value={repositories:projectContext?[{repository:'ef'.repeat(16),name:'Unrelated source'},{repository,name:'Team source project'}]:[{repository,name:'Team source project'}],branches:[],scenarios:[]};
       else if(!args.branch)value={repositories:[],branches:[{name:'main',revision:'ef'.repeat(32)},{name:'variation',revision:'cd'.repeat(32)}],scenarios:[]};
@@ -154,7 +155,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     }
     if(name==='inspect_scenario'){
       const args=message.params.arguments;projectCalls.push({name,args});
-      if(deniedDefinition){respond({isError:true,content:[{text:'The selected project or simulation source is unavailable or not readable for this request.'}]});return;}
+      if(deniedDefinition||definitionFailure){respond({isError:true,content:[{text:definitionFailure||'The selected project or simulation source is unavailable or not readable for this request.'}]});return;}
       value=scenarioData??{source:args,control:projectPairs?'virtual_tag':'body_velocity',selections:projectPairs?{red:assets.selection,blue:{...assets.selection,robot:{...assets.selection.robot,name:'Source Blue robot'}}}:{robot:assets.selection},notices:[],library,ancestry:{mount:'upstream-mission',name:'Original source project',path:'missions/locomotion',viewUri:'/pinned/source/mission'}};
       if(holdScenarioRead){const captured=value;heldScenarioReads.push(()=>respond({structuredContent:captured,content:[]}));return;}
       respond({structuredContent:value,content:[]});return;
@@ -362,7 +363,7 @@ test('empty or refused project definitions keep normal navigation and never star
  for(const options of [{emptyProject:true},{deniedDefinition:true}]){
   const app=fixture('motion',{ownOrigin:false,projectsFixture:true,...options});await settle();
   app.ids.get('view-projects').onclick();await settle();
-  assert.match(app.ids.get('project-inspection').textContent,options.emptyProject?/No simulation definitions/:/unavailable or not readable/);
+  assert.match(app.ids.get('project-inspection').textContent,options.emptyProject?/no Rhai simulations/:/unavailable or not readable/);
   assert.ok(!app.calls.includes('run'));assert.ok(!app.calls.includes('inspect_run'));
   if(options.emptyProject)assert.ok(!app.calls.includes('inspect_scenario'));
  }
@@ -1339,4 +1340,46 @@ test('historical JSON source stays a raw pinned link while media and inspection 
  const replay=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run the pinned simulation again');await replay.onclick();
  assert.equal(app.nativeCalls.filter(call=>call.method==='tools/call'&&call.params.name==='run').length,0);
  assert.match(app.body.textContent,/older definition/);assert.ok(recordingAction(app));
+});
+
+
+test('literal Projects view input opens discovery before or after initialization without selecting a run',async()=>{
+ for(const before of [true,false]){
+  const entry={method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}};
+  const app=fixture('motion',{ownOrigin:false,beforeInitialize:before?[entry]:[]});
+  if(!before){await settle();app.sendNotification(entry.method,entry.params)}
+  await settle();
+  assert.equal(app.ids.get('project-view').hidden,false);assert.equal(app.ids.get('run-view').hidden,true);
+  assert.equal(app.openedReports.length,before?0:1);assert.equal(app.projectCalls.filter(c=>c.name==='inspect_scenario').length,1);
+  app.sendNotification('ui/notifications/tool-input',{arguments:{report:'explicit-next-report'}});await settle();
+  assert.equal(app.ids.get('project-view').hidden,true);assert.equal(app.openedReports.at(-1),'explicit-next-report');
+ }
+});
+
+test('empty Rhai branch retains exact native Files navigation without another source read or branch scan',async()=>{
+ const app=fixture('motion',{ownOrigin:false,projectsFixture:true,emptyProject:true,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}}]});await settle();
+ const view=app.ids.get('project-inspection');assert.match(view.textContent,/This revision has no Rhai simulations in scenarios\//);assert.match(view.textContent,/Choose another branch or browse its files/);
+ const files=view.querySelectorAll('button').find(b=>b.textContent==='Browse pinned project files ↗');assert.ok(files);await files.onclick();await settle();
+ const links=app.nativeCalls.filter(c=>c.method==='ui/open-link');assert.equal(links.length,1);
+ const url=new URL(links[0].params.url,'https://hub.example');assert.equal(url.pathname,'/apps/repo/activity');
+ assert.deepEqual(Object.fromEntries(url.searchParams),{view:'files',repository:'ab'.repeat(16),branch:'@'+'cd'.repeat(32),revision:'cd'.repeat(32)});
+ assert.equal(app.openedWindows.length,0);assert.ok(!app.calls.includes('inspect_scenario'));assert.ok(!app.calls.includes('run'));
+ assert.equal(app.projectCalls.filter(c=>c.name==='list_projects').length,3);
+});
+
+test('an explicit run input supersedes a bare Projects entry during initialization',async()=>{
+ const app=fixture('motion',{ownOrigin:false,beforeInitialize:[
+  {method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}},
+  {method:'ui/notifications/tool-input',params:{arguments:{report:'explicit-selected-report'}}}
+ ]});await settle();
+ assert.deepEqual(app.openedReports,['explicit-selected-report']);assert.equal(app.projectCalls.length,0);
+});
+
+test('unreadable branch and refused or malformed definition remain errors rather than empty Rhai states',async()=>{
+ for(const options of [{deniedProject:true},{deniedDefinition:true},{definitionFailure:'The authored definition must return a Rhai map.'}]){
+  const app=fixture('motion',{ownOrigin:false,projectsFixture:true,...options});await settle();app.ids.get('view-projects').onclick();await settle();
+  const review=app.ids.get('project-inspection');assert.match(review.textContent,options.definitionFailure?/must return a Rhai map/:/unavailable or not readable/);
+  assert.doesNotMatch(review.textContent,/no Rhai simulations/);assert.ok(!review.querySelectorAll('button').some(b=>b.textContent==='Browse pinned project files ↗'));
+  assert.ok(!app.calls.includes('run'));
+ }
 });

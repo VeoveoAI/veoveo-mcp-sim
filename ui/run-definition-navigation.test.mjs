@@ -56,3 +56,10 @@ if(process.env.SIM_REPORT_JSON)test('the real retained legacy report opens its o
  assert.equal(source.revision,document.inputs.project.revision);
  assert.equal(source.scenario,document.replay.arguments.scenario??'scenarios/go2-inspection.json');
 });
+
+test('empty-branch native Files link uses the selected immutable revision and refuses malformed pins',()=>{
+ const url=new URL(context.projectFilesUrl({repository,revision}),'https://hub.example');
+ assert.equal(url.pathname,'/apps/repo/activity');
+ assert.deepEqual(Object.fromEntries(url.searchParams),{view:'files',repository,branch:'@'+revision,revision});
+ for(const pin of [null,{}, {repository,revision:'main'}, {repository:'../other',revision}, {repository,revision:'https://elsewhere.invalid/'}])assert.equal(context.projectFilesUrl(pin),null);
+});

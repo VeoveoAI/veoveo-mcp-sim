@@ -172,7 +172,18 @@ environment when established by its native binding. The ontology view follows
 the selected mission package to its definitions, laws and strategy. The review
 offers source-model previews, URDF and composed USD inspection using the same
 read paths as run review. A missing or denied preview leaves the verified
-source link usable. A project with no definitions has an ordinary empty state.
+source link usable. An empty selected branch states that no definitions supported
+by this release were returned. It keeps the branch chooser and offers the native
+Repo Files view at that exact caller-resolved repository/revision, without
+scanning other branches or substituting a source pin. This lets a person read an
+older branch's original files while choosing a current authored definition.
+
+The ordinary App input `view=projects` without a source pin opens Projects before
+or after initialization. It neither opens an unrelated recent run nor guesses a
+project or branch from historical evidence. Existing repository/branch discovery
+remains caller-authorized. Exact pinned definition inputs and native tool results
+retain their existing behavior; subsequent explicit run navigation supersedes
+this entry choice.
 
 In motion review, the outcome sentence names the last committed check and the
 measurement that a person can see in the recording. A failed forward check
