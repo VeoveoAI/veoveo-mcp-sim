@@ -31,7 +31,7 @@ pub struct MotionEvidence {
     pub final_observation: ParticipantObservation,
 }
 
-pub(crate) fn validate(
+pub fn validate(
     report: &Value,
     selected: &SelectedRobot,
     controller: &MatchController,

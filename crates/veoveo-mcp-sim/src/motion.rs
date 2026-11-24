@@ -235,14 +235,18 @@ impl MotionMission {
                 "native clock differs from accepted measured work",
             ));
         }
+        let status = self.program.status()?;
         Ok(MotionReport {
             invocation_id: self.invocation,
             point: self.program.point()?,
-            status: self.program.status()?,
+            status,
             physics_dt_ns: self.world.physics_dt_ns,
             completed_physics_steps: semantic,
             observations: self.observations.clone(),
-            unreported_physical_tail_known: false,
+            unreported_physical_tail_known: self.ready
+                && self.pending.is_none()
+                && !self.observations.is_empty()
+                && matches!(status, MissionStatus::Completed | MissionStatus::Failed),
         })
     }
     pub fn export(&self, path: &Path) -> Result<Vec<u8>, MissionError> {

@@ -54,3 +54,8 @@ pub use mission::{Mission, MissionError, MissionReport, MissionStatus};
 pub fn server() -> veoveo_types::ServerSlug {
     veoveo_types::ServerSlug::parse("sim").expect("simulation server slug")
 }
+
+/// The unchanged evidence predicate, exposed only for explicit native-package fixtures.
+#[doc(hidden)]
+#[cfg(all(feature = "server", feature = "mission-fixtures"))]
+pub use prerequisite::validate as validate_motion_evidence_fixture;

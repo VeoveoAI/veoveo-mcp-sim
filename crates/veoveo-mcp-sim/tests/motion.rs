@@ -109,6 +109,7 @@ fn ordinary_native_motion_order_and_success_are_owned_by_the_project() {
     }
     let report = mission.report().unwrap();
     assert_eq!(report.status, MissionStatus::Completed);
+    assert!(report.unreported_physical_tail_known);
     assert_eq!(report.completed_physics_steps, Quantity::new(3000));
     assert_eq!(report.observations.len(), 4);
     assert_eq!(report.observations[1].semantic_rate, "observe/forward/pass");
@@ -204,4 +205,107 @@ fn native_classification_boundaries_are_exercised_from_the_actual_script() {
     assert_eq!(classify("turn", o.clone()), "fail");
     o.signed_yaw_rad = 0.60;
     assert_eq!(classify("turn", o), "pass");
+}
+
+#[cfg(feature = "server")]
+#[test]
+fn native_four_command_report_satisfies_the_unchanged_evidence_predicate() {
+    use veoveo_mcp_sim::{
+        admission::{InputFile, Inputs, SelectedInputs, SelectedRobot, SourceIdentity},
+        api::{GitRevision, MatchController},
+        facts::{RuntimeFacts, WorkerIdentity},
+    };
+    // Metadata and physical observations are synthetic fixtures. The report and
+    // point come from the actual project package and its native four-command history.
+    let source: SourceIdentity = serde_json::from_value(
+        serde_json::json!({"repository":"ab".repeat(16),"revision":"cd".repeat(32),"path":"/"}),
+    )
+    .unwrap();
+    let file = |path: &str| InputFile {
+        logical_path: path.into(),
+        source: source.clone(),
+        source_path: path.into(),
+        address: "synthetic-address".into(),
+        sha256: "ef".repeat(32).try_into().unwrap(),
+        size: 1,
+    };
+    let robot = SelectedRobot {
+        name: "Synthetic source model".into(),
+        asset: file("library/robots/vendor/model/urdf/model.urdf"),
+        package_files: vec![file("library/robots/vendor/model/urdf/model.urdf")],
+        source_manifest: None,
+        manifest_matches_package: true,
+    };
+    let selection = SelectedInputs {
+        scenario: file("scenarios/ordinary.json"),
+        mission_name: None,
+        mission: file("missions/locomotion/package.rhai"),
+        robot: Some(robot.clone()),
+        participants: Default::default(),
+        scene: Some(file("open-court.usda")),
+    };
+    let controller: MatchController = serde_json::from_value(serde_json::json!({"controller":"019a5b30-0000-7000-8000-000000000001","controllerSha256":"12".repeat(32),"evidenceReport":"019a5b30-0000-7000-8000-000000000002"})).unwrap();
+    let facts = RuntimeFacts {
+        server_source: source.clone(),
+        runtime_image: format!("registry/runtime@sha256:{}", "34".repeat(32)),
+        axionomy_revision: veoveo_mcp_sim::facts::AXIONOMY_REVISION
+            .to_owned()
+            .try_into()
+            .unwrap(),
+        worker: WorkerIdentity {
+            worker_revision_label: "synthetic".into(),
+            worker_files_sha256: Default::default(),
+            python: "3.12.12".into(),
+            packages: Default::default(),
+            isaaclab_revision: GitRevision::try_from("ab".repeat(20)).unwrap(),
+            robot_lab_revision: "cd".repeat(20).try_into().unwrap(),
+            confine_revision: "ef".repeat(20).try_into().unwrap(),
+        },
+    };
+    let inputs = Inputs {
+        project: source.clone(),
+        library: source,
+        controller_size: 1,
+        files: vec![
+            selection.scenario.clone(),
+            selection.mission.clone(),
+            selection.scene.clone().unwrap(),
+            robot.asset.clone(),
+        ],
+    };
+    let envelope = |motion: &veoveo_mcp_sim::motion::MotionReport| serde_json::json!({"taskId":motion.invocation_id,"invocationId":motion.invocation_id,"selection":selection,"inputs":inputs,"controller":{"artifact":controller.controller,"sha256":controller.controller_sha256},"executables":facts,"replay":{"arguments":{"scenario":"scenarios/ordinary.json"}},"executionGateClosed":false,"physical":{"executionOutcome":"finished","workerExitSuccess":true,"workerCleanup":"stdin_closed_exited","infrastructureError":null,"mission":motion}});
+    let check = |motion: &veoveo_mcp_sim::motion::MotionReport| {
+        validate_motion_evidence_fixture(&envelope(motion), &robot, &controller, &facts)
+    };
+    let mut complete = mission();
+    for _ in 0..4 {
+        let request = complete.request(1000).unwrap();
+        complete
+            .accept(reply(&request, measurement(&request)))
+            .unwrap();
+    }
+    let report = complete.report().unwrap();
+    assert!(check(&report).is_ok());
+    let mut unknown = report.clone();
+    unknown.unreported_physical_tail_known = false;
+    assert!(check(&unknown).is_err());
+    let mut pending = mission();
+    pending.request(1000).unwrap();
+    assert!(!pending.report().unwrap().unreported_physical_tail_known);
+    assert!(check(&pending.report().unwrap()).is_err());
+    for reason in ["cancelled", "interrupted"] {
+        let mut partial = mission();
+        let request = partial.request(1000).unwrap();
+        partial
+            .accept(reply(&request, measurement(&request)))
+            .unwrap();
+        if reason == "cancelled" {
+            partial.cancelled().unwrap();
+        } else {
+            partial.interrupted().unwrap();
+        }
+        let report = partial.report().unwrap();
+        assert!(!report.unreported_physical_tail_known);
+        assert!(check(&report).is_err());
+    }
 }
