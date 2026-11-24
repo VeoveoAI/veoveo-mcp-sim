@@ -57,3 +57,12 @@ test('execution failure with no physical result distinguishes absent media from 
  assert.match(evidence({...report,outputs:{video:{artifact:'retained-video'}}},{}).text,/retained recording is not currently readable/);
  assert.equal(evidence({...report,infrastructureError:null},{}).text,'No recording was retained for this historical run.');
 });
+
+test('standalone projection is authoritative over independently readable asset metadata',()=>{
+ const report={outputs:{video:{artifact:'published-selected-member'}}};
+ assert.equal(evidence(report,{video:{}},{media:{video:'/caller-checked-selected-route'}}).text,'The recording is available.');
+ assert.match(evidence(report,{video:{}},{media:null}).text,/recording or frame map is not currently readable/);
+ assert.match(evidence(report,{video:{}},{media:null,semanticOnly:true}).text,/native branch has no matching retained recording/);
+ assert.match(evidence(report,{video:{}},{media:null,pointUnavailable:true}).text,/requested native point could not be opened/);
+ assert.equal(evidence(report,{video:{}}).text,'The recording is available.');
+});

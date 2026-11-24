@@ -422,75 +422,81 @@ async fn recording(
     artifacts: &ArtifactClient,
     trial: Option<&str>,
 ) -> Result<Value> {
-    let (video, map) = members(report, trial)?;
-    let video_record = member(artifacts, video, VIDEO_LIMIT).await?;
-    member(artifacts, map, MAP_LIMIT).await?;
-    let downloaded = artifacts.download(map).await?;
-    ensure!(
-        downloaded.length.is_none_or(|size| size <= MAP_LIMIT),
-        "frame map exceeds bound"
-    );
-    let mut bytes = Vec::new();
-    downloaded
-        .body
-        .into_reader()
-        .take(MAP_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    ensure!(
-        bytes.len() as u64 <= MAP_LIMIT
-            && media_outputs(&report.document, trial)?["frameTimeMap"]["sha256"]
-                == serde_json::to_value(digest(&bytes))?,
-        "frame map binding differs"
-    );
-    let frames = frame_times(&bytes)?;
-    let index = crate::history::trial_index(&report.document, trial)
-        .map_err(|_| anyhow::anyhow!("trial refused"))?;
-    let mission = index
-        .map(|index| &report.document["physical"]["mission"]["trials"][index])
-        .unwrap_or(&report.document["physical"]["mission"]);
-    let observations = mission
-        .get("observations")
-        .and_then(Value::as_array)
-        .context("physical observations missing")?;
-    let dt = report
-        .document
-        .pointer("/physical/mission/physicsDtNs")
-        .and_then(Value::as_u64)
-        .context("physics clock missing")?;
-    let mut step = 0_u64;
-    let mut cues = Vec::new();
-    for observation in observations {
-        let start = if index.is_some() {
-            observation["physical"]["startPhysicsStep"]
-                .as_u64()
-                .context("paired interval start missing")?
-        } else {
-            step
-        };
-        step = if index.is_some() {
-            observation["physical"]["endPhysicsStep"]
-                .as_u64()
-                .context("paired observation clock missing")?
-        } else {
-            step.checked_add(
-                observation["completedPhysicsSteps"]
+    let mut operation = MediaOperation::MemberBinding;
+    let result = async {
+        let (video, map) = members(report, trial)?;
+        operation = MediaOperation::VideoMetadata;
+        let video_record = member(artifacts, video, VIDEO_LIMIT).await?;
+        operation = MediaOperation::MapMetadata;
+        member(artifacts, map, MAP_LIMIT).await?;
+        operation = MediaOperation::Download;
+        let downloaded = artifacts.download(map).await?;
+        ensure!(
+            downloaded.length.is_none_or(|size| size <= MAP_LIMIT),
+            "frame map exceeds bound"
+        );
+        let mut bytes = Vec::new();
+        downloaded
+            .body
+            .into_reader()
+            .take(MAP_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        operation = MediaOperation::MediaValidation;
+        ensure!(
+            bytes.len() as u64 <= MAP_LIMIT
+                && media_outputs(&report.document, trial)?["frameTimeMap"]["sha256"]
+                    == serde_json::to_value(digest(&bytes))?,
+            "frame map binding differs"
+        );
+        let frames = frame_times(&bytes)?;
+        let index = crate::history::trial_index(&report.document, trial)
+            .map_err(|_| anyhow::anyhow!("trial refused"))?;
+        let mission = index
+            .map(|index| &report.document["physical"]["mission"]["trials"][index])
+            .unwrap_or(&report.document["physical"]["mission"]);
+        let observations = mission
+            .get("observations")
+            .and_then(Value::as_array)
+            .context("physical observations missing")?;
+        let dt = report
+            .document
+            .pointer("/physical/mission/physicsDtNs")
+            .and_then(Value::as_u64)
+            .context("physics clock missing")?;
+        let mut step = 0_u64;
+        let mut cues = Vec::new();
+        for observation in observations {
+            let start = if index.is_some() {
+                observation["physical"]["startPhysicsStep"]
                     .as_u64()
-                    .context("observation steps missing")?,
-            )
-            .context("clock overflow")?
-        };
-        let frame = frames.iter().find(|frame| frame.0 >= step);
-        let observed = if index.is_some() {
-            &observation["physical"]
-        } else {
-            observation
-        };
-        cues.push(json!({"sequence":observed["sequence"],"round":observed["round"],"waypoint":observed["waypoint"],"outcome":observed["outcome"],
-            "observedPhysicsStep":step,"observedTimeSeconds":step as f64*dt as f64/1e9,
-            "capturedPhysicsStep":frame.map(|frame|frame.0),"videoTimeSeconds":frame.map(|frame|frame.1),
-            "capturedTimeSeconds":frame.map(|frame|frame.0 as f64*dt as f64/1e9),
-            "startFrame": clock_frame(start, &frames, dt)}));
+                    .context("paired interval start missing")?
+            } else {
+                step
+            };
+            step = if index.is_some() {
+                observation["physical"]["endPhysicsStep"]
+                    .as_u64()
+                    .context("paired observation clock missing")?
+            } else {
+                step.checked_add(
+                    observation["completedPhysicsSteps"]
+                        .as_u64()
+                        .context("observation steps missing")?,
+                )
+                .context("clock overflow")?
+            };
+            let frame = frames.iter().find(|frame| frame.0 >= step);
+            let observed = if index.is_some() {
+                &observation["physical"]
+            } else {
+                observation
+            };
+            cues.push(json!({"sequence":observed["sequence"],"round":observed["round"],"waypoint":observed["waypoint"],"outcome":observed["outcome"],
+                "observedPhysicsStep":step,"observedTimeSeconds":step as f64*dt as f64/1e9,
+                "capturedPhysicsStep":frame.map(|frame|frame.0),"videoTimeSeconds":frame.map(|frame|frame.1),
+                "capturedTimeSeconds":frame.map(|frame|frame.0 as f64*dt as f64/1e9),
+                "startFrame": clock_frame(start, &frames, dt)}));
     }
     let query = trial.map_or_else(String::new, |trial| format!("?trial={trial}"));
     Ok(
@@ -501,6 +507,20 @@ async fn recording(
             "capturedPhysicsStep":frame.0,"videoTimeSeconds":frame.1,"capturedTimeSeconds":frame.0 as f64*dt as f64/1e9})),
         "cues":cues}),
     )
+    }
+    .await;
+    if let Err(error) = &result {
+        let failure = media_failure(error);
+        tracing::warn!(
+            phase = "recording_projection",
+            operation = operation.as_str(),
+            failure_class = failure.class,
+            http_status = failure.http_status,
+            rpc_code = failure.rpc_code,
+            "native recording projection unavailable"
+        );
+    }
+    result
 }
 
 fn clock_frame(step: u64, frames: &[(u64, f64)], dt: u64) -> Value {

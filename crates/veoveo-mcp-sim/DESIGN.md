@@ -1550,3 +1550,19 @@ does not force held-out inference onto that image: the existing caller-readable
 explicit parent and checkpoint/model checks permit evaluation on the sealed main
 worker. Match qualification compares its walking evidence with the actual match
 worker; it does not equate the training-parent image with either execution.
+
+## Standalone recording projection state
+
+Standalone review describes playback availability from its verified media projection
+for the exact selected trial and native point. Independently readable asset
+metadata alone does not establish a usable frame map or player. A recorded member
+whose projection is unavailable keeps the report/history visible and offers an
+explicit reload of the same selection. Known semantic-only branches and unresolved
+native points keep their existing distinct explanations. Embedded asset review
+retains its existing caller-checked member availability behavior.
+
+Recording projection failures retain only the existing closed operation stage,
+typed failure class and numeric upstream status/code when supplied. They never
+log arbitrary errors, source/report identities, URLs or grant values. Media route
+authorization and Range behavior are unchanged; reload performs ordinary current
+caller checks and does not retry a Task or choose another trial.

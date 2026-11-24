@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -125,6 +125,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   }
   if(ownOrigin&&ownAssetsWithoutReviewUri)delete assets.reviewUri;
   if(paired&&family==='game'&&(missingComparisonMedia!==null||semanticOnlySide!==null||unavailablePointSide!==null)){const sides=[bootstrap,bootstrap.comparison];for(const side of sides)if(side.media)side.media.cues=side.media.cues.map(cue=>({...cue,round:0}));if(missingComparisonMedia!==null)sides[missingComparisonMedia].media=null;if(semanticOnlySide!==null){sides[semanticOnlySide].media=null;sides[semanticOnlySide].semanticOnly=true;}if(unavailablePointSide!==null){sides[unavailablePointSide].media=null;sides[unavailablePointSide].history=null;sides[unavailablePointSide].pointUnavailable=true;}}
+  if(ownOrigin&&!paired&&!grid){if(missingStandaloneMedia)bootstrap.media=null;if(semanticOnlyStandalone){bootstrap.media=null;bootstrap.semanticOnly=true;}if(pointUnavailable){bootstrap.media=null;bootstrap.history=null;bootstrap.pointUnavailable=true;}}
   if(modelIdentity){assets.selection.robot={...assets.selection.robot,...modelIdentity};if(assets.participants)for(const role of ['red','blue'])assets.participants[role].robot={...assets.participants[role].robot,...modelIdentity};}
   const body = new Element('body'), ids = new Map();
   for (const id of ['refresh','library','error','task','cancel','task-status','retention-status','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
@@ -1382,4 +1383,34 @@ test('unreadable branch and refused or malformed definition remain errors rather
   assert.doesNotMatch(review.textContent,/no Rhai simulations/);assert.ok(!review.querySelectorAll('button').some(b=>b.textContent==='Browse pinned project files ↗'));
   assert.ok(!app.calls.includes('run'));
  }
+});
+
+
+test('standalone recording status requires the exact selected playable media even when video asset metadata is readable',async()=>{
+ const app=fixture('game',{trial:'trial-0003',missingStandaloneMedia:true});await settle();
+ const root=app.ids.get('inspection'),status=root.querySelector('.recording-status');
+ assert.match(status.textContent,/recording or frame map is not currently readable/);assert.doesNotMatch(status.textContent,/recording is available/);
+ assert.equal(root.querySelectorAll('video').length,0);assert.match(root.textContent,/Other retained evidence remains/);
+ const retry=root.querySelector('.recording-retry');assert.equal(retry.textContent,'Retry recording');retry.onclick();assert.deepEqual(app.reloads,[true]);assert.equal(app.navigations.length,0);
+ const ready=fixture('game',{trial:'trial-0003'});await settle();
+ assert.equal(ready.ids.get('inspection').querySelector('.recording-status').textContent,'The recording is available.');
+ assert.equal(ready.ids.get('inspection').querySelector('video').src,'/review/fixture-report/video?trial=trial-0003');
+ assert.equal(ready.ids.get('inspection').querySelector('.recording-retry'),null);
+});
+
+test('standalone semantic-only and unknown-point states never advertise a neighboring recording',async()=>{
+ const semantic=fixture('game',{semanticOnlyStandalone:true});await settle();
+ const semanticRoot=semantic.ids.get('inspection');assert.match(semanticRoot.querySelector('.recording-status').textContent,/native branch has no matching retained recording/);
+ assert.equal(semanticRoot.querySelectorAll('video').length,0);assert.equal(semanticRoot.querySelector('.recording-retry'),null);
+ const unknown=fixture('game',{pointUnavailable:true});await settle();
+ const unknownRoot=unknown.ids.get('inspection');assert.match(unknownRoot.querySelector('.recording-status').textContent,/requested native point could not be opened/);
+ assert.equal(unknownRoot.querySelectorAll('video').length,0);assert.equal(unknownRoot.querySelector('.recording-retry'),null);
+});
+
+test('standalone native media error offers explicit reload and embedded member availability is unchanged',async()=>{
+ const app=fixture('game');await settle();const root=app.ids.get('inspection'),video=root.querySelector('video');video.onerror();
+ assert.match(root.querySelector('.recording-status').textContent,/Playback is currently unavailable/);
+ video.onerror();assert.equal(root.querySelectorAll('.recording-retry').length,1);root.querySelector('.recording-retry').onclick();assert.equal(app.reloads.length,1);
+ const embedded=fixture('game',{ownOrigin:false,missingStandaloneMedia:true});await settle();
+ assert.equal(embedded.ids.get('inspection').querySelector('.recording-status').textContent,'The recording is available.');
 });
