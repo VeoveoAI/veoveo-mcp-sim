@@ -59,6 +59,10 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   governing.push(sourceFile('definitions.rhai'));
   assets.selection.governingMission={manifest:governing[0],files:governing};
   const bootstrap = { report,assets:deniedAssets?null:assets,history:missingHistory?null:history,hubOrigin:'https://hub.example',media:family === 'training'?null:{video:'/review/fixture-report/video',cues:[]} };
+  if(failedProjection&&!report.document.physical){
+    if(!report.document.outputs?.semanticSnapshot?.artifact)bootstrap.history=null;
+    if(!report.document.outputs?.video?.artifact){bootstrap.media=null;assets.video=null;}
+  }
   if(family==='game'){
     // Synthetic UI/report transport only. Native store, GPU media and browser
     // qualification are separate from this complete-controller DOM fixture.
@@ -1172,4 +1176,48 @@ test('a pending report refusal cannot replace newly selected project content',as
  const app=fixture('motion',{ownOrigin:false,reportFailures:1,holdRunRead:true});await settle();app.ids.get('view-projects').onclick();await settle();
  assert.match(app.ids.get('project-inspection').textContent,/Go2 locomotion gates/);app.releaseRunRead();await settle();
  assert.equal(app.ids.get('run-view').hidden,true);assert.doesNotMatch(app.ids.get('project-inspection').textContent,/could not be opened/);assert.equal(selectedReportRetry(app),undefined);assert.equal(app.ids.get('error').textContent,'');
+});
+
+// Faithful retained-report shape: input-read infrastructure failure, null physical,
+// no output members, but both frozen participants. No Task status is synthesized.
+test('a failed execution without physical outputs keeps both identities and no phantom media or history error',async()=>{
+ const actual=process.env.SIM_INFRASTRUCTURE_FAILED_REPORT_JSON?JSON.parse(fs.readFileSync(process.env.SIM_INFRASTRUCTURE_FAILED_REPORT_JSON,'utf8')):null;
+ const document=actual?.document||actual||{physical:null,infrastructureError:'caller-bound Lore file read failed',executionGateClosed:false,outputs:{},incompleteOutputs:[],selection:{missionName:'Selected pair exercise',participants:{red:{name:'Deep Robotics Lite3'},blue:{name:'Unitree Go2'}}}};
+ for(const ownOrigin of [true,false]){
+  const app=fixture('motion',{ownOrigin,failedProjection:document});await settle();
+  const root=app.ids.get('inspection'),text=root.textContent;
+  assert.equal(root.querySelector('.outcome').textContent,'failed');
+  assert.match(text,/The simulation failed. No physical result was retained/);
+  assert.match(text,/Red: Deep Robotics Lite3/);assert.match(text,/Blue: Unitree Go2/);
+  assert.match(text,/No recording or frame map was retained with this failed execution/);
+  assert.match(text,/No native semantic snapshot was retained/);
+  assert.match(text,/Retained diagnostic: caller-bound Lore file read failed/);
+  assert.doesNotMatch(text,/historical run|not currently readable|history did not load|Reading the retained semantic snapshot|0\.0 simulated seconds/);
+  assert.equal(root.querySelectorAll('video').length,0);
+  assert.equal(app.calls.filter(name=>name==='inspect_history').length,0);
+ }
+});
+test('a retained optional snapshot and recording remain independently readable without physical telemetry',async()=>{
+ const app=fixture('motion',{failedProjection:{physical:null,infrastructureError:'native execution failed',outputs:{video:{artifact:'retained-video'},frameTimeMap:{artifact:'retained-map'},semanticSnapshot:{artifact:'retained-snapshot'}}}});await settle();
+ const root=app.ids.get('inspection');
+ assert.equal(root.querySelector('.outcome').textContent,'failed');
+ assert.equal(root.querySelectorAll('video').length,1);
+ assert.equal(app.selectedHistories.length,1);
+ assert.match(root.textContent,/The recording is available/);
+ assert.doesNotMatch(root.textContent,/No native semantic snapshot was retained|historical run/);
+});
+test('ambiguous missing physical telemetry never invents an interrupted mission',async()=>{
+ const app=fixture('motion',{failedProjection:{physical:null,outputs:{}}});await settle();
+ assert.equal(app.ids.get('inspection').querySelector('.outcome').textContent,'Outcome unavailable');
+ assert.doesNotMatch(app.ids.get('inspection').textContent,/The simulation failed/);
+});
+
+test('retained cancelled and interrupted physical outcomes take precedence over infrastructure diagnostics',async()=>{
+ for(const status of ['cancelled','interrupted','failed']){
+  const mission={status,physicsDtNs:5000000,completedPhysicsSteps:'1',observations:[],unreportedPhysicalTailKnown:true};
+  const app=fixture('motion',{failedProjection:{physical:{mission,recording:{status:'partial'}},infrastructureError:'native finalization failed',outputs:{video:{artifact:'retained-video'},frameTimeMap:{artifact:'retained-map'},semanticSnapshot:{artifact:'retained-snapshot'}}}});await settle();
+  assert.equal(app.ids.get('inspection').querySelector('.outcome').textContent,status);
+  assert.match(app.ids.get('inspection').textContent,/A partial recording is available/);
+  assert.doesNotMatch(app.ids.get('inspection').textContent,/The simulation failed. No physical result was retained/);
+ }
 });

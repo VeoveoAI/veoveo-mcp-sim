@@ -570,6 +570,13 @@ screen states that evidence failure plainly, while a historical report without
 capture remains distinct from an existing recording the current caller cannot
 read. No inaccessible Task state is inferred from the mission or report.
 
+A retained infrastructure error with no physical result is shown as a failed
+execution, not an interrupted physical mission. Missing output members are stated
+as not retained, without claiming historical age, revoked access, or a measured
+zero interval. Both retained participant identities remain visible without trial
+telemetry. An absent semantic snapshot is not sent through the history loader;
+referenced but unreadable evidence keeps its independent access state.
+
 Run-list recording markers come only from a bounded authorized report read and
 fresh native Artifact reads for both its video and frame map. Metadata is a
 search hint, never a grant. A denied, revoked or unavailable member removes the

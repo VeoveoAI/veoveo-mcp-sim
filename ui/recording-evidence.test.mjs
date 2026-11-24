@@ -50,3 +50,10 @@ test('native learning shows checkpoint retention separately from completed learn
   assert.match(evidence(report,{checkpoint:null}).text,/not currently readable/);
   assert.equal(evidence(report,{checkpoint:{}}).text,'The learned checkpoint is available. No camera recording was requested.');
 });
+
+test('execution failure with no physical result distinguishes absent media from inaccessible retained media',()=>{
+ const report={physical:null,infrastructureError:'caller-bound Lore file read failed',outputs:{}};
+ assert.equal(evidence(report,{}).text,'No recording or frame map was retained with this failed execution.');
+ assert.match(evidence({...report,outputs:{video:{artifact:'retained-video'}}},{}).text,/retained recording is not currently readable/);
+ assert.equal(evidence({...report,infrastructureError:null},{}).text,'No recording was retained for this historical run.');
+});
