@@ -23,6 +23,7 @@ fn setup() -> TrainingMission {
             seed: 17,
             num_envs: 256,
             max_iterations: 25,
+            rel_standing_envs: None,
         },
         "ab".repeat(32),
     )
@@ -35,7 +36,8 @@ fn setup() -> TrainingMission {
     mission.ready(WorkerOutput {protocol_version:PROTOCOL_VERSION,invocation_id:init.invocation_id,
         event:WorkerEvent::TrainingReady {inputs:json!({"robotUrdfSha256":"ab".repeat(32),"seed":17,"numEnvs":256,"maxIterations":25,
             "physicsBackend":"newton_mujoco_warp","solverUseMujocoCpu":false,"terrain":"native_registered_flat_plane",
-            "projectUsdSceneConsumed":false,"nativeTask":"synthetic-native-task-name"})}}).unwrap();
+            "projectUsdSceneConsumed":false,"nativeTask":"synthetic-native-task-name",
+            "standingCommandSampling":{"requested":null,"nativeDefault":0.02,"effective":0.02,"semantics":"native_command_resampling_probability"}})}}).unwrap();
     mission
 }
 fn observation(request: &WorkerInput, outcome: TrainingOutcome, iterations: u64) -> WorkerOutput {

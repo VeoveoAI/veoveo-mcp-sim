@@ -268,6 +268,7 @@ pub struct NativeTrainingEnvironment {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
 #[serde(rename_all = "camelCase")]
 pub struct RunAssets {
+    pub report: ArtifactId,
     pub selection: Option<VerifiedRunSelection>,
     pub unavailable: Option<String>,
     pub controller: Option<AssetViewLink>,

@@ -322,6 +322,7 @@ pub async fn execute(
             }
             let observed = receive(&mut output, deadline, &stop).await?;
             accept_observation(&mut mission, observed)?;
+            present_accepted(&mission, &mut input, &mut output, &stop.interruption).await?;
         }
         Result::<()>::Ok(())
     }
@@ -555,10 +556,90 @@ async fn cancel_pending(
         cancellation_reply(input, output, &cancel, until, &stop.interruption).await?
     {
         accept_observation(mission, observed)?;
+        present_accepted(mission, input, output, &stop.interruption).await?;
         Ok(CancellationAcknowledgement::MeasuredReply)
     } else {
         Ok(CancellationAcknowledgement::DeadlineExceeded)
     }
+}
+
+async fn present_accepted(
+    mission: &ActiveMission,
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    interruption: &CancellationToken,
+) -> Result<()> {
+    let Some(command) = mission.presentation_command()? else {
+        return Ok(());
+    };
+    exchange_presentation(
+        &command,
+        input,
+        output,
+        interruption,
+        Duration::from_secs(10),
+    )
+    .await
+}
+
+async fn exchange_presentation(
+    command: &WorkerInput,
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    interruption: &CancellationToken,
+    grace: Duration,
+) -> Result<()> {
+    // Acceptance already happened. Caller cancellation forbids new physics but
+    // does not erase this bounded chance to render its actual final boundary.
+    let render = async {
+        send(input, command).await?;
+        let reply = frame(output).await?;
+        validate_presentation(command, &reply)
+    };
+    tokio::select! {
+        biased;
+        () = interruption.cancelled() => Err(WaitStop::Interrupted.into()),
+        result = tokio::time::timeout(grace, render) => {
+            result.context("native paired presentation acknowledgement timed out")?
+        }
+    }
+}
+
+fn validate_presentation(command: &WorkerInput, reply: &WorkerOutput) -> Result<()> {
+    let WorkerCommand::PresentPairs { presentation } = &command.command else {
+        anyhow::bail!("presentation validator received a physical command");
+    };
+    ensure!(
+        reply.protocol_version == PROTOCOL_VERSION && reply.invocation_id == command.invocation_id,
+        "paired presentation acknowledgement has a stale invocation"
+    );
+    let WorkerEvent::PairsPresented { acknowledgement } = &reply.event else {
+        anyhow::bail!("expected the paired presentation acknowledgement");
+    };
+    ensure!(
+        &acknowledgement.presentation == presentation.as_ref(),
+        "paired presentation acknowledgement changed its accepted event"
+    );
+    for (expected, captured) in presentation.trials.iter().zip(&acknowledgement.frames) {
+        ensure!(
+            captured.trial_id == expected.trial_id
+                && captured.captured_physics_step == presentation.observed_physics_step
+                && captured.frame <= 24_000
+                && (captured.presentation_recorded
+                    || (presentation.observed_physics_step == 0
+                        && captured.frame == 0
+                        && !expected.red_scored
+                        && !expected.blue_scored)),
+            "paired presentation acknowledgement changed trial or frame identity"
+        );
+    }
+    tracing::info!(
+        sequence = presentation.sequence.0,
+        observed_physics_step = presentation.observed_physics_step,
+        trial_count = presentation.trials.len(),
+        "accepted paired camera boundary acknowledged"
+    );
+    Ok(())
 }
 
 fn accept_observation(mission: &mut ActiveMission, observed: WorkerOutput) -> Result<()> {
@@ -703,6 +784,105 @@ fn readonly_inputs(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn presentation_fixture() -> (WorkerInput, WorkerOutput) {
+        let presentation = PairPresentation {
+            sequence: Sequence(1),
+            observed_physics_step: 400,
+            trials: std::array::from_fn(|index| PairTrialPresentation {
+                trial_id: format!("trial-{index:04}"),
+                round: 0,
+                accepted_point: format!("run-{}:4", "ab".repeat(16)),
+                red_semantic_rate: "tag/rate/observe/red/tag/tagged".into(),
+                blue_semantic_rate: "tag/rate/observe/blue/tag/missed".into(),
+                red_scored: true,
+                blue_scored: false,
+            }),
+        };
+        let invocation_id = InvocationId(uuid::Uuid::new_v4());
+        let reply = WorkerOutput {
+            protocol_version: PROTOCOL_VERSION,
+            invocation_id,
+            event: WorkerEvent::PairsPresented {
+                acknowledgement: Box::new(PairPresentationAck {
+                    presentation: presentation.clone(),
+                    frames: std::array::from_fn(|index| PairPresentedFrame {
+                        trial_id: format!("trial-{index:04}"),
+                        captured_physics_step: 400,
+                        frame: 40,
+                        presentation_recorded: true,
+                    }),
+                }),
+            },
+        };
+        (
+            WorkerInput {
+                protocol_version: PROTOCOL_VERSION,
+                invocation_id,
+                command: WorkerCommand::PresentPairs {
+                    presentation: Box::new(presentation),
+                },
+            },
+            reply,
+        )
+    }
+
+    #[test]
+    fn paired_presentation_ack_requires_all_four_native_points_and_actual_frames() {
+        let (command, reply) = presentation_fixture();
+        let command: WorkerInput =
+            serde_json::from_slice(&serde_json::to_vec(&command).unwrap()).unwrap();
+        let reply: WorkerOutput =
+            serde_json::from_slice(&serde_json::to_vec(&reply).unwrap()).unwrap();
+        validate_presentation(&command, &reply).unwrap();
+        for change in 0..4 {
+            let mut invalid = reply.clone();
+            let WorkerEvent::PairsPresented { acknowledgement } = &mut invalid.event else {
+                unreachable!()
+            };
+            match change {
+                0 => {
+                    acknowledgement.presentation.trials[3].accepted_point =
+                        format!("run-{}:5", "ab".repeat(16))
+                }
+                1 => acknowledgement.frames[3].trial_id = "trial-0000".into(),
+                2 => acknowledgement.frames[3].presentation_recorded = false,
+                _ => acknowledgement.presentation.sequence = Sequence(2),
+            }
+            assert!(validate_presentation(&command, &invalid).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn paired_presentation_ack_uses_real_jsonl_and_a_hung_renderer_is_bounded() {
+        let (command, reply) = presentation_fixture();
+        let mut bytes = serde_json::to_vec(&reply).unwrap();
+        bytes.push(b'\n');
+        let mut output = bytes.as_slice();
+        exchange_presentation(
+            &command,
+            &mut tokio::io::sink(),
+            &mut output,
+            &CancellationToken::new(),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+        let (quiet, _held_open) = tokio::io::duplex(4096);
+        let mut output = BufReader::new(quiet);
+        let started = std::time::Instant::now();
+        let error = exchange_presentation(
+            &command,
+            &mut tokio::io::sink(),
+            &mut output,
+            &CancellationToken::new(),
+            Duration::from_millis(20),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("acknowledgement timed out"));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 
     fn short_shutdown() -> ShutdownLimits {
         ShutdownLimits {

@@ -174,6 +174,12 @@ impl ActiveMission {
             Self::Game(m) => m.cancel_command(),
         }
     }
+    pub fn presentation_command(&self) -> Result<Option<WorkerInput>, MissionError> {
+        match self {
+            Self::Game(m) => m.presentation_command(),
+            _ => Ok(None),
+        }
+    }
     pub fn cancelled(&mut self) -> Result<Point, MissionError> {
         match self {
             Self::Navigation(m) => m.cancelled(),

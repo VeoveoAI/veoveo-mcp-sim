@@ -381,7 +381,7 @@ fn batch_ready(batch: &GameBatch, world: &PairWorldSpec) -> WorkerOutput {
         protocol_version: PROTOCOL_VERSION,
         invocation_id: batch.initialize().invocation_id,
         event: WorkerEvent::PairsReady {
-            inputs: serde_json::json!({"physics_dt_ns":5_000_000,"policy_decimation":4,
+            inputs: serde_json::json!({"physics_dt_ns":5_000_000,"policy_decimation":4,"accepted_game_presentation":true,
             "controllers":{"red":{"robotUrdfSha256":"ab".repeat(32),"controllerSha256":"cd".repeat(32)},
                 "blue":{"robotUrdfSha256":"ab".repeat(32),"controllerSha256":"cd".repeat(32)}},
             "membership":(0..4).map(|index|serde_json::json!({"trialId":format!("trial-{index:04}"),"nativeWorld":index,"participants":{"red":index,"blue":index}})).collect::<Vec<_>>(),
@@ -479,6 +479,28 @@ fn actual_jsonl_pair_variants_drive_four_independent_native_round_loops() {
             previous = Some((**observation).clone());
         }
         batch.accept(decoded).unwrap();
+        let presentation = batch.presentation_command().unwrap().unwrap();
+        let WorkerCommand::PresentPairs { presentation } = presentation.command else {
+            panic!("expected only render acknowledgement")
+        };
+        assert_eq!(
+            presentation.observed_physics_step,
+            previous.as_ref().unwrap().end_physics_step
+        );
+        for (row, trial) in presentation
+            .trials
+            .iter()
+            .zip(batch.report().unwrap().trials)
+        {
+            let observation = trial.observations.last().unwrap();
+            assert_eq!(
+                row.accepted_point,
+                axionomy_studio_api::PointId::from(observation.accepted_point).to_string()
+            );
+            assert_eq!(row.red_scored, observation.red_scored);
+            assert_eq!(row.blue_scored, observation.blue_scored);
+            assert_eq!(row.trial_id, trial.trial_id);
+        }
     }
     assert!(batch.request(400).unwrap().is_none());
     let report = batch.report().unwrap();

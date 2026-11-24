@@ -79,6 +79,9 @@ pub struct PairReportObservation {
     pub red_semantic_rate: String,
     pub blue_semantic_rate: String,
     pub separation_m: f64,
+    pub accepted_point: Point,
+    pub red_scored: bool,
+    pub blue_scored: bool,
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,16 +278,23 @@ impl GameMission {
         let blue_exchange = self.program.observation("blue", &blue)?;
         let red_semantic_rate = red_exchange.rate().as_str().to_owned();
         let blue_semantic_rate = blue_exchange.rate().as_str().to_owned();
+        let red_before = self.program.quantity("red_score")?;
+        let blue_before = self.program.quantity("blue_score")?;
         // One native atomic ordered application prevents a half-accepted physical pair.
         let point = self
             .program
             .commit_ordered(pending.point, &[red_exchange, blue_exchange])?;
         let lifecycle = observation.outcome;
+        let red_scored = self.program.quantity("red_score")? > red_before;
+        let blue_scored = self.program.quantity("blue_score")? > blue_before;
         self.observations.push(PairReportObservation {
             physical: observation,
             red_semantic_rate,
             blue_semantic_rate,
             separation_m,
+            accepted_point: point,
+            red_scored,
+            blue_scored,
         });
         self.pending = None;
         if lifecycle != IntervalOutcome::Completed || adverse {
@@ -552,9 +562,10 @@ impl GameBatch {
         };
         if inputs["physics_dt_ns"].as_u64() != Some(self.world.physics_dt_ns)
             || inputs["policy_decimation"].as_u64() != Some(u64::from(self.world.policy_decimation))
+            || inputs["accepted_game_presentation"] != true
         {
             return Err(MissionError::InvalidObservation(
-                "paired worker returned another clock",
+                "paired worker returned another clock or lacks native presentation acknowledgement",
             ));
         }
         for (name, model, controller) in [
@@ -818,6 +829,43 @@ impl GameBatch {
                 sequence: Sequence(self.sequence),
             })
         })
+    }
+
+    /// Only a fully accepted four-ref interval can acknowledge a camera boundary.
+    pub fn presentation_command(&self) -> Result<Option<crate::WorkerInput>, MissionError> {
+        if self.pending.is_some() || self.sequence <= 1 {
+            return Ok(None);
+        }
+        let mut rows = Vec::new();
+        let mut step = None;
+        for (index, trial) in self.trials.iter().enumerate() {
+            let Some(observation) = trial.observations.last() else {
+                return Ok(None);
+            };
+            if observation.physical.sequence != Sequence(self.sequence - 1)
+                || step.is_some_and(|value| value != observation.physical.end_physics_step)
+            {
+                return Ok(None);
+            }
+            step = Some(observation.physical.end_physics_step);
+            rows.push(crate::PairTrialPresentation {
+                trial_id: format!("trial-{index:04}"),
+                round: observation.physical.round,
+                accepted_point: axionomy_studio_api::PointId::from(observation.accepted_point)
+                    .to_string(),
+                red_semantic_rate: observation.red_semantic_rate.clone(),
+                blue_semantic_rate: observation.blue_semantic_rate.clone(),
+                red_scored: observation.red_scored,
+                blue_scored: observation.blue_scored,
+            });
+        }
+        Ok(Some(self.input(crate::WorkerCommand::PresentPairs {
+            presentation: Box::new(crate::PairPresentation {
+                sequence: Sequence(self.sequence - 1),
+                observed_physics_step: step.ok_or(MissionError::NoPending)?,
+                trials: rows.try_into().map_err(|_| MissionError::Protocol)?,
+            }),
+        })))
     }
     pub fn halt(&mut self, reason: &str) -> Result<Point, MissionError> {
         let all_completed = self.trials.iter().all(|trial| {

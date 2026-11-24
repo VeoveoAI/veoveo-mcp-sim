@@ -501,6 +501,8 @@ struct TrainingScenario {
 struct TrainingBudget {
     num_envs: u32,
     max_iterations: u64,
+    #[serde(default)]
+    rel_standing_envs: Option<f64>,
 }
 #[derive(Debug, Clone)]
 pub enum PhysicalSpec {
@@ -1440,7 +1442,11 @@ impl Reader {
                 ensure!(
                     scenario.seed <= i32::MAX as u64
                         && (1..=4096).contains(&scenario.training.num_envs)
-                        && (1..=20_000).contains(&scenario.training.max_iterations),
+                        && (1..=20_000).contains(&scenario.training.max_iterations)
+                        && scenario
+                            .training
+                            .rel_standing_envs
+                            .is_none_or(|value| value.is_finite() && (0.0..=1.0).contains(&value)),
                     "native training budget is outside bounds"
                 );
                 let mission = selected_package(root, &files, &scenario.mission_package)?;
@@ -1452,6 +1458,7 @@ impl Reader {
                         seed: scenario.seed,
                         num_envs: scenario.training.num_envs,
                         max_iterations: scenario.training.max_iterations,
+                        rel_standing_envs: scenario.training.rel_standing_envs,
                     }),
                     mission,
                     0,
@@ -1859,6 +1866,26 @@ pub(crate) async fn verify_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authored_training_probability_remains_in_the_ordinary_selected_scenario() {
+        let bytes = serde_json::to_vec(&serde_json::json!({"control":"train_velocity",
+            "mission_package":"missions/training","robot_asset":"library/robots/unitree/a1_description/urdf/a1.urdf",
+            "seed":17,"training":{"num_envs":4096,"max_iterations":5000,"rel_standing_envs":0.20}})).unwrap();
+        let Scenario::TrainVelocity(selected) = parse_scenario(&bytes).unwrap() else {
+            panic!("ordinary native training expected")
+        };
+        assert_eq!(selected.training.rel_standing_envs, Some(0.20));
+        assert_eq!(
+            (
+                selected.seed,
+                selected.training.num_envs,
+                selected.training.max_iterations
+            ),
+            (17, 4096, 5000)
+        );
+        assert_eq!(selected.mission_package, "missions/training");
+    }
 
     fn stage_test_source(repository: &str, revision: &str, path: &str) -> SourceIdentity {
         SourceIdentity {

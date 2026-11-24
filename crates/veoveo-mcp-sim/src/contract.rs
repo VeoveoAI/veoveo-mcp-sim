@@ -154,6 +154,8 @@ pub struct TrainingSpec {
     pub seed: u64,
     pub num_envs: u32,
     pub max_iterations: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rel_standing_envs: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +230,41 @@ pub struct PairTrialCommand {
     pub red: [f64; 3],
     pub blue: [f64; 3],
 }
+
+/// Render-only facts from the actual native ordered observation commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairPresentation {
+    pub sequence: Sequence,
+    pub observed_physics_step: u64,
+    pub trials: [PairTrialPresentation; 4],
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairTrialPresentation {
+    pub trial_id: String,
+    pub round: u64,
+    pub accepted_point: String,
+    pub red_semantic_rate: String,
+    pub blue_semantic_rate: String,
+    pub red_scored: bool,
+    pub blue_scored: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairPresentationAck {
+    pub presentation: PairPresentation,
+    pub frames: [PairPresentedFrame; 4],
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairPresentedFrame {
+    pub trial_id: String,
+    pub captured_physics_step: u64,
+    pub frame: u64,
+    /// False only when the zero-step initial frame already existed without a cue.
+    pub presentation_recorded: bool,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PairBodyMeasurement {
@@ -282,6 +319,9 @@ pub enum WorkerCommand {
     AdvancePairs {
         sequence: Sequence,
         interval: Box<PairInterval>,
+    },
+    PresentPairs {
+        presentation: Box<PairPresentation>,
     },
     Initialize {
         world: Box<WorldSpec>,
@@ -396,6 +436,9 @@ pub enum WorkerEvent {
     PairsObserved {
         observation: Box<PairBatchMeasurement>,
     },
+    PairsPresented {
+        acknowledgement: Box<PairPresentationAck>,
+    },
     TrainingReady {
         inputs: serde_json::Value,
     },
@@ -437,6 +480,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
         enum Kind {
             InitializePairs,
             AdvancePairs,
+            PresentPairs,
             Initialize,
             InitializeTraining,
             Train,
@@ -457,6 +501,8 @@ impl<'de> Deserialize<'de> for WorkerCommand {
             #[serde(default)]
             interval: Presence<Box<PairInterval>>,
             #[serde(default)]
+            presentation: Presence<Box<PairPresentation>>,
+            #[serde(default)]
             training: Presence<Box<TrainingSpec>>,
             #[serde(default)]
             sequence: Presence<Sequence>,
@@ -472,6 +518,21 @@ impl<'de> Deserialize<'de> for WorkerCommand {
         use Presence::{Absent, Present};
         match Wire::deserialize(deserializer)? {
             Wire {
+                kind: Kind::PresentPairs,
+                presentation: Present(presentation),
+                pair: Absent,
+                interval: Absent,
+                world: Absent,
+                training: Absent,
+                sequence: Absent,
+                waypoint: Absent,
+                max_physics_steps: Absent,
+                action: Absent,
+                velocity_mps_radps: Absent,
+            } => Ok(Self::PresentPairs { presentation }),
+
+            Wire {
+                presentation: Absent,
                 kind: Kind::InitializePairs,
                 pair: Present(pair),
                 interval: Absent,
@@ -484,6 +545,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::InitializePairs { pair }),
             Wire {
+                presentation: Absent,
                 kind: Kind::AdvancePairs,
                 pair: Absent,
                 interval: Present(interval),
@@ -496,6 +558,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::AdvancePairs { sequence, interval }),
             Wire {
+                presentation: Absent,
                 kind: Kind::Initialize,
                 pair: Absent,
                 interval: Absent,
@@ -508,6 +571,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::Initialize { world }),
             Wire {
+                presentation: Absent,
                 kind: Kind::Navigate,
                 pair: Absent,
                 interval: Absent,
@@ -524,6 +588,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 max_physics_steps,
             }),
             Wire {
+                presentation: Absent,
                 kind: Kind::Control,
                 pair: Absent,
                 interval: Absent,
@@ -541,6 +606,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 max_physics_steps,
             }),
             Wire {
+                presentation: Absent,
                 kind: Kind::Cancel,
                 pair: Absent,
                 interval: Absent,
@@ -553,6 +619,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::Cancel { sequence }),
             Wire {
+                presentation: Absent,
                 kind: Kind::Shutdown,
                 pair: Absent,
                 interval: Absent,
@@ -565,6 +632,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::Shutdown),
             Wire {
+                presentation: Absent,
                 kind: Kind::InitializeTraining,
                 pair: Absent,
                 interval: Absent,
@@ -577,6 +645,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::InitializeTraining { training }),
             Wire {
+                presentation: Absent,
                 kind: Kind::Train,
                 pair: Absent,
                 interval: Absent,
@@ -602,6 +671,7 @@ impl<'de> Deserialize<'de> for WorkerEvent {
         enum Kind {
             PairsReady,
             PairsObserved,
+            PairsPresented,
             Ready,
             TrainingReady,
             Trained,
@@ -619,16 +689,31 @@ impl<'de> Deserialize<'de> for WorkerEvent {
             observation: Presence<serde_json::Value>,
             #[serde(default)]
             inputs: Presence<serde_json::Value>,
+            #[serde(default)]
+            acknowledgement: Presence<serde_json::Value>,
         }
         use Presence::{Absent, Present};
         match Wire::deserialize(deserializer)? {
             Wire {
+                kind: Kind::PairsPresented,
+                acknowledgement: Present(acknowledgement),
+                inputs: Absent,
+                waypoints: Absent,
+                observation: Absent,
+            } => Ok(Self::PairsPresented {
+                acknowledgement: serde_json::from_value(acknowledgement)
+                    .map_err(serde::de::Error::custom)?,
+            }),
+
+            Wire {
+                acknowledgement: Absent,
                 kind: Kind::PairsReady,
                 inputs: Present(inputs),
                 waypoints: Absent,
                 observation: Absent,
             } => Ok(Self::PairsReady { inputs }),
             Wire {
+                acknowledgement: Absent,
                 kind: Kind::PairsObserved,
                 inputs: Absent,
                 waypoints: Absent,
@@ -638,12 +723,14 @@ impl<'de> Deserialize<'de> for WorkerEvent {
                     .map_err(serde::de::Error::custom)?,
             }),
             Wire {
+                acknowledgement: Absent,
                 kind: Kind::Ready,
                 inputs: Absent,
                 waypoints: Present(waypoints),
                 observation: Absent,
             } => Ok(Self::Ready { waypoints }),
             Wire {
+                acknowledgement: Absent,
                 kind: Kind::Observed,
                 inputs: Absent,
                 waypoints: Absent,
@@ -653,6 +740,7 @@ impl<'de> Deserialize<'de> for WorkerEvent {
                     .map_err(serde::de::Error::custom)?,
             }),
             Wire {
+                acknowledgement: Absent,
                 kind: Kind::Controlled,
                 inputs: Absent,
                 waypoints: Absent,
@@ -662,12 +750,14 @@ impl<'de> Deserialize<'de> for WorkerEvent {
                     .map_err(serde::de::Error::custom)?,
             }),
             Wire {
+                acknowledgement: Absent,
                 kind: Kind::TrainingReady,
                 inputs: Present(inputs),
                 waypoints: Absent,
                 observation: Absent,
             } => Ok(Self::TrainingReady { inputs }),
             Wire {
+                acknowledgement: Absent,
                 kind: Kind::Trained,
                 inputs: Absent,
                 waypoints: Absent,

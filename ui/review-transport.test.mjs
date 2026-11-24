@@ -66,7 +66,8 @@ test('real notification selector and Task polling consume the native Product wra
   const { context } = fixture();
   const selected = [];
   context.selectReport = id => selected.push(id);
-  vm.runInContext(html.match(/^function selectToolResult\(.*$/m)[0], context);
+  context.nativeInput=null;
+  vm.runInContext(block('result-context')+html.match(/^function selectToolResult\(.*$/m)[0], context);
   context.selectToolResult({ result: { structuredContent: { metadata: { report: 'from-notification' } } } });
   context.selectToolResult({ structuredContent: { report: 'from-inspection' } });
   assert.deepEqual(selected, ['from-notification', 'from-inspection']);
@@ -109,4 +110,27 @@ test('semantic-only branches do not manufacture authorized media from a readable
   const {context,fullReview}=fixture({semanticOnly:true,media:null,history:{point:'unrecorded-native-ref:3',document:{frames:[1,2,3]}},focusNativeStep:3});
   assert.equal((await context.tool('inspect_history',{report:'authorized-report'})).focusStep,3);
   assert.equal(fullReview.media,null);
+});
+
+test('assets identity uses typed report or matching input and never parses a historical URL',()=>{
+ const {context}=fixture();vm.runInContext(block('result-context'),context);
+ const asset={selection:null,unavailable:null,video:null,trial:'trial-0002',reviewUri:'https://unrelated.invalid/review/another-report'};
+ const old={structuredContent:asset};
+ assert.equal(context.runResultSelection(old),null);
+ const correlated=context.runResultSelection(old,{report:'authorized-report',trial:'trial-0002',point:null});
+ assert.equal(correlated.report,'authorized-report');assert.equal(correlated.assets,null);
+ const typed=context.runResultSelection({structuredContent:{...asset,report:'authorized-report'}});
+ assert.equal(typed.report,'authorized-report');assert.equal(typed.trial,'trial-0002');
+ assert.equal(context.runResultSelection({structuredContent:{...asset,report:'foreign-report'}},{report:'authorized-report',trial:'trial-0002'}),null);
+ assert.equal(context.runResultSelection({structuredContent:{...asset,report:'authorized-report'}},{report:'authorized-report',trial:'trial-0001'}),null);
+});
+
+test('malformed history and explicit input point mismatch cannot degrade into a report-only selection',()=>{
+ const {context}=fixture();vm.runInContext(block('result-context'),context);
+ const point='run-'+('a'.repeat(32))+':4';
+ const data={report:'authorized-report',point,recordedPoint:point,ancestors:[point],document:{},histories:{}};
+ assert.equal(context.runResultSelection({structuredContent:{...data,point:'not-a-native-point'}}),null);
+ assert.equal(context.runResultSelection({structuredContent:data},{report:'authorized-report',trial:'trial-0002',point:'run-'+('b'.repeat(32))+':4'}),null);
+ assert.equal(context.runResultSelection({isError:true,structuredContent:data}),null);
+ assert.equal(context.runResultSelection({structuredContent:data}).point,point);
 });

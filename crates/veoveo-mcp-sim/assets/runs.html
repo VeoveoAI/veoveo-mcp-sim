@@ -39,7 +39,7 @@
 'use strict';
 const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.getElementById('sim-review-data').textContent):null;
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
-let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=null,requestedSource=null,acceptScenarioResult=true,sourceEntryRead=false,sourceLinkStarted=null;
+let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=null,requestedSource=null,acceptScenarioResult=true,sourceEntryRead=false,sourceLinkStarted=null,nativeInput=null,nativeEntry=null,requestedPoint=null;
 let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null,retentionEpoch=0,retentionTimer=null;
 function post(message){if(fullReview)return;parent.postMessage({jsonrpc:'2.0',...message},'*')}
 function notify(method,params){if(!closed)post({method,params})}
@@ -99,6 +99,62 @@ function link(text,url){const b=node('button',text,'link');b.onclick=()=>openLin
 /* tool-envelope:start */
 async function tool(name,args){const answer=await request('tools/call',{name,arguments:args});if(answer.isError)throw Error(answer.content?.find(x=>x.text)?.text||'The request was refused');if(!answer.structuredContent)throw Error('The server returned no structured result');return answer.structuredContent}
 /* tool-envelope:end */
+/* result-context:start */
+function nativePointId(value){
+ if(typeof value==='string')return /^run-[0-9a-f]{32}:(0|[1-9][0-9]{0,2})$/.test(value)&&Number(value.split(':')[1])<=128?value:null;
+ if(value&&/^run-[0-9a-f]{32}$/.test(value.run)&&Number.isSafeInteger(value.step)&&value.step>=0&&value.step<=128)return value.run+':'+value.step;
+ return null;
+}
+function runResultSelection(result,input=null){
+ if(result?.isError)return null;
+ const content=result?.structuredContent;
+ const value=content?.resultUri&&content?.metadata?content.metadata:content;
+ if(!value||typeof value!=='object')return null;
+ const looksHistory=('point'in value)&&('recordedPoint'in value)&&('ancestors'in value);
+ const history=typeof value.report==='string'&&nativePointId(value.point)&&nativePointId(value.recordedPoint)&&Array.isArray(value.ancestors)&&value.document&&value.histories?value:null;
+ if(looksHistory&&!history)return null;
+ const asset=('selection'in value)&&('video'in value)&&('trial'in value)&&('unavailable'in value)?value:null;
+ const identified=typeof value.report==='string'?value.report:null;
+ const preceding=input&&(!identified||input.report===identified)?input:null;
+ if((history||asset)&&input&&identified&&input.report!==identified)return null;
+ const report=identified||(asset&&preceding&&!preceding.point?preceding.report:null)||resultReport(result);
+ if(typeof report!=='string'||!report||report.length>128)return null;
+ if(history&&preceding?.point&&history.point!==preceding.point)return null;
+ if(asset&&preceding?.trial&&asset.trial!==preceding.trial)return null;
+ return {report,trial:asset?.trial??preceding?.trial,point:history?.point??(asset?null:preceding?.point)??null,
+  history,assets:asset&&identified?asset:null,input:preceding};
+}
+function reportSelection(value,entry,preferred){
+ const mission=value.document?.physical?.mission;
+ const trials=Array.isArray(mission?.trials)?mission.trials:null;
+ let trial=entry?.trial??preferred??null,point=entry?.point??null;
+ if(entry?.history){
+  const snapshot=value.document?.outputs?.semanticSnapshot;
+  if(entry.history.snapshot!==snapshot?.artifact||entry.history.snapshotSha256!==snapshot?.sha256)throw Error('The native history does not match this report snapshot.');
+  if(entry.history.report!==value.report)throw Error('The native history belongs to another report.');
+  const heads=trials?trials.filter(row=>nativePointId(row.point)===entry.history.recordedPoint):[];
+  if(trials){
+   if(!heads.length)throw Error('The native history has no recorded trial head in this report.');
+   const origin=entry.input?.trial;
+   if(origin&&!heads.some(row=>row.trialId===origin))throw Error('The native history does not match the selected trial.');
+   trial=heads.find(row=>row.trialId===(origin??trial))?.trialId??heads[0].trialId;
+  }else if(nativePointId(mission?.point)!==entry.history.recordedPoint)throw Error('The native history does not match this report head.');
+ }
+ if(trials){
+  if(trials.length!==4||trials.some((row,index)=>row.trialId!=='trial-'+String(index).padStart(4,'0')))throw Error('The recorded trial selector is incomplete.');
+  const exact=point?trials.filter(row=>nativePointId(row.point)===point):[];
+  if(exact.length)trial=exact.find(row=>row.trialId===trial)?.trialId??exact[0].trialId;
+  if(!trial)trial=trials[0].trialId;
+  if(!trials.some(row=>row.trialId===trial))throw Error('The selected trial is not in this report.');
+ }else if(trial)throw Error('This report has no paired trial.');
+ const head=trials?trials.find(row=>row.trialId===trial)?.point:mission?.point;
+ return {trial,point,mediaUnresolved:!!point&&nativePointId(head)!==point};
+}
+function pointReviewUri(uri,report,point){
+ if(!uri||!point)return uri;
+ try{const url=new URL(uri);if(url.protocol!=='https:'||url.username||url.password||url.hash||url.pathname!=='/review/'+encodeURIComponent(report))return null;url.searchParams.set('point',point);return url.href}catch{return null}
+}
+/* result-context:end */
 /* app-entry:start */
 function sourcePin(source){
  if(!source||!/^([0-9a-f]{32})$/.test(source.repository)||!/^([0-9a-f]{64})$/.test(source.revision)||typeof source.scenario!=='string')return null;
@@ -127,18 +183,18 @@ function openSourceEntry(){
 }
 function selectSource(source,data=null,fromLink=false){
  if(fromLink&&sameSource(sourceLinkStarted,source))return;
- requestedSource=source;pushedScenario=data;pushedReport=null;acceptScenarioResult=true;sourceEntryRead=fromLink&&!data;openGeneration++;
+ nativeInput=null;nativeEntry=null;requestedPoint=null;requestedSource=source;pushedScenario=data;pushedReport=null;acceptScenarioResult=true;sourceEntryRead=fromLink&&!data;openGeneration++;
  if(initialized)openSourceEntry();
 }
-function selectReport(report,trial){pushedReport=report;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report)}}
+function selectReport(report,trial,point=null,entry=null){pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
 function selectToolInput(args){
- if(typeof args?.report==='string'){selectReport(args.report,args.trial);return}
+ if(typeof args?.report==='string'){if(args.point!=null&&!nativePointId(args.point))return;const input={report:args.report,trial:args.trial,point:args.point??null};selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point});return}
  const fromLink=args?.view==='projects',source=sourcePin(args);
  const fields=fromLink?['view','repository','revision','scenario']:['repository','revision','scenario'];
  if(!source||Object.keys(args).some(key=>!fields.includes(key)))return;
  selectSource(source,sameSource(pushedScenario?.source,source)?pushedScenario:null,fromLink);
 }
-function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const report=resultReport(result);if(report){selectReport(report);return}const data=resultScenario(result);if(data&&acceptScenarioResult&&(!requestedSource||sameSource(requestedSource,data.source))&&!pushedReport)selectSource(data.source,data);else if(result?.isError&&requestedSource&&!pushedScenario&&initialized)projects?.failed()}
+function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const selection=runResultSelection(result,nativeInput);if(selection){selectReport(selection.report,selection.trial,selection.point,selection);nativeInput=null;return}const data=resultScenario(result);if(data&&acceptScenarioResult&&(!requestedSource||sameSource(requestedSource,data.source))&&!pushedReport)selectSource(data.source,data);else if(result?.isError&&requestedSource&&!pushedScenario&&initialized)projects?.failed()}
 /* app-entry:end */
 function human(value){return String(value||'Simulation').replace(/^scenarios\//,'').replace(/\.json$/,'').replaceAll('-',' ').replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}
 function when(value){const date=new Date(value);if(!Number.isFinite(date.getTime()))return '';return new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(date)}
@@ -256,6 +312,7 @@ function sourceContext(selection,seedLabel='Seed'){
 /* selected-source:end */
 /* recording-evidence:start */
 function recordingEvidence(report,authorizedAssets){
+ if(authorizedAssets?.pointSelectionUnresolved)return {text:'The recording for this native point is checked when you open its review.',warning:false};
  const capture=report?.physical?.recording,video=report?.outputs?.video?.artifact;
  if(report?.physical?.mission?.completedIterations!==undefined){
   if(report?.outputs?.checkpoint?.artifact){
@@ -293,9 +350,9 @@ async function listing(append=false,choose=false){
  }catch(e){error(e)}finally{$('more').disabled=false;projects?.refreshRelated()}
 }
 function empty(){const root=$('inspection');root.replaceChildren(node('h1','No retained runs yet'));root.append(node('p','Your completed, failed and cancelled simulation reports will appear here.','muted'))}
-async function open(id){
+async function open(id,entry=null){
  const generation=++openGeneration;$('error').textContent='';$('open').disabled=true;
- try{const value=await tool('inspect_run',{report:id});if(generation!==openGeneration)return;if(selected?.report!==id)selectedTrial=fullReview?.report?.report===id?fullReview.trial||null:id===pushedReport?requestedTrial:null;selected=value;assets=null;$('report-id').value=id;markSelection();render();loadAssets(value,generation)}
+ try{const value=await tool('inspect_run',{report:id});if(generation!==openGeneration)return;const preferred=fullReview?.report?.report===id?fullReview.trial||null:id===pushedReport?requestedTrial:null;if(entry){const resolved=reportSelection(value,entry,preferred);selectedTrial=resolved.trial;requestedPoint=resolved.point;nativeEntry={...entry,...resolved,report:id};if(activeHistory&&(activeHistory.report!==id||activeHistory.trial!==selectedTrial||activeHistory.point!==requestedPoint)){window.SimNativeHistory.close(activeHistory.element);activeHistory=null;}}else{nativeEntry=null;requestedPoint=null;selectedTrial=reportSelection(value,null,selected?.report===id?selectedTrial:preferred).trial;}selected=value;assets=null;$('report-id').value=id;markSelection();render();loadAssets(value,generation)}
  catch(e){if(generation===openGeneration)error(e)}finally{if(generation===openGeneration)$('open').disabled=false}
 }
 function markSelection(){for(const b of document.querySelectorAll('.run-item')){
@@ -303,12 +360,32 @@ function markSelection(){for(const b of document.querySelectorAll('.run-item')){
  const item=rows.get(b.dataset.report),heading=b.querySelector('strong');
  if(item&&heading){heading.textContent=rowTitle(item,active?assets?.selection:null);b.setAttribute('title',heading.textContent)}
 }}
-async function loadAssets(value,generation){try{const result=await tool('inspect_assets',{report:value.report,trial:selectedTrial});if(generation!==openGeneration||value.report!==selected?.report)return;assets=result;markSelection();render()}catch(e){if(generation===openGeneration&&value.report===selected?.report){assets={selection:null,unavailable:'Selected source assets are not currently accessible.'};markSelection();render()}}}
+function bindPointAssets(value,result){
+ const projected={...result};
+ if(nativeEntry?.report===value.report&&requestedPoint){
+  projected.reviewUri=pointReviewUri(projected.reviewUri,value.report,requestedPoint);
+  if(nativeEntry.mediaUnresolved){projected.video=null;projected.pointSelectionUnresolved=true;}
+ }
+ return projected;
+}
+async function loadAssets(value,generation){
+ try{
+  const cached=nativeEntry?.report===value.report&&nativeEntry.assets?.report===value.report&&(nativeEntry.assets.trial??null)===(selectedTrial??null)?nativeEntry.assets:null;
+  const result=cached??await tool('inspect_assets',{report:value.report,trial:selectedTrial});
+  if(generation!==openGeneration||value.report!==selected?.report)return;
+  if(result.report&&result.report!==value.report)throw Error('The asset projection belongs to another report.');
+  if((result.trial??null)!==(selectedTrial??null))throw Error('The asset projection belongs to another trial.');
+  if(nativeEntry?.report===value.report)nativeEntry.assets=result;
+  assets=bindPointAssets(value,result);
+  markSelection();render();
+ }catch(e){if(generation===openGeneration&&value.report===selected?.report){assets={selection:null,unavailable:'Selected source assets are not currently accessible.'};markSelection();render()}}
+}
+
 function detail(title,value){const d=node('details');d.append(node('summary',title),node('pre',JSON.stringify(value,null,2)));return d}
 function repeatArguments(value){return {...value.replayArguments,parentReport:value.report}}
 function relatedRun(role,relations=assets?.relatedRuns){const relation=relations?.[role];if(!relation)return null;const box=node('div',undefined,'related-run');box.append(link((role==='parent'?'Parent run: ':'Walking evidence: ')+relation.title,relation.reviewUri));box.append(node('p',[relation.outcome,when(relation.createdAt)].filter(Boolean).join(' · '),'source-note'));return box}
 function libraryNavigation(library){if(!library?.viewUri)return null;const panel=node('section',undefined,'source-library');panel.append(link('Browse pinned robot and scene library ↗',library.viewUri));panel.append(node('p','Authored models and scenes. Available source does not establish a runnable controller or a passing simulation.','source-note'));return panel}
-function runUrl(report){return '/apps/sim/runs?report='+encodeURIComponent(report)+(selectedTrial?'&trial='+encodeURIComponent(selectedTrial):'')}
+function runUrl(report){return '/apps/sim/runs?report='+encodeURIComponent(report)+(selectedTrial?'&trial='+encodeURIComponent(selectedTrial):'')+(requestedPoint?'&point='+encodeURIComponent(requestedPoint):'')}
 function missionFor(value){
  const mission=value?.document?.physical?.mission;
  if(!Array.isArray(mission?.trials))return mission;
@@ -355,7 +432,7 @@ function pairRounds(m){
 function render(){
  if(!selected)return;
  const value=selected,r=value.document,p=r.physical,batch=p?.mission,trials=batch?.trials,paired=Array.isArray(trials),m=missionFor(value),selection=assets?.selection,identity=paired?{...(selection||r.selection),participants:r.selection?.participants}:selection||r.selection,root=$('inspection'),row=rows.get(value.report),seconds=simulationSeconds(m);
- root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(paired){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗',runUrl(value.report)));if(assets?.video&&!fullReview){const play=node('button',assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,identity),'narrative'));if(!m&&typeof r.infrastructureError==='string'&&r.infrastructureError){root.append(node('p','Retained diagnostic: '+r.infrastructureError,'error'));root.append(link('Read the retained report ↗','/view/artifact/'+encodeURIComponent(value.report)+'/'+encodeURIComponent(value.name)))}const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
+ root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(paired){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',m?.status||'interrupted','outcome '+(m?.status||'interrupted')),link('Open this run ↗',runUrl(value.report)));if(!fullReview&&(assets?.video||assets?.pointSelectionUnresolved&&assets?.reviewUri)){const play=node('button',assets.pointSelectionUnresolved?'Review selected native point':assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',describeRun(m,identity),'narrative'));if(!m&&typeof r.infrastructureError==='string'&&r.infrastructureError){root.append(node('p','Retained diagnostic: '+r.infrastructureError,'error'));root.append(link('Read the retained report ↗','/view/artifact/'+encodeURIComponent(value.report)+'/'+encodeURIComponent(value.name)))}const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
  const meta=node('div',undefined,'run-meta');for(const [number,label]of (m?.completedIterations!==undefined?[[m.completedIterations,'completed learning iterations'],[m.trainingInputs?.numEnvs??selection?.nativeEnvironment?.numEnvs??'—','parallel environments'],[Number.isFinite(m.observations?.[0]?.learnerWallSeconds)?m.observations[0].learnerWallSeconds.toFixed(2):'—','learner wall seconds']]:clockMetrics(m,paired?trialDocument(r,m).physical.recording:p?.recording))){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
  if(paired)root.append(trialPicker(value,trials,m));
  const player=playbackFor(value);if(player)root.append(player);
@@ -411,12 +488,27 @@ function historyFor(value){
  if(activeHistory?.report===value.report&&activeHistory.trial===selectedTrial)return activeHistory;
  if(activeHistory)window.SimNativeHistory.close(activeHistory.element);
  const element=node('div');element.id='native-history';const status=node('div',undefined,'history-status'),message=node('span','Reading the retained semantic snapshot…'),retry=node('button',fullReview?'Reload history':'Retry history','history-retry');retry.hidden=true;status.append(message,retry);
- activeHistory={report:value.report,trial:selectedTrial,element,status,message,retry,query:0,point:null};retry.onclick=()=>fullReview?location.reload():loadHistory(value,activeHistory,activeHistory.point);loadHistory(value,activeHistory);return activeHistory;
+ activeHistory={report:value.report,trial:selectedTrial,element,status,message,retry,query:0,point:null};retry.onclick=()=>fullReview?location.reload():loadHistory(value,activeHistory,activeHistory.point);loadHistory(value,activeHistory,requestedPoint);return activeHistory;
 }
 async function loadHistory(value,history,point=null){
  const query=++history.query;history.point=point;history.retry.hidden=true;history.message.textContent='Reading the retained semantic snapshot…';
- try{const data=await tool('inspect_history',{report:value.report,point,trial:history.trial});if(activeHistory!==history||history.query!==query)return;history.data=data;window.SimNativeHistory.show(history.element,data,next=>loadHistory(value,history,next),event=>nativeSelection(history,event));history.status.hidden=true}
- catch(e){if(activeHistory!==history||history.query!==query)return;history.status.hidden=false;history.message.textContent='The native history did not load for this request.';history.retry.hidden=false}
+ try{
+  const cached=nativeEntry?.report===value.report&&nativeEntry.trial===history.trial&&nativeEntry.history?.point===point?nativeEntry.history:null;
+  const data=cached??await tool('inspect_history',{report:value.report,point,trial:history.trial});
+  if(activeHistory!==history||history.query!==query)return;
+  let pointChanged=false;
+  if(!fullReview&&point){
+   const entry={...nativeEntry,report:value.report,history:data,point:data.point,input:{report:value.report,trial:history.trial,point:data.point}};
+   const resolved=reportSelection(value,entry,history.trial);
+   if(resolved.trial!==selectedTrial){selectReport(value.report,resolved.trial,data.point,entry);return;}
+   pointChanged=requestedPoint!==data.point;requestedPoint=data.point;nativeEntry={...entry,...resolved};
+   if(nativeEntry.assets)assets=bindPointAssets(value,nativeEntry.assets);
+  }
+  history.data=data;
+  const focus=point?data.ancestors?.indexOf(point):-1;
+  window.SimNativeHistory.show(history.element,focus>=0?{...data,focusStep:focus}:data,next=>loadHistory(value,history,next),event=>nativeSelection(history,event));history.status.hidden=true;
+  if(pointChanged)render();
+ }catch(e){if(activeHistory!==history||history.query!==query)return;history.status.hidden=false;history.message.textContent='The native history did not load for this request.';history.retry.hidden=false}
 }
 
 function playbackFor(value){
@@ -691,7 +783,7 @@ $('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(
 if(!fullReview){comparisonButton=node('button','Compare selected runs (0/2)','comparison-start');comparisonButton.disabled=true;comparisonButton.onclick=openComparison;document.querySelector('.sidebar').append(comparisonButton)}
 if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to Simulation');back.onclick=()=>location.assign(new URL(runUrl(fullReview.report.report),fullReview.hubOrigin));document.querySelector('.app-nav').append(back)}
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.body.scrollHeight})).observe(document.body);
-(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedSource)openSourceEntry();await listing(false,!requestedSource);if(pushedReport)await open(pushedReport)}catch(e){error(e)}})();
+(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedSource)openSourceEntry();await listing(false,!requestedSource);if(pushedReport)await open(pushedReport,nativeEntry)}catch(e){error(e)}})();
 })();
 </script>
 </body>

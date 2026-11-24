@@ -326,6 +326,7 @@ pub(crate) async fn inspect_report_trial(
         }
     }
     Ok(RunAssets {
+        report: report.report,
         unavailable,
         selection,
         controller,

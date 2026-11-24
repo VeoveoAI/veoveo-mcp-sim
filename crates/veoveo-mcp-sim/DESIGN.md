@@ -309,6 +309,22 @@ Original cancellation reports may have no Task in their Artifact provenance
 because the incoming owner's cancellation request retained them with its current
 authority. Their original local Task ID remains in the report and metadata.
 
+Native result entry preserves the result's selected report, trial and exact native
+point. A preceding matching tool input can supply selection context; unrelated
+or older results cannot reuse it. History-only entry resolves its recorded head
+against the actual validated report heads rather than dropping the trial or
+constructing ancestors. Explicit point selection is retained through initialization
+and into the native review URL. A semantic sibling is resolved by the existing
+native ancestry reader before its movie is selected, never by borrowing the
+previous trial's recording.
+
+`inspect_assets` includes the report Artifact ID already validated by that
+projection. It is a current response identity, not a change to retained reports.
+A result without that field can use a preceding matching input when known; the
+App does not infer historical identities from URLs. Opening still performs normal
+caller-bound report and member reads. A readable shared history does not imply
+access to a selected trial's film, and partial media grants remain explicit.
+
 A genuine host `ui/notifications/tool-result` for the app-linked `inspect_run` or
 completed `run` result selects its report with a fresh authorized read. A pushed
 Task ID alone never authorizes App polling of a Task started elsewhere.
@@ -1061,3 +1077,49 @@ seek or media substitution. Other independently readable trial recordings and
 histories remain available. A missing point and a genuine semantic-only branch
 are distinct from a media permission failure. Retrying uses the same normal
 current-caller review path.
+
+## Acknowledging accepted game events for camera presentation
+
+After each accepted paired observation, including the final round or a measured
+cancelled interval, Rust may send a private render-only `present_pairs` command.
+It names each trial's exact accepted native ordered-commit point, both literal
+exchange IDs, actual physical boundary, round and whether its real Red/Blue score
+account increased in that commit. These values are observed from the native
+project execution, never inferred by a second scoring implementation. The retained
+observation records that point and those score events.
+
+The worker uses the acknowledgement only to label its one pending real camera
+boundary before physics advances or normal shutdown closes the recording. No
+additional physical interval, motion command, force or target enters the interface.
+The ordinary owned-child shutdown and cancellation authority are unchanged. If
+acceptance or IPC fails, the actual pending frame may be retained without a cue;
+no uncommitted score or media timestamp is invented. Existing current-caller
+report, frame-map and video authorization apply to these presentation facts.
+
+A correlated `pairs_presented` reply must echo the exact accepted transaction and
+all four trial/frame identities before Rust dispatches another physical interval.
+The render-only exchange is bounded to ten seconds and remains possible after
+caller cancellation of an already accepted observation. Service interruption
+still ends it. Existing fifteen-second owned-worker finalization/reap follows,
+with explicit infrastructure/capture failure on a missing or inconsistent reply.
+The already committed native points and observations are never rolled back or
+replaced by that media failure. Identical acknowledgement retry cannot add a frame.
+
+## Authored native standing-command sampling experiment
+
+An ordinary `train_velocity` scenario may set the optional finite probability
+`training.rel_standing_envs` in [0,1]. Omission preserves the selected native
+registered task's default. This is the native command sampler's probability at
+resampling, not a promise that exactly that fraction of the vectorized trials
+stand, and not a new training service or a changed reward/learner.
+
+The admitted scenario bytes retain the requested value. The private training
+specification carries only that bounded optional native field. Runtime readiness
+and the retained training inputs report the requested, native-default and actual
+effective values, verifying the constructed native command term before learning.
+The reference A1 experiment changes 0.02 to 0.20 while keeping the exact model,
+native task/reward, seed 17, 4096 environments and 5000 iterations as authored.
+Existing finite budgets, cancellation, checkpoints, source/runtime constraints and
+current grants remain in force. Held-out JSON scenarios, native Axionomy/Rhai
+criteria and interpretation remain unchanged. Learning completion is not evidence
+that the experiment improved locomotion or passed held-out criteria.

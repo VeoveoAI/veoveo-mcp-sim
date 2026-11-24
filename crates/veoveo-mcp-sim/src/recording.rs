@@ -109,6 +109,51 @@ fn validate_pair_map(
             );
         }
         endpoint = Some(positions);
+        let indicators = &row["renderOnlyGameIndicators"];
+        ensure!(
+            indicators["trialId"] == trial.trial_id
+                && indicators["roles"] == json!(["red", "blue"])
+                && indicators["foreignTrialIndicators"] == 0,
+            "game indicator belongs to another trial"
+        );
+        let event = &row["acceptedGameEvent"];
+        let mut active = [false; 2];
+        if !event.is_null() {
+            let sequence = integer(event, "sequence")?;
+            let observed_step = integer(event, "observed_physics_step")?;
+            let recorded = trial
+                .observations
+                .iter()
+                .find(|observation| {
+                    observation.physical.sequence.0 == sequence
+                        && observation.physical.end_physics_step == observed_step
+                })
+                .context("camera cue has no accepted native observation")?;
+            ensure!(
+                event["trial_id"] == trial.trial_id
+                    && event["round"].as_u64() == Some(recorded.physical.round)
+                    && event["accepted_point"]
+                        == axionomy_studio_api::PointId::from(recorded.accepted_point).to_string()
+                    && event["red_semantic_rate"] == recorded.red_semantic_rate
+                    && event["blue_semantic_rate"] == recorded.blue_semantic_rate
+                    && event["red_scored"] == recorded.red_scored
+                    && event["blue_scored"] == recorded.blue_scored,
+                "camera cue differs from native accepted score event"
+            );
+            let step = integer(&row, "physicsStep")?;
+            ensure!(
+                step >= observed_step,
+                "camera cue predates its native observation"
+            );
+            if step - observed_step <= 200 {
+                active = [recorded.red_scored, recorded.blue_scored];
+            }
+        }
+        ensure!(
+            indicators["activeScoreIndicators"]["red"] == active[0]
+                && indicators["activeScoreIndicators"]["blue"] == active[1],
+            "camera indicator activation differs from accepted event clock"
+        );
         // Reuse the ordinary cadence/container telemetry contract. These are
         // JSON subject coordinates only, never a pixel or regenerated image.
         row["rootPositionM"] = serde_json::to_value(vector::<3>(&row, "cameraAnchorM")?)?;
@@ -461,6 +506,7 @@ mod tests {
             "cpuVideoProcessing":false,"offlinePoseReanimation":false,"complete":true,"width":1280,"height":720,"fps":20,
             "physicsDtNs":5000000,"actualPhysicsSteps":0,"lastCapturedPhysicsStep":0,"frames":1,"encoder":{"frames":1}});
         let row = json!({"trialId":"trial-0000","nativeWorld":0,"trialInitialization":init,"participants":bodies,
+            "acceptedGameEvent":null,"renderOnlyGameIndicators":{"trialId":"trial-0000","roles":["red","blue"],"foreignTrialIndicators":0,"activeScoreIndicators":{"red":false,"blue":false}},
             "viewerAdditionalWorldOffsetM":[0.0,0.0,0.0],"nativeRenderSelection":{"visibleNativeWorlds":[0],"submittedOwnWorldShapes":128,"submittedForeignWorldShapes":0,"submittedGlobalShapes":0},
             "frame":0,"physicsStep":0,"simulationTimeSeconds":0,"videoTimeSeconds":0,"terminalOffCadenceSample":false,
             "cameraAnchorM":[0,0,0.32],"cameraPositionM":[5,-7,5],"cameraTargetM":[0,0,0.42],"cameraAndEncodeApiWallSeconds":0.1});

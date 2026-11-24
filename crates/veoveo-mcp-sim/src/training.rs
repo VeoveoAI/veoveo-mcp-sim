@@ -54,6 +54,9 @@ impl TrainingMission {
             || spec.seed > i32::MAX as u64
             || !(1..=4096).contains(&spec.num_envs)
             || !(1..=20_000).contains(&spec.max_iterations)
+            || spec
+                .rel_standing_envs
+                .is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value))
         {
             return Err(MissionError::InvalidWorld(
                 "invalid finite native training specification",
@@ -100,6 +103,7 @@ impl TrainingMission {
             || inputs["terrain"].as_str() != Some("native_registered_flat_plane")
             || inputs["projectUsdSceneConsumed"].as_bool() != Some(false)
             || inputs["nativeTask"].as_str().is_none_or(str::is_empty)
+            || !standing_sampling_matches(&inputs, self.spec.rel_standing_envs)
         {
             return Err(MissionError::InvalidObservation(
                 "native training readiness disagrees with admitted inputs",
@@ -215,6 +219,49 @@ impl TrainingMission {
     }
     pub fn export(&self, path: &Path) -> Result<Vec<u8>, MissionError> {
         self.program.export(path)
+    }
+}
+
+fn standing_sampling_matches(inputs: &Value, requested: Option<f64>) -> bool {
+    let sampling = &inputs["standingCommandSampling"];
+    let Some(native) = sampling["nativeDefault"].as_f64() else {
+        return false;
+    };
+    let Some(effective) = sampling["effective"].as_f64() else {
+        return false;
+    };
+    native.is_finite()
+        && (0.0..=1.0).contains(&native)
+        && effective.is_finite()
+        && (0.0..=1.0).contains(&effective)
+        && requested.map_or_else(
+            || sampling["requested"].is_null(),
+            |value| sampling["requested"].as_f64() == Some(value),
+        )
+        && effective == requested.unwrap_or(native)
+        && sampling["semantics"] == "native_command_resampling_probability"
+}
+
+#[cfg(test)]
+mod sampling_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn actual_effective_sampling_must_match_authored_request_or_unchanged_native_default() {
+        let native = json!({"standingCommandSampling":{"requested":null,"nativeDefault":0.02,"effective":0.02,"semantics":"native_command_resampling_probability"}});
+        assert!(standing_sampling_matches(&native, None));
+        assert!(!standing_sampling_matches(&native, Some(0.20)));
+        let mut experiment = native.clone();
+        experiment["standingCommandSampling"]["requested"] = json!(0.20);
+        experiment["standingCommandSampling"]["effective"] = json!(0.20);
+        assert!(standing_sampling_matches(&experiment, Some(0.20)));
+        assert!(!standing_sampling_matches(&experiment, None));
+        for value in [-0.1, 1.1] {
+            experiment["standingCommandSampling"]["effective"] = json!(value);
+            assert!(!standing_sampling_matches(&experiment, Some(0.20)));
+        }
+        assert!(!standing_sampling_matches(&json!({}), None));
     }
 }
 fn validate_observation(o: &TrainingObservation, max: u64) -> Result<(), MissionError> {
