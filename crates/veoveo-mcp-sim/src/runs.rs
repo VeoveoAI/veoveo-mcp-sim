@@ -9,7 +9,7 @@ use veoveo_hub_sdk::{
     hosting::{ClientContext, ToolError},
 };
 use veoveo_mcp_artifact::{
-    client::ArtifactClient,
+    client::{ArtifactClient, ArtifactClientError},
     contract::{
         ArtifactFilter, ArtifactId, ArtifactRecord, ArtifactState, MediaType, ReadArtifact,
         ReadArtifacts,
@@ -23,6 +23,65 @@ const REPORT_FORMAT: &str = "https://veoveo.ai/formats/simulation-run";
 
 fn rejected(message: &'static str) -> ToolError {
     ToolError::Rejected(message.into())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReportReadFailure {
+    class: &'static str,
+    http_status: Option<u16>,
+    rpc_code: Option<i32>,
+}
+
+impl ReportReadFailure {
+    fn class(class: &'static str) -> Self {
+        Self {
+            class,
+            http_status: None,
+            rpc_code: None,
+        }
+    }
+}
+
+fn report_download_failure(error: &ArtifactClientError) -> ReportReadFailure {
+    use veoveo_hub_sdk::client::CallError;
+    match error {
+        ArtifactClientError::Storage { status, .. } => ReportReadFailure {
+            class: "object_storage",
+            http_status: *status,
+            rpc_code: None,
+        },
+        ArtifactClientError::Call(CallError::Rejected { code, .. }) => ReportReadFailure {
+            class: "rpc_rejection",
+            http_status: None,
+            rpc_code: Some(*code),
+        },
+        ArtifactClientError::Call(CallError::Refused { .. } | CallError::NoCallerBearer) => {
+            ReportReadFailure::class("credential_acquisition")
+        }
+        ArtifactClientError::Call(CallError::Timeout(_)) => {
+            ReportReadFailure::class("request_timeout")
+        }
+        ArtifactClientError::Call(CallError::Transport(_)) => {
+            ReportReadFailure::class("rpc_transport")
+        }
+        ArtifactClientError::Call(_) => ReportReadFailure::class("artifact_call"),
+        ArtifactClientError::Protocol(_) => ReportReadFailure::class("artifact_protocol"),
+        ArtifactClientError::Body(_) => ReportReadFailure::class("body_io"),
+        ArtifactClientError::SizeMismatch { .. } | ArtifactClientError::TooLarge { .. } => {
+            ReportReadFailure::class("artifact_size")
+        }
+        ArtifactClientError::UploadFailed { .. } => ReportReadFailure::class("artifact_state"),
+    }
+}
+
+fn report_read_failed(operation: &'static str, failure: ReportReadFailure) {
+    tracing::warn!(
+        operation,
+        failure_class = failure.class,
+        http_status = failure.http_status,
+        rpc_code = failure.rpc_code,
+        "Sim report inspection failed"
+    );
 }
 
 /// Metadata is a discovery hint. Platform-filled actingServer is additionally required.
@@ -606,6 +665,7 @@ pub(crate) async fn inspect_report(
         let downloaded = artifacts
             .download(report)
             .await
+            .inspect_err(|error| report_read_failed("download", report_download_failure(error)))
             .map_err(|_| rejected("report is unavailable or not readable by the caller"))?;
         let identified = candidate(&downloaded.artifact)
             .ok_or_else(|| rejected("artifact is not a retained Sim report"))?;
@@ -625,13 +685,19 @@ pub(crate) async fn inspect_report(
             .take(REPORT_LIMIT + 1)
             .read_to_end(&mut bytes)
             .await
+            .inspect_err(|_| report_read_failed("body", ReportReadFailure::class("body_io")))
             .map_err(|_| rejected("report bytes could not be read"))?;
         if bytes.len() as u64 > REPORT_LIMIT {
             return Err(rejected("report exceeds the inspection limit"));
         }
         let document: Value = serde_json::from_slice(&bytes)
+            .inspect_err(|_| {
+                report_read_failed("decode", ReportReadFailure::class("response_validation"))
+            })
             .map_err(|_| rejected("report does not contain valid JSON"))?;
-        let mut replay_arguments = validate(&document, &identified.task_id)?;
+        let mut replay_arguments = validate(&document, &identified.task_id).inspect_err(|_| {
+            report_read_failed("binding", ReportReadFailure::class("report_contract"))
+        })?;
         replay_arguments.parent_report = Some(report);
         Ok(RunInspection {
             report,
@@ -643,7 +709,10 @@ pub(crate) async fn inspect_report(
         })
     })
     .await
-    .map_err(|_| rejected("report inspection timed out"))?
+    .map_err(|_| {
+        report_read_failed("deadline", ReportReadFailure::class("inspection_timeout"));
+        rejected("report inspection timed out")
+    })?
 }
 
 fn validate(document: &Value, task: &str) -> Result<crate::api::RunRequest, ToolError> {
@@ -695,6 +764,58 @@ pub(crate) fn browser_exact(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn report_read_diagnostics_use_only_typed_status_and_static_classes() {
+        for status in [Some(403), Some(503), None] {
+            let failure = super::report_download_failure(&super::ArtifactClientError::Storage {
+                status,
+                message: "private signed URL, identity and token".into(),
+            });
+            assert_eq!(
+                failure,
+                super::ReportReadFailure {
+                    class: "object_storage",
+                    http_status: status,
+                    rpc_code: None
+                }
+            );
+            assert!(!format!("{failure:?}").contains("private"));
+        }
+        let failure = super::report_download_failure(&super::ArtifactClientError::Call(
+            veoveo_hub_sdk::client::CallError::Rejected {
+                code: -32603,
+                message: "HTTP 403 private grant".into(),
+            },
+        ));
+        assert_eq!(
+            failure,
+            super::ReportReadFailure {
+                class: "rpc_rejection",
+                http_status: None,
+                rpc_code: Some(-32603)
+            }
+        );
+        assert_eq!(
+            super::report_download_failure(&super::ArtifactClientError::Call(
+                veoveo_hub_sdk::client::CallError::Transport("HTTP 503 private token".into()),
+            )),
+            super::ReportReadFailure::class("rpc_transport")
+        );
+        assert_eq!(
+            super::report_download_failure(&super::ArtifactClientError::Call(
+                veoveo_hub_sdk::client::CallError::NoCallerBearer,
+            )),
+            super::ReportReadFailure::class("credential_acquisition")
+        );
+        match super::rejected("report is unavailable or not readable by the caller") {
+            veoveo_hub_sdk::hosting::ToolError::Rejected(message) => assert_eq!(
+                message,
+                "report is unavailable or not readable by the caller"
+            ),
+            _ => panic!("public report refusal must remain the same typed rejection"),
+        }
+    }
+
     #[test]
     fn paired_summary_uses_both_selected_teams_not_unrelated_mounted_models() {
         let mut report = serde_json::json!({"selection":{"participants":{"red":{"name":"Selected red model"},"blue":{"name":"Selected blue model"}}},

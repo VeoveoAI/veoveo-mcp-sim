@@ -31,6 +31,16 @@ Opening a report does not automatically scroll past the picker/header. The nativ
 Review recording action is a prominent, accessible primary control after independent
 video authorization; actual playback remains the review's launch priority.
 
+A failed selected-report read replaces the loading or previous-run content with a
+neutral unavailable state and **Retry selected run**. Retrying is a user action on
+the same report, trial, native point and pending derived/model lookup; it does not
+choose another recent run, infer a denial cause or retry automatically. A newer
+selection or navigation to Projects invalidates older success/failure callbacks.
+The report read logs only a closed internal operation/failure class and a genuinely
+typed upstream HTTP status or RPC code when supplied. Public refusal text and
+current-caller authorization remain unchanged; logs contain no report IDs, URLs,
+provider strings or credential material.
+
 The selected run opens with a human-readable outcome sentence derived from its
 accepted observations and recorded physics period. Its robot and scene selection
 is a typed, read-only projection of the exact scenario bytes, independently read
@@ -69,6 +79,10 @@ without video show discrete measured stop/target geometry in metres, with any
 connections explicitly schematic. Native Axionomy events stay in the primary
 review flow. Task/invocation IDs, cleanup and raw provenance stay in collapsed
 technical details.
+The review's inner grid item may shrink to the viewport. A wide native history
+SVG remains in its existing scroll container, with native keyboard step controls
+unchanged. Decision-card tokens wrap within their cards rather than enlarging the
+page. The App overrides these containment rules without changing native tree layout.
 The App's scene containers use names distinct from native Studio CSS, keeping
 the environment heading above a full-width map. Selecting a run brings its own
 heading into view. A canonical Open this run action uses the existing native

@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -167,7 +167,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
      respond({structuredContent:page,content:[]});return;
     }
     if(name==='list_runs')value={reports:reportPages?.[message.params.arguments.cursor?'next':'initial']??(projectsFixture?[]:listing||[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}]),nextCursor:reportPages&&!message.params.arguments.cursor?'next-page':null};
-    else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value={...report,report:message.params.arguments.report};if(holdRunRead){const held=value;heldRunReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
+    else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value={...report,report:message.params.arguments.report};const held=value,failed=reportFailures-->0||reportFailureIds.includes(message.params.arguments.report),reply=()=>respond(failed?{isError:true,content:[{text:'report is unavailable or not readable by the caller; private provider diagnostic'}]}:{structuredContent:held,content:[]});if(holdRunRead){heldRunReads.push(reply);return;}reply();return;}
     else if(name==='inspect_assets'){initialTitles.push(ids.get('inspection').querySelector('h1')?.textContent);if(deniedAssets){respond({isError:true,content:[{text:'Current source unavailable'}]});return;}const requested=message.params.arguments.trial??(family==='game'?defaultRecordingTrial:null),askedReport=message.params.arguments.report;value=family==='game'?{...assets,report:askedReport,trial:requested,video:noTrialMedia||partialTrialMedia&&requested!=='trial-0002'?null:assets.video,reviewUri:'https://sim.example/review/'+askedReport+'?trial='+requested}:{...assets,report:askedReport};if(holdAssetsRead){const held=value;heldAssetReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
     else if(name==='inspect_history'){if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nativeHeads&&family==='game'){const id=message.params.arguments.trial??'trial-0000',row=mission.trials.find(row=>row.trialId===id),point=row.point.run+':'+row.point.step;value={...history,point:message.params.arguments.point??point,recordedPoint:point,ancestors:[...history.ancestors.slice(0,4),point]};}}
     respond({structuredContent:value,content:[]});
@@ -175,7 +175,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report',assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data)=>selectedHistories.push(data),choose(){}}} });
   vm.runInContext(script,context);
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report}}}});
-  return {ids,body,calls,readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
+  return {ids,body,calls,readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -1137,4 +1137,39 @@ test('an independently playing tile outside a valid alignment cannot pause the a
  retryRecording(panes[2]).onclick();videos[2].emit('ratechange');videos[2].emit('seeking');
  assert.equal(videos[2].paused,true);for(const index of [0,1,3])assert.equal(videos[index].paused,false);
  assert.equal(events.value,id);assert.match(app.ids.get('inspection').querySelector('.comparison-status').textContent,/Aligned recordings can continue/);
+});
+
+
+const selectedReportRetry=app=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Retry selected run');
+test('failed selected report replaces initial loading and manually retries exact native entry with derived/model requests intact',async()=>{
+ const point='run-'+String(3).padStart(32,'0')+':4';
+ const app=fixture('game',{ownOrigin:false,nativeHeads:true,modelIdentity:fixtureModel,reportFailures:1,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{report:'fixture-report',trial:'trial-0002',point,derived:'1',model:JSON.stringify(fixtureModel)}}}]});await settle();
+ assert.equal(app.openedReports.length,1);assert.match(app.ids.get('inspection').textContent,/The selected run could not be opened/);
+ assert.doesNotMatch(app.ids.get('inspection').textContent,/Reading your recent runs|private provider/);assert.equal(app.ids.get('error').textContent,'');
+ assert.equal(derivedRequests(app).length,0);assert.equal(modelRequests(app).length,0);assert.equal(app.calls.includes('inspect_assets'),false);
+ const retry=selectedReportRetry(app);assert.ok(retry);retry.onclick();retry.onclick();await settle();
+ assert.deepEqual(app.openedReports,['fixture-report','fixture-report']);assert.equal(selectedReportRetry(app),undefined);
+ assert.match(app.ids.get('inspection').textContent,/Source red model/);assert.equal(derivedRequests(app).length,1);assert.equal(modelRequests(app).length,1);
+ const assets=app.readRequests.filter(call=>call.name==='inspect_assets').at(-1),history=app.readRequests.filter(call=>call.name==='inspect_history').at(-1);
+ assert.equal(assets.args.trial,'trial-0002');assert.equal(history.args.trial,'trial-0002');assert.equal(history.args.point,point);
+ assert.deepEqual(JSON.parse(JSON.stringify(modelRequests(app)[0].args.model)),fixtureModel);
+});
+test('ordinary failed report has an actionable neutral state without retaining an older outcome or retrying automatically',async()=>{
+ const app=fixture('motion',{ownOrigin:false,reportFailureIds:['next-unavailable']});await settle();assert.match(app.ids.get('inspection').textContent,/15.0 simulated seconds/);
+ app.sendNotification('ui/notifications/tool-input',{arguments:{report:'next-unavailable'}});await settle();
+ assert.match(app.ids.get('inspection').textContent,/Retry this selection or choose another run/);assert.doesNotMatch(app.ids.get('inspection').textContent,/15.0 simulated seconds|private provider|Reading your recent runs/);
+ assert.deepEqual(app.openedReports,['fixture-report','next-unavailable']);assert.ok(selectedReportRetry(app));
+});
+test('a late failed selection and its detached retry cannot clobber a newer readable report',async()=>{
+ const app=fixture('motion',{ownOrigin:false,reportFailures:1,holdRunRead:true});await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:{report:'new-readable-report'}});await settle();app.releaseRunRead(1);await settle();
+ assert.equal(app.ids.get('report-id').value,'new-readable-report');assert.match(app.ids.get('inspection').textContent,/15.0 simulated seconds/);
+ app.releaseRunRead(0);await settle();assert.equal(app.ids.get('report-id').value,'new-readable-report');assert.equal(selectedReportRetry(app),undefined);assert.equal(app.ids.get('error').textContent,'');assert.match(app.ids.get('inspection').textContent,/15.0 simulated seconds/);assert.deepEqual(app.openedReports,['fixture-report','new-readable-report']);
+ const failed=fixture('motion',{ownOrigin:false,reportFailures:1});await settle();const detached=selectedReportRetry(failed);assert.ok(detached);
+ failed.sendNotification('ui/notifications/tool-input',{arguments:{report:'replacement'}});await settle();const count=failed.openedReports.length;detached.onclick();await settle();assert.equal(failed.openedReports.length,count);assert.equal(failed.ids.get('report-id').value,'replacement');
+});
+test('a pending report refusal cannot replace newly selected project content',async()=>{
+ const app=fixture('motion',{ownOrigin:false,reportFailures:1,holdRunRead:true});await settle();app.ids.get('view-projects').onclick();await settle();
+ assert.match(app.ids.get('project-inspection').textContent,/Go2 locomotion gates/);app.releaseRunRead();await settle();
+ assert.equal(app.ids.get('run-view').hidden,true);assert.doesNotMatch(app.ids.get('project-inspection').textContent,/could not be opened/);assert.equal(selectedReportRetry(app),undefined);assert.equal(app.ids.get('error').textContent,'');
 });
