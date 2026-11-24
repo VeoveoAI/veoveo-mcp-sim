@@ -156,6 +156,8 @@ pub struct TrainingSpec {
     pub max_iterations: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rel_standing_envs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheel_vel_penalty_weight: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

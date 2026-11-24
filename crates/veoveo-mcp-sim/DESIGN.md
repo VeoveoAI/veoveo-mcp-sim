@@ -1465,3 +1465,23 @@ pending display results. Full-page review sends this intent through the existing
 Hub Simulation App link, where current caller source/report permissions are
 checked again. No new index, background traversal, source copy or qualification
 status is stored.
+## Ordinary Go2W native wheel penalty treatment
+
+An optional authored `training.wheel_vel_penalty_weight` is a finite number in
+[-0.1,0], forwarded only through the existing native training specification. The
+trusted worker accepts it only for its Go2W wheel-action binding; zero preserves
+the native baseline and absence leaves existing recipes unchanged. The controlled
+source treatment selects -0.01 with the same 4096 environments, 5000 iterations,
+seed 17 and standing probability 0.20. No ordinary motion, game rule, inference,
+qualification threshold or other chassis configuration changes.
+
+Readiness must match the requested/raw-native/effective weight and the actual
+constructed native reward term, function/source identity, resolved wheel/contact
+order, gating and step dt. The existing native term includes both standing-wheel
+and airborne-wheel behavior; no new reward code or arbitrary parameter map is
+admitted. The ordinary report retains those inputs and checkpoint through its
+existing semantic/cancellation/publication path. Training on a development worker
+does not force held-out inference onto that image: the existing caller-readable
+explicit parent and checkpoint/model checks permit evaluation on the sealed main
+worker. Match qualification compares its walking evidence with the actual match
+worker; it does not equate the training-parent image with either execution.

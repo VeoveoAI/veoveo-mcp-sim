@@ -57,6 +57,9 @@ impl TrainingMission {
             || spec
                 .rel_standing_envs
                 .is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value))
+            || spec
+                .wheel_vel_penalty_weight
+                .is_some_and(|value| !value.is_finite() || !(-0.1..=0.0).contains(&value))
         {
             return Err(MissionError::InvalidWorld(
                 "invalid finite native training specification",
@@ -104,6 +107,7 @@ impl TrainingMission {
             || inputs["projectUsdSceneConsumed"].as_bool() != Some(false)
             || inputs["nativeTask"].as_str().is_none_or(str::is_empty)
             || !standing_sampling_matches(&inputs, self.spec.rel_standing_envs)
+            || !wheel_penalty_matches(&inputs, self.spec.wheel_vel_penalty_weight)
         {
             return Err(MissionError::InvalidObservation(
                 "native training readiness disagrees with admitted inputs",
@@ -242,6 +246,96 @@ fn standing_sampling_matches(inputs: &Value, requested: Option<f64>) -> bool {
         && sampling["semantics"] == "native_command_resampling_probability"
 }
 
+fn wheel_penalty_matches(inputs: &Value, requested: Option<f64>) -> bool {
+    let receipt = &inputs["wheelVelocityPenalty"];
+    let Some(requested) = requested else {
+        return receipt.is_null();
+    };
+    if !requested.is_finite()
+        || !(-0.1..=0.0).contains(&requested)
+        || receipt["requested"].as_f64() != Some(requested)
+        || receipt["nativeDefault"].as_f64() != Some(0.)
+        || receipt["effective"].as_f64() != Some(requested)
+        || receipt["appliedTerm"].as_bool() != Some(requested < 0.)
+        || receipt["semantics"] != "native_measured_wheel_velocity_standing_and_first_air"
+        || receipt["function"]
+            != "robot_lab.tasks.manager_based.locomotion.velocity.mdp.rewards.wheel_vel_penalty"
+        || receipt["functionSourceSha256"]
+            .as_str()
+            .is_none_or(|value| {
+                value.len() != 64
+                    || !value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+        || receipt["integration"] != "native_reward_manager_weight_times_step_dt"
+        || receipt["rewardStepSeconds"].as_f64() != Some(0.02)
+        || receipt["physicsDtNs"].as_u64() != Some(5_000_000)
+        || receipt["policyDecimation"].as_u64() != Some(4)
+        || receipt["gating"]["commandName"] != "base_velocity"
+        || receipt["gating"]["commandThreshold"].as_f64() != Some(0.1)
+        || receipt["gating"]["velocityThresholdMps"].as_f64() != Some(0.5)
+        || receipt["gating"]["sensorName"] != "contact_forces"
+    {
+        return false;
+    }
+    let Some(actions) = inputs["nativeActionContract"].as_array() else {
+        return false;
+    };
+    let selected = actions
+        .iter()
+        .filter(|action| action["name"] == "joint_vel")
+        .collect::<Vec<_>>();
+    if selected.len() != 1
+        || selected[0]["class"] != "JointVelocityAction"
+        || selected[0]["dimensions"].as_u64() != Some(4)
+        || selected[0]["jointOrder"] != receipt["wheelActionJointNames"]
+    {
+        return false;
+    }
+    let Some(action) = receipt["wheelActionJointNames"].as_array() else {
+        return false;
+    };
+    if action.len() != 4 || action.iter().any(|name| name.as_str().is_none()) {
+        return false;
+    }
+    let action = action
+        .iter()
+        .map(|name| name.as_str().expect("checked names"))
+        .collect::<std::collections::BTreeSet<_>>();
+    if action.len() != 4 {
+        return false;
+    }
+    if requested == 0. {
+        return receipt["activeNativeRewardWeights"]["wheel_vel_penalty"].is_null()
+            && receipt["resolvedRewardJointNames"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+            && receipt["resolvedContactBodyNames"]
+                .as_array()
+                .is_some_and(Vec::is_empty);
+    }
+    let (Some(joints), Some(bodies)) = (
+        receipt["resolvedRewardJointNames"].as_array(),
+        receipt["resolvedContactBodyNames"].as_array(),
+    ) else {
+        return false;
+    };
+    receipt["activeNativeRewardWeights"]["wheel_vel_penalty"].as_f64() == Some(requested)
+        && joints.len() == 4
+        && bodies.len() == 4
+        && joints
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<std::collections::BTreeSet<_>>>()
+            .is_some_and(|names| names == action)
+        && joints.iter().zip(bodies).all(|(joint, body)| {
+            joint.as_str().and_then(|name| name.strip_suffix("_joint")) == body.as_str()
+        })
+        && receipt["contactUpdatePeriodSeconds"].as_f64() == Some(0.005)
+        && receipt["contactTracksAirTime"] == true
+}
+
 #[cfg(test)]
 mod sampling_tests {
     use super::*;
@@ -321,5 +415,67 @@ mod tests {
         o.iterations = 0;
         o.last_native_iteration = None;
         assert!(validate_observation(&o, 25).is_ok());
+    }
+    fn wheel_fixture(value: f64) -> Value {
+        let names = [
+            "FR_foot_joint",
+            "FL_foot_joint",
+            "RR_foot_joint",
+            "RL_foot_joint",
+        ];
+        let active = value < 0.;
+        json!({"nativeActionContract":[{"name":"joint_vel","class":"JointVelocityAction","dimensions":4,"jointOrder":names}],"wheelVelocityPenalty":{
+            "requested":value,"nativeDefault":0.0,"effective":value,"appliedTerm":active,
+            "semantics":"native_measured_wheel_velocity_standing_and_first_air",
+            "function":"robot_lab.tasks.manager_based.locomotion.velocity.mdp.rewards.wheel_vel_penalty","functionSourceSha256":"ab".repeat(32),
+            "integration":"native_reward_manager_weight_times_step_dt","rewardStepSeconds":0.02,"physicsDtNs":5000000,"policyDecimation":4,
+            "gating":{"commandName":"base_velocity","commandThreshold":0.1,"velocityThresholdMps":0.5,"sensorName":"contact_forces"},
+            "wheelActionJointNames":names,"resolvedRewardJointNames":if active {json!(names)}else{json!([])},
+            "resolvedContactBodyNames":if active {json!(["FR_foot","FL_foot","RR_foot","RL_foot"])}else{json!([])},
+            "contactUpdatePeriodSeconds":0.005,"contactTracksAirTime":true,"activeNativeRewardWeights":if active {json!({"wheel_vel_penalty":value})}else{json!({})}}})
+    }
+
+    #[test]
+    fn wheel_penalty_receipt_binds_native_weight_function_clock_activation_and_order() {
+        assert!(wheel_penalty_matches(&json!({}), None));
+        assert!(wheel_penalty_matches(&wheel_fixture(-0.01), Some(-0.01)));
+        assert!(wheel_penalty_matches(&wheel_fixture(0.), Some(0.)));
+        assert!(!wheel_penalty_matches(&wheel_fixture(-0.01), None));
+        for (path, value) in [
+            ("/wheelVelocityPenalty/effective", json!(-0.02)),
+            ("/wheelVelocityPenalty/nativeDefault", json!(-0.01)),
+            ("/wheelVelocityPenalty/function", json!("custom_reward")),
+            (
+                "/wheelVelocityPenalty/functionSourceSha256",
+                json!("not-a-digest"),
+            ),
+            ("/wheelVelocityPenalty/appliedTerm", json!(false)),
+            ("/wheelVelocityPenalty/rewardStepSeconds", json!(0.01)),
+            (
+                "/wheelVelocityPenalty/gating/velocityThresholdMps",
+                json!(0.6),
+            ),
+            ("/wheelVelocityPenalty/contactTracksAirTime", json!(false)),
+            (
+                "/wheelVelocityPenalty/resolvedContactBodyNames",
+                json!(["FL_foot", "FR_foot", "RR_foot", "RL_foot"]),
+            ),
+            (
+                "/wheelVelocityPenalty/wheelActionJointNames",
+                json!(["other", "FL_foot_joint", "RR_foot_joint", "RL_foot_joint"]),
+            ),
+        ] {
+            let mut inputs = wheel_fixture(-0.01);
+            *inputs.pointer_mut(path).unwrap() = value;
+            assert!(!wheel_penalty_matches(&inputs, Some(-0.01)), "{path}");
+        }
+        assert!(!wheel_penalty_matches(
+            &wheel_fixture(-0.01),
+            Some(-0.10001)
+        ));
+        assert!(!wheel_penalty_matches(
+            &wheel_fixture(-0.01),
+            Some(f64::NAN)
+        ));
     }
 }

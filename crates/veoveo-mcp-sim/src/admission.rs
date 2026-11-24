@@ -557,6 +557,8 @@ struct TrainingBudget {
     max_iterations: u64,
     #[serde(default)]
     rel_standing_envs: Option<f64>,
+    #[serde(default)]
+    wheel_vel_penalty_weight: Option<f64>,
 }
 #[derive(Debug, Clone)]
 pub enum PhysicalSpec {
@@ -1564,7 +1566,11 @@ impl Reader {
                         && scenario
                             .training
                             .rel_standing_envs
-                            .is_none_or(|value| value.is_finite() && (0.0..=1.0).contains(&value)),
+                            .is_none_or(|value| value.is_finite() && (0.0..=1.0).contains(&value))
+                        && scenario
+                            .training
+                            .wheel_vel_penalty_weight
+                            .is_none_or(|value| value.is_finite() && (-0.1..=0.0).contains(&value)),
                     "native training budget is outside bounds"
                 );
                 let mission = selected_package(root, &files, &scenario.mission_package)?;
@@ -1577,6 +1583,7 @@ impl Reader {
                         num_envs: scenario.training.num_envs,
                         max_iterations: scenario.training.max_iterations,
                         rel_standing_envs: scenario.training.rel_standing_envs,
+                        wheel_vel_penalty_weight: scenario.training.wheel_vel_penalty_weight,
                     }),
                     mission,
                     0,
@@ -2003,6 +2010,29 @@ mod tests {
             (17, 4096, 5000)
         );
         assert_eq!(selected.mission_package, "missions/training");
+    }
+
+    #[test]
+    fn ordinary_wheel_penalty_source_keeps_native_budget_and_rejects_a_reward_map() {
+        let source = serde_json::json!({"control":"train_velocity","mission_package":"missions/training","robot_asset":"library/robots/unitree/go2w_description/urdf/go2w_description.urdf","seed":17,"training":{"num_envs":4096,"max_iterations":5000,"rel_standing_envs":0.20,"wheel_vel_penalty_weight":-0.01}});
+        let Scenario::TrainVelocity(selected) =
+            parse_scenario(&serde_json::to_vec(&source).unwrap()).unwrap()
+        else {
+            panic!("ordinary native training expected")
+        };
+        assert_eq!(selected.training.wheel_vel_penalty_weight, Some(-0.01));
+        assert_eq!(selected.training.rel_standing_envs, Some(0.20));
+        assert_eq!(
+            (
+                selected.seed,
+                selected.training.num_envs,
+                selected.training.max_iterations
+            ),
+            (17, 4096, 5000)
+        );
+        let mut arbitrary = source;
+        arbitrary["training"]["reward_map"] = serde_json::json!({"code":"custom"});
+        assert!(parse_scenario(&serde_json::to_vec(&arbitrary).unwrap()).is_err());
     }
 
     fn stage_test_source(repository: &str, revision: &str, path: &str) -> SourceIdentity {
