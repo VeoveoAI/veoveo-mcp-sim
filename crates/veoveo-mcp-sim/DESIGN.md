@@ -1053,10 +1053,11 @@ never carries source or Artifact authority into another request.
 
 The selected governing package is likewise verified once per exact closure in a
 caller request, including every file's logical path, native source identity,
-address, digest and size. Concurrent participant projections share the bounded
-result, including a neutral failure notice. Different package closures perform
-independent current-caller reads. Each selected role retains its unavailable
-notice; a failed optional package never hides the robot or physical evidence.
+address, digest and size. Concurrent participant projections share one bounded
+result, including a neutral failure notice. A distinct package closure performs
+its own current-caller read. Each selected role retains its unavailable notice,
+with identical shared failures shown once; a failed optional package never hides
+the robot or physical evidence.
 The request owns and discards these results, with no cross-request authority.
 
 An idempotent caller-bound Lore GET may retry one HTTP 503 within its existing
