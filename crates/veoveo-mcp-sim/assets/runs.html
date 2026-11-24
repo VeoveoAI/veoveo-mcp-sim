@@ -574,10 +574,21 @@ function trialPicker(value,trials,current){
  if(value.document.physical.mission.sharedAdversePolicy==='stop_all_trials_on_any_physical_adverse_outcome')panel.append(node('p','This proximity-tag integration stops the shared batch on any physical adverse outcome. Healthy sibling trials are interrupted, not declared fallen.','source-note'));
  return panel;
 }
-function updateTrialTagReview(value,history){
- const box=$('inspection').querySelector('.trial-tag-review');if(!box||selected!==value||activeHistory!==history||history.trial!==selectedTrial)return;
- box.replaceChildren();if(fullReview?.semanticOnly||fullReview?.pointUnavailable)return;const target=firstTrialTag(missionFor(value),history.data);if(!target)return;
- const button=node('button',target.label,'link');button.onclick=()=>{if(selected===value&&activeHistory===history&&history.trial===selectedTrial&&history.data?.ancestors?.[target.step]===target.point)window.SimNativeHistory.choose(history.element,target.step)};box.append(button);
+function updateTrialTagReview(value, history) {
+ const box = $('inspection').querySelector('.trial-tag-review');
+ if (!box || selected !== value || activeHistory !== history || history.trial !== selectedTrial) return;
+ box.replaceChildren();
+ if (fullReview?.semanticOnly || fullReview?.pointUnavailable) return;
+ const target = firstTrialTag(missionFor(value), history.data);
+ if (!target) return;
+ const button = node('button', target.label, 'link');
+ button.onclick = () => {
+  if (selected === value && activeHistory === history && history.trial === selectedTrial
+   && history.data?.ancestors?.[target.step] === target.point) {
+   window.SimNativeHistory.choose(history.element, target.step);
+  }
+ };
+ box.append(button);
 }
 function pairScene(m,selection){
  const panel=node('section',undefined,'run-scene-context'),heading=node('div',undefined,'scene-header');heading.append(node('h2',selection?.scene?.name||'Selected arena'));if(selection?.scene)heading.append(link('Open composed USD ↗',selection.scene.viewUri));panel.append(heading);
@@ -599,7 +610,11 @@ function render(){
  const value=selected,r=value.document,p=r.physical,batch=p?.mission,trials=batch?.trials,paired=Array.isArray(trials),pairIdentity=paired||!!r.selection?.participants?.red||!!r.selection?.participants?.blue,m=missionFor(value),selection=assets?.selection,identity=pairIdentity?{...(selection||r.selection),participants:r.selection?.participants}:selection||r.selection,root=$('inspection'),row=rows.get(value.report),seconds=simulationSeconds(m),outcome=m?.status||(failedWithoutPhysical(r)?'failed':'unavailable');
  root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(pairIdentity){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',outcome==='unavailable'?'Outcome unavailable':outcome,'outcome '+outcome),link('Open this run ↗',runUrl(value.report)));const definition=runDefinitionSource(value),definitionLink=definition&&definitionUrl(definition);if(definitionLink)reviewLinks.append(link('Simulation definition',definitionLink));else if(assets?.definition?.viewUri)reviewLinks.append(link('Original pinned source',assets.definition.viewUri));const children=node('button','Find derived runs','link');children.onclick=()=>findDerivedRuns(value);reviewLinks.append(children);if(!fullReview&&(assets?.video||assets?.pointSelectionUnresolved&&assets?.reviewUri)){const play=node('button',assets.pointSelectionUnresolved?'Review selected native point':assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',failedWithoutPhysical(r)?'The simulation failed. No physical result was retained.':describeRun(m,identity),'narrative'));if(!m&&typeof r.infrastructureError==='string'&&r.infrastructureError){root.append(node('p','Retained diagnostic: '+r.infrastructureError,'error'));root.append(link('Read the retained report ↗','/view/artifact/'+encodeURIComponent(value.report)+'/'+encodeURIComponent(value.name)))}const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets,fullReview);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
  const meta=node('div',undefined,'run-meta');for(const [number,label]of (m?.completedIterations!==undefined?[[m.completedIterations,'completed learning iterations'],[m.trainingInputs?.numEnvs??selection?.nativeEnvironment?.numEnvs??'—','parallel environments'],[Number.isFinite(m.observations?.[0]?.learnerWallSeconds)?m.observations[0].learnerWallSeconds.toFixed(2):'—','learner wall seconds']]:clockMetrics(m,paired?trialDocument(r,m).physical.recording:p?.recording))){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
- if(paired){root.append(trialPicker(value,trials,m));const shortcut=node('div');shortcut.className='trial-tag-review';root.append(shortcut)}
+ if (paired) {
+  root.append(trialPicker(value, trials, m));
+  const shortcut = node('div', undefined, 'trial-tag-review');
+  root.append(shortcut);
+ }
  const player=playbackFor(value);if(player)root.append(player);
  const visuals=node('div',undefined,pairIdentity?'paired-visuals':'visuals');if(pairIdentity){const robots=node('div',undefined,'paired-robots');for(const team of ['red','blue']){const model=assets?.participants?.[team],card=robotContext(model,!!assets,team);card.prepend?.(node('h3',team==='red'?'Red participant':'Blue participant'));if(!model)card.append(node('p',r.selection?.participants?.[team]?.name||'Selected model','source-note'));const evidenceRun=relatedRun(team);if(evidenceRun)card.append(evidenceRun);robots.append(card)}visuals.append(robots,pairScene(m,selection));}else visuals.append(robotContext(selection),sceneContext(m,selection));root.append(visuals,sourceContext(selection,paired?'Vector environment seed':'Seed'));const library=libraryNavigation(assets?.library);if(library)root.append(library);
 
@@ -699,7 +714,9 @@ function playbackFor(value){
  const video=node('video');video.controls=true;video.preload='metadata';video.src=media.video;video.style.cssText='display:block;width:100%;max-height:540px;background:#090d13;border-radius:8px;margin-top:12px';video.setAttribute('aria-label','Same-invocation native simulation recording');video.onerror=()=>{status.textContent='Playback is unavailable. Access to the report and media is checked on each request.';const summary=$('inspection').querySelector('.recording-status');if(summary){summary.textContent='Playback is currently unavailable. Retry recording to check current access.';summary.className='recording-status warning'}retryRecording(element)};element.append(video,status);activePlayer={report:value.report,trial:selectedTrial,element,video,status};return element;
 }
 /* observation-mapping:start */
-function pairObservationStep(history,round,team){return pairedObservationStep(missionFor(selected),history?.data,round,team)}
+function pairObservationStep(history, round, team) {
+ return pairedObservationStep(missionFor(selected), history?.data, round, team);
+}
 function observationStep(history,sequence){
  const frames=history.data?.document?.frames||[],source=history.data?.document?.source?.key,observations=selected?.document?.physical?.mission?.observations||[];let at=0;
  for(let index=0;index<frames.length;index++){

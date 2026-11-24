@@ -90,9 +90,15 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
    report.document.outputs.semanticSnapshot={artifact:history.snapshot,sha256:history.snapshotSha256};
    history.document.frames=[{exchange:{rate:{key:'tag/rate/choose/red/'+(mappedChoices?'tag':'advance')}}},{exchange:{rate:{key:'tag/rate/choose/blue/'+(mappedChoices?'tag':'hold')}}},...history.document.frames];
   }
-  if(scorelessTag&&family==='game'){
-   for(const row of mission.trials){row.redScore='0';row.blueScore='0';row.observations[0].redSemanticRate='observe/red/tag/missed';}
-   history.document.frames=history.document.frames.map(frame=>({exchange:{rate:{key:frame.exchange.rate.key.replace('/tag/tagged','/tag/missed')}}}));
+  if (scorelessTag && family === 'game') {
+   for (const row of mission.trials) {
+    row.redScore = '0';
+    row.blueScore = '0';
+    row.observations[0].redSemanticRate = 'observe/red/tag/missed';
+   }
+   history.document.frames = history.document.frames.map(frame => ({
+    exchange: {rate: {key: frame.exchange.rate.key.replace('/tag/tagged', '/tag/missed')}}
+   }));
   }
   if(definitionSource){
    report.document.inputs={...report.document.inputs,project:{repository:definitionSource.repository,revision:definitionSource.revision,path:'/'}};
@@ -1432,23 +1438,40 @@ test('an older startup run page cannot override a newer literal Projects entry',
 });
 
 
-test('selected paired outcome opens its first native score only after explicit choice',async()=>{
- const app=fixture('game',{nativeHeads:true,mappedChoices:true,locationPoint:'run-'+('b'.repeat(32))+':1'});await settle();
- const root=app.ids.get('inspection'),button=root.querySelectorAll('button').find(button=>button.textContent==='Review first score');
- assert.ok(button);assert.equal(app.nativeChoices.length,0);const before=app.readRequests.length;
- button.onclick();assert.equal(app.nativeChoices.at(-1).step,3);assert.equal(app.readRequests.length,before);
- app.chooseNative(0,{step:3,point:app.historyData.ancestors[3]});
- assert.equal(root.querySelector('video').currentTime,2);assert.match(root.textContent,/Observed at 2\.000 simulated seconds \(step 400\)/);
+test('selected paired outcome opens its first native score only after explicit choice', async () => {
+ const app = fixture('game', {nativeHeads: true, mappedChoices: true, locationPoint: 'run-' + ('b'.repeat(32)) + ':1'});
+ await settle();
+ const root = app.ids.get('inspection');
+ const button = root.querySelectorAll('button').find(button => button.textContent === 'Review first score');
+ assert.ok(button);
+ assert.equal(app.nativeChoices.length, 0);
+ const before = app.readRequests.length;
+ button.onclick();
+ assert.equal(app.nativeChoices.at(-1).step, 3);
+ assert.equal(app.readRequests.length, before);
+ app.chooseNative(0, {step: 3, point: app.historyData.ancestors[3]});
+ assert.equal(root.querySelector('video').currentTime, 2);
+ assert.match(root.textContent, /Observed at 2\.000 simulated seconds \(step 400\)/);
 });
-test('scoreless history-only trial offers its first missed tag with the same native selector',async()=>{
- const app=fixture('game',{ownOrigin:false,nativeHeads:true,scorelessTag:true,deniedAssets:true});await settle();
- const root=app.ids.get('inspection'),button=root.querySelectorAll('button').find(button=>button.textContent==='Review first missed tag');
- assert.ok(button);assert.ok(!root.querySelector('video'));const before=app.readRequests.length;button.onclick();
- assert.equal(app.nativeChoices.at(-1).step,3);assert.equal(app.readRequests.length,before);
+
+test('scoreless history-only trial offers its first missed tag with the same native selector', async () => {
+ const app = fixture('game', {ownOrigin: false, nativeHeads: true, scorelessTag: true, deniedAssets: true});
+ await settle();
+ const root = app.ids.get('inspection');
+ const button = root.querySelectorAll('button').find(button => button.textContent === 'Review first missed tag');
+ assert.ok(button);
+ assert.ok(!root.querySelector('video'));
+ const before = app.readRequests.length;
+ button.onclick();
+ assert.equal(app.nativeChoices.at(-1).step, 3);
+ assert.equal(app.readRequests.length, before);
 });
-test('missing native history or a positively semantic-only branch never fabricates a tag shortcut',async()=>{
- for(const options of [{missingHistory:true},{semanticOnlyStandalone:true}]){
-  const app=fixture('game',{nativeHeads:true,...options});await settle();
-  assert.ok(!app.ids.get('inspection').querySelectorAll('button').some(button=>/^Review first (score|missed tag)$/.test(button.textContent)));
+
+test('missing native history or a positively semantic-only branch never fabricates a tag shortcut', async () => {
+ for (const options of [{missingHistory: true}, {semanticOnlyStandalone: true}]) {
+  const app = fixture('game', {nativeHeads: true, ...options});
+  await settle();
+  assert.ok(!app.ids.get('inspection').querySelectorAll('button')
+   .some(button => /^Review first (score|missed tag)$/.test(button.textContent)));
  }
 });
