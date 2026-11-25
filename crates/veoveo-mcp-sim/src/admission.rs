@@ -640,7 +640,7 @@ fn read_controller_contract(
         "controller contract names a different native task"
     );
     ensure!(
-        &contract.checkpoint_sha256 == checkpoint,
+        contract.checkpoint_sha256 == checkpoint.as_str(),
         "controller contract differs from selected checkpoint"
     );
     ensure!(
@@ -2261,6 +2261,49 @@ mod tests {
         assert!(
             read_controller_contract(root, &files, path, &expected, "Team-Installed-v0").is_err()
         );
+    }
+
+    #[cfg(feature = "mission-fixtures")]
+    #[test]
+    fn controller_contract_real_producer_source_preserves_order_actor_and_checkpoint() {
+        let path = std::path::PathBuf::from(std::env::var_os("VEOVEO_SIM_CONTROLLER_CONTRACT")
+            .expect("set VEOVEO_SIM_CONTROLLER_CONTRACT to the frozen producer-derived Go2 Rhai companion"));
+        let bytes = std::fs::read(path).unwrap();
+        let value = crate::definition::evaluate(&bytes).unwrap();
+        let contract: ControllerContract = axionomy_authoring::program::decode(&value).unwrap();
+        assert_eq!(
+            contract.checkpoint_sha256,
+            "82962630f834b1dde33f0fd3e16827ec0469538aad939dfa36420bd5838f58c0"
+        );
+        assert_eq!(contract.interface["runner"]["actor"]["activation"], "elu");
+        assert_eq!(
+            contract.interface["runner"]["actor"]["obs_normalization"],
+            false
+        );
+        assert_eq!(
+            contract.interface["runner"]["actor"]["hidden_dims"],
+            serde_json::json!([512, 256, 128])
+        );
+        let names = contract.interface["policy"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|term| term["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "base_ang_vel",
+                "projected_gravity",
+                "velocity_commands",
+                "joint_pos",
+                "joint_vel",
+                "actions"
+            ]
+        );
+        assert_eq!(contract.interface["physics_dt_ns"], 5_000_000);
+        assert_eq!(contract.interface["policy_decimation"], 4);
+        assert_eq!(contract.observation_count, 45);
     }
 
     #[test]

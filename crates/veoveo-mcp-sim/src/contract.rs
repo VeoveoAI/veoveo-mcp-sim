@@ -153,7 +153,7 @@ pub struct WorldSpec {
 #[serde(deny_unknown_fields)]
 pub struct ControllerContract {
     pub native_task: String,
-    pub checkpoint_sha256: crate::api::Digest,
+    pub checkpoint_sha256: String,
     pub interface: serde_json::Value,
     pub observation_count: u32,
 }
