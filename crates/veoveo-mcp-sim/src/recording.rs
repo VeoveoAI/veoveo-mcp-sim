@@ -516,6 +516,8 @@ mod tests {
                 status: crate::MissionStatus::Ready,
                 red_score: Quantity::ZERO,
                 blue_score: Quantity::ZERO,
+                red_label: "Red".into(),
+                blue_label: "Blue".into(),
                 played_rounds: Quantity::ZERO,
                 completed_physics_steps: Quantity::ZERO,
                 observations: vec![],
@@ -620,6 +622,9 @@ mod tests {
                 blue_semantic_rate: "tag/rate/observe/blue/hold/done".into(),
                 separation_m: 0.,
                 accepted_point: point,
+                red_point: axionomy_studio_api::PointId::from(point).to_string(),
+                blue_point: axionomy_studio_api::PointId::from(point).to_string(),
+                request_points: vec![],
                 red_scored: false,
                 blue_scored: false,
             };

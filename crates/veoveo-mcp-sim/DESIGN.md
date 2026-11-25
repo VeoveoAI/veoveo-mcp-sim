@@ -1579,6 +1579,11 @@ recorded revision. The current caller’s grants govern each link and original f
 A project’s Rhai package names the native exchanges for measured observations.
 The adapter passes measured state and bounded, project-selected decision names
 to the package. The project owns decision vocabulary, scoring and event names.
+Navigation asks the project’s `command` callback to map its proposed exchange to
+the existing bounded waypoint payload. Its `observe` callback returns the exact
+measured exchange, and `halt` chooses its lifecycle exchange. Paired projects
+expose one `participant_result(state, participant)` callback returning that
+participant’s label, score and measured physics-step balance.
 In paired execution each slot retains its own accepted exchange and native point
 at the shared physical boundary. The physical adapter owns the time and motion
 limits, ordered atomic commit and cancellation. A project that exposes a score
@@ -1592,6 +1597,13 @@ literals retain their own occurrence and point. An exchange with no recorded
 boundary remains inspectable in native history. For historical evidence the
 reviewer uses available retained associations and presents missing media or
 unresolved points explicitly.
+
+New reports retain the actual accepted point for each measured observation and
+the request points committed at its physical start boundary. Historical evidence
+joins exact retained literal rates in order. Where a historical navigation report
+has no literal rate, the native exchange’s `physics-steps` parameter and the
+ordered measured intervals establish the available association. Unresolved
+associations keep independent history and film navigation.
 
 ## Native controller contracts
 

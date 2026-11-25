@@ -56,10 +56,10 @@ fn observed_after(c: &PairCommand, previous: Option<&PairObservation>) -> PairOb
             current.orientation_wxyz = previous.orientation_wxyz;
         }
     }
-    if c.red.choice == Choice::Advance {
+    if c.red.choice == "advance" {
         red.position_m[0] += 0.2;
     }
-    if c.blue.choice == Choice::Advance {
+    if c.blue.choice == "advance" {
         blue.position_m[0] -= 0.2;
     }
     PairObservation {
@@ -81,16 +81,12 @@ fn native_strategy_scores_both_same_interval_participants_and_finishes_twelve_ro
     for round in 0..12 {
         let c = mission.request(400).unwrap().unwrap();
         assert_eq!(c.round, round);
-        let expected = if round % 3 == 0 {
-            Choice::Advance
-        } else {
-            Choice::Tag
-        };
+        let expected = if round % 3 == 0 { "advance" } else { "tag" };
         assert_eq!(c.red.choice, expected);
         assert_eq!(c.blue.choice, expected);
         assert_eq!(
             c.red.forward_mps,
-            if expected == Choice::Advance { 0.4 } else { 0. }
+            if expected == "advance" { 0.4 } else { 0. }
         );
         let observation = observed_after(&c, previous.as_ref());
         mission.accept(observation.clone()).unwrap();
@@ -105,6 +101,40 @@ fn native_strategy_scores_both_same_interval_participants_and_finishes_twelve_ro
     assert_eq!(report.completed_physics_steps, Quantity::new(4800));
     assert_eq!(report.observations.len(), 12);
     assert_eq!(report.physics_dt_ns, 5_000_000);
+}
+
+#[test]
+fn installed_physical_capability_accepts_project_decision_names_and_shared_slot_results() {
+    let renamed = files()
+        .into_iter()
+        .map(|(path, text)| {
+            (
+                path,
+                text.replace("advance", "survey-pass")
+                    .replace("\"Red\"", "\"Survey north\""),
+            )
+        })
+        .collect();
+    let mut mission = GameMission::create(
+        &renamed,
+        Store::memory().unwrap(),
+        InvocationId(uuid::Uuid::new_v4()),
+        0,
+        17,
+        5_000_000,
+    )
+    .unwrap();
+    let command = mission.request(400).unwrap().unwrap();
+    assert_eq!(command.red.choice, "survey-pass");
+    assert_eq!(command.blue.choice, "survey-pass");
+    assert!(!command.request_points.is_empty());
+    mission.accept(observed(&command)).unwrap();
+    let report = mission.report().unwrap();
+    assert_eq!(report.red_label, "Survey north");
+    let accepted = &report.observations[0];
+    assert_ne!(accepted.red_point, accepted.blue_point);
+    assert!(accepted.red_semantic_rate.contains("survey-pass"));
+    assert_eq!(accepted.request_points, command.request_points);
 }
 #[test]
 fn stale_cross_trial_duplicate_and_invalid_blue_never_half_accept_a_pair() {

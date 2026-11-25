@@ -57,6 +57,10 @@ pub struct MotionReportObservation {
     pub fell: bool,
     pub out_of_bounds: bool,
     pub semantic_rate: String,
+    #[serde(default)]
+    pub accepted_point: Option<String>,
+    #[serde(default)]
+    pub request_point: Option<String>,
     pub native_status_after: MissionStatus,
 }
 impl MotionMission {
@@ -184,6 +188,7 @@ impl MotionMission {
         let semantic_rate = exchange.rate().as_str().to_owned();
         let point = self.program.commit(pending.point, exchange)?;
         let status = self.program.status()?;
+        let request_point = axionomy_studio_api::PointId::from(pending.point).to_string();
         self.pending = None;
         self.observations.push(MotionReportObservation {
             sequence: o.sequence,
@@ -201,6 +206,8 @@ impl MotionMission {
             fell: o.fell,
             out_of_bounds: o.out_of_bounds,
             semantic_rate,
+            accepted_point: Some(axionomy_studio_api::PointId::from(point).to_string()),
+            request_point: Some(request_point),
             native_status_after: status,
         });
         Ok(point)

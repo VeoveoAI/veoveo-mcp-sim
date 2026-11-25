@@ -2,7 +2,7 @@ use crate::contract::*;
 use axionomy::{Quantity, path, paths};
 use axionomy_engine::{Engine, EngineError, ScriptState, source};
 use axionomy_store::{Point, RefPath, Store, StoreError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 const MAX_PHYSICS_STEPS: u64 = 12_000;
@@ -83,6 +83,12 @@ pub struct ReportObservation {
     pub orientation_wxyz: [f64; 4],
     pub linear_velocity_mps: [f64; 3],
     pub arrival_distance_m: f64,
+    #[serde(default)]
+    pub semantic_rate: Option<String>,
+    #[serde(default)]
+    pub accepted_point: Option<String>,
+    #[serde(default)]
+    pub request_point: Option<String>,
 }
 
 impl From<Observation> for ReportObservation {
@@ -97,6 +103,9 @@ impl From<Observation> for ReportObservation {
             orientation_wxyz: value.orientation_wxyz,
             linear_velocity_mps: value.linear_velocity_mps,
             arrival_distance_m: value.arrival_distance_m,
+            semantic_rate: None,
+            accepted_point: None,
+            request_point: None,
         }
     }
 }
@@ -106,6 +115,12 @@ struct Pending {
     waypoint: Waypoint,
     expected: Point,
     max_physics_steps: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NavigationCommand {
+    waypoint: Waypoint,
 }
 
 /// One private native semantic store and one nonresumable worker invocation.
@@ -118,7 +133,7 @@ pub struct Mission {
     package_version: axionomy_engine::Version,
     pending: Option<Pending>,
     next_sequence: u64,
-    observations: Vec<Observation>,
+    observations: Vec<ReportObservation>,
 }
 
 impl Mission {
@@ -214,12 +229,15 @@ impl Mission {
                 axionomy_engine::Random::new(self.world.seed),
             ),
         )?;
-        let waypoint = match proposal.rate().as_str() {
-            "request/a" => Waypoint::A,
-            "request/b" => Waypoint::B,
-            "request/dock" => Waypoint::Dock,
-            _ => return Err(MissionError::UnsupportedRequest),
-        };
+        let command: rhai::Map = self.engine.call(
+            &path!("inspection"),
+            "command",
+            (proposal.rate().as_str().to_owned(),),
+        )?;
+        let command: NavigationCommand =
+            rhai::serde::from_dynamic(&rhai::Dynamic::from_map(command))
+                .map_err(|_| MissionError::UnsupportedRequest)?;
+        let waypoint = command.waypoint;
         if proposal.units() != Quantity::new(1)
             || proposal.bindings().len() != 1
             || proposal.bindings().get(&path!("mission")) != Some(&path!("mission"))
@@ -274,33 +292,22 @@ impl Mission {
             pending,
             &observation,
         )?;
-        let rate = if matches!(
-            observation.outcome,
-            ObservedOutcome::Arrived | ObservedOutcome::Cancelled
-        ) {
-            format!(
-                "observe/{}/{}",
-                pending.waypoint.as_str(),
-                observation.outcome.as_str()
-            )
-        } else {
-            format!(
-                "observe/{}/adverse/{}",
-                pending.waypoint.as_str(),
-                observation.outcome.as_str()
-            )
-        };
-        let exchange = paths::Exchange::new(
-            rate.parse().expect("closed enum rate paths are valid"),
-            Quantity::new(1),
-        )
-        .bind(path!("mission"), path!("mission"))
-        .parameter(
-            path!("physics-steps"),
-            Quantity::new(observation.completed_physics_steps),
-        );
+        let measurement = rhai::serde::to_dynamic(&observation).map_err(|_| {
+            MissionError::InvalidObservation("measurement cannot enter the native script host")
+        })?;
+        let exchange: paths::Exchange = self.engine.call(
+            &path!("inspection"),
+            "observe",
+            (pending.waypoint.as_str().to_owned(), measurement),
+        )?;
+        let rate = exchange.rate().as_str().to_owned();
         let point = self.commit(pending.expected, exchange)?;
-        self.observations.push(observation);
+        let mut retained = ReportObservation::from(observation);
+        retained.semantic_rate = Some(rate);
+        retained.accepted_point = Some(axionomy_studio_api::PointId::from(point).to_string());
+        retained.request_point =
+            Some(axionomy_studio_api::PointId::from(pending.expected).to_string());
+        self.observations.push(retained);
         self.pending = None;
         Ok(point)
     }
@@ -357,7 +364,7 @@ impl Mission {
             visited_a: balance(economy, "visited/a"),
             visited_b: balance(economy, "visited/b"),
             visited_dock: balance(economy, "visited/dock"),
-            observations: self.observations.iter().cloned().map(Into::into).collect(),
+            observations: self.observations.clone(),
             unreported_physical_tail_known: !matches!(
                 status,
                 MissionStatus::Pending | MissionStatus::Cancelled | MissionStatus::Interrupted
@@ -389,24 +396,11 @@ impl Mission {
         if terminal(economy).is_some() {
             return Err(MissionError::Terminal);
         }
-        let state = ["ready", "pending"]
-            .into_iter()
-            .find_map(|phase| {
-                [Waypoint::A, Waypoint::B, Waypoint::Dock]
-                    .into_iter()
-                    .find(|waypoint| {
-                        balance(economy, &format!("{phase}/{}", waypoint.as_str()))
-                            == Quantity::new(1)
-                    })
-                    .map(|waypoint| (phase, waypoint))
-            })
-            .ok_or(MissionError::UnsupportedRequest)?;
-        let rate = format!("{operation}/{}/{}", state.0, state.1.as_str());
-        let exchange = paths::Exchange::new(
-            rate.parse().expect("closed lifecycle rate paths are valid"),
-            Quantity::new(1),
-        )
-        .bind(path!("mission"), path!("mission"));
+        let exchange: paths::Exchange = self.engine.call(
+            &path!("inspection"),
+            "halt",
+            (ScriptState::new(economy.clone()), operation.to_owned()),
+        )?;
         let point = self.commit(at, exchange)?;
         self.pending = None;
         Ok(point)

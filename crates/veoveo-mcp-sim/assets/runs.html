@@ -284,7 +284,7 @@ function describeRun(m,selection){
  if(!m)return 'The run ended without a retained physical result.';
  if(m.redScore!==undefined&&m.blueScore!==undefined){
   const seconds=simulationSeconds(m);
-  const prefix=`Red scored ${m.redScore} and Blue scored ${m.blueScore} across ${m.playedRounds} project rounds.`;
+  const prefix=`${m.redLabel||"Red"} scored ${m.redScore} and ${m.blueLabel||"Blue"} scored ${m.blueScore} across ${m.playedRounds} project rounds.`;
   const adverse=pairedAdverseSummary(m,selection),outcome=m.status==='completed'?'The trial completed':m.status==='cancelled'?'The trial was cancelled':m.status==='interrupted'?'The trial was interrupted':'The trial did not complete';
   return adverse?`${prefix} ${adverse} ${outcome}.`:`${prefix} ${outcome}${seconds===null?'':` at ${durationNumber(seconds)} simulated seconds`}.`;
  }
@@ -562,7 +562,7 @@ function trialPicker(value,trials,current){
  const panel=node('section',undefined,'trial-picker'),label=node('label','Trial '),picker=node('select');picker.setAttribute('aria-label','Recorded paired trial');
  for(const trial of trials){const option=node('option',`${trial.trialId} · seed ${trial.seed} · ${trial.status}`);option.value=trial.trialId;option.selected=trial.trialId===current.trialId;picker.append(option)}
  picker.value=current.trialId;picker.onchange=()=>{if(!trials.some(trial=>trial.trialId===picker.value))return;if(fullReview){location.assign('/review/'+encodeURIComponent(value.report)+'?trial='+encodeURIComponent(picker.value));return}selectedTrial=picker.value;assets=null;const generation=++openGeneration;render();loadAssets(value,generation)};
- label.append(picker);panel.append(label,node('p',`Seed ${current.seed} · Red score ${current.redScore} · Blue score ${current.blueScore} · ${current.playedRounds} project rounds`));
+ label.append(picker);panel.append(label,node('p',`Seed ${current.seed} · ${current.redLabel||"Red"} score ${current.redScore} · ${current.blueLabel||"Blue"} score ${current.blueScore} · ${current.playedRounds} project rounds`));
  const compareLabel=node('label','Compare with '),other=node('select');other.setAttribute('aria-label','Another recorded trial');
  for(const trial of trials){if(trial.trialId===current.trialId)continue;const option=node('option',`${trial.trialId} · seed ${trial.seed} · ${trial.status}`);option.value=trial.trialId;other.append(option)}
  other.value=trials.find(trial=>trial.trialId!==current.trialId)?.trialId||'';
@@ -571,24 +571,19 @@ function trialPicker(value,trials,current){
  const grid=node('button','Review all four trials','primary');grid.onclick=async()=>{try{const url=await trialReviewUrl(value,current.trialId);if(!url)return;url.searchParams.set('view','trials');url.searchParams.delete('compare');url.searchParams.delete('compareTrial');url.searchParams.delete('comparePoint');openLink(url.href)}catch(reason){error(reason)}};panel.append(grid);
 
 
- if(value.document.physical.mission.sharedAdversePolicy==='stop_all_trials_on_any_physical_adverse_outcome')panel.append(node('p','This proximity-tag integration stops the shared batch on any physical adverse outcome. Healthy sibling trials are interrupted, not declared fallen.','source-note'));
+ if(value.document.physical.mission.sharedAdversePolicy==='stop_all_trials_on_any_physical_adverse_outcome')panel.append(node('p','This recorded execution stopped the shared batch on a physical adverse outcome. Healthy sibling trials retain their interrupted outcomes.','source-note'));
  return panel;
 }
-function updateTrialTagReview(value, history) {
- const box = $('inspection').querySelector('.trial-tag-review');
+function updateAuthoredEventReview(value, history) {
+ const box = $('inspection').querySelector('.authored-event-review');
  if (!box || selected !== value || activeHistory !== history || history.trial !== selectedTrial) return;
  box.replaceChildren();
  if (fullReview?.semanticOnly || fullReview?.pointUnavailable) return;
- const target = firstTrialTag(missionFor(value), history.data);
- if (!target) return;
- const button = node('button', target.label, 'link');
- button.onclick = () => {
-  if (selected === value && activeHistory === history && history.trial === selectedTrial
-   && history.data?.ancestors?.[target.step] === target.point) {
-   window.SimNativeHistory.choose(history.element, target.step);
-  }
- };
- box.append(button);
+ const control = authoredEventControl(missionFor(value), history.data, event => {
+  if (selected === value && activeHistory === history && history.trial === selectedTrial)
+   window.SimNativeHistory.choose(history.element, event.step);
+ });
+ if (control) box.append(control);
 }
 function pairScene(m,selection){
  const panel=node('section',undefined,'run-scene-context'),heading=node('div',undefined,'scene-header');heading.append(node('h2',selection?.scene?.name||'Selected arena'));if(selection?.scene)heading.append(link('Open composed USD ↗',selection.scene.viewUri));panel.append(heading);
@@ -603,7 +598,7 @@ async function choosePairObservation(round,team){
 }
 function pairRounds(m){
  const panel=node('section');panel.append(node('h2','Measured rounds'));
- for(const observation of m.observations||[]){const physical=observation.physical;if(!physical)continue;const row=node('div',undefined,'pair-round');row.append(node('h3',`Round ${physical.round+1}`),node('p',`${durationNumber(physical.endPhysicsStep*m.physicsDtNs/1e9,2)} simulated seconds · ${Number(observation.separationM).toFixed(3)} m participant separation`,'source-note'));for(const team of ['red','blue']){const rate=observation[team+'SemanticRate'],button=node('button',(team==='red'?'Red: ':'Blue: ')+String(rate||'No accepted exchange'),'link');button.onclick=()=>choosePairObservation(physical.round,team);row.append(button)}panel.append(row)}return panel;
+ for(const observation of m.observations||[]){const physical=observation.physical;if(!physical)continue;const row=node('div',undefined,'pair-round');row.append(node('h3',`Round ${physical.round+1}`),node('p',`${durationNumber(physical.endPhysicsStep*m.physicsDtNs/1e9,2)} simulated seconds · ${Number(observation.separationM).toFixed(3)} m participant separation`,'source-note'));for(const team of ['red','blue']){const rate=observation[team+'SemanticRate'],button=node('button',(m[team+'Label']||human(team))+': '+String(rate||'No accepted exchange'),'link');button.onclick=()=>choosePairObservation(physical.round,team);row.append(button)}panel.append(row)}return panel;
 }
 function render(){
  if(!selected)return;
@@ -612,16 +607,15 @@ function render(){
  const meta=node('div',undefined,'run-meta');for(const [number,label]of (m?.completedIterations!==undefined?[[m.completedIterations,'completed learning iterations'],[m.trainingInputs?.numEnvs??selection?.nativeEnvironment?.numEnvs??'—','parallel environments'],[Number.isFinite(m.observations?.[0]?.learnerWallSeconds)?m.observations[0].learnerWallSeconds.toFixed(2):'—','learner wall seconds']]:clockMetrics(m,paired?trialDocument(r,m).physical.recording:p?.recording))){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
  if (paired) {
   root.append(trialPicker(value, trials, m));
-  const shortcut = node('div', undefined, 'trial-tag-review');
-  root.append(shortcut);
  }
+ root.append(node('div', undefined, 'authored-event-review'));
  const player=playbackFor(value);if(player)root.append(player);
  const visuals=node('div',undefined,pairIdentity?'paired-visuals':'visuals');if(pairIdentity){const robots=node('div',undefined,'paired-robots');for(const team of ['red','blue']){const model=assets?.participants?.[team],card=robotContext(model,!!assets,team);card.prepend?.(node('h3',team==='red'?'Red participant':'Blue participant'));if(!model)card.append(node('p',r.selection?.participants?.[team]?.name||'Selected model','source-note'));const evidenceRun=relatedRun(team);if(evidenceRun)card.append(evidenceRun);robots.append(card)}visuals.append(robots,pairScene(m,selection));}else visuals.append(robotContext(selection),sceneContext(m,selection));root.append(visuals,sourceContext(selection,paired?'Vector environment seed':'Seed'));const library=libraryNavigation(assets?.library);if(library)root.append(library);
 
- const observations=node('div',undefined,'observations');let cumulative=0;for(const o of paired?[]:m?.observations||[]){const n=node('div',undefined,'observation');n.onclick=()=>chooseObservation(o.sequence);n.append(node('div',(o.action?'ACTION ':'LEG ')+o.sequence,'step'),node('strong',`${o.action?human(o.action):destination(o.waypoint)} · ${['pass','fail'].includes(o.semanticRate?.split('/').at(-1))?o.semanticRate.split('/').at(-1):o.outcome}`));if(o.iterations!==undefined){n.append(node('p',`${o.iterations} confirmed learning iterations`));if(o.lastNativeIteration!==null)n.append(node('p',`Native final iteration index ${o.lastNativeIteration}`));if(Number.isFinite(o.learnerWallSeconds))n.append(node('p',`${o.learnerWallSeconds.toFixed(2)} s learner wall time`));observations.append(n);continue}const time=Number(o.completedPhysicsSteps??o.elapsedSteps)*Number(m.physicsDtNs)/1e9;cumulative+=time;n.append(node('p',`${Number.isFinite(cumulative)?durationNumber(cumulative,2)+' s mission time':'Time not retained'}`));n.append(node('p',`${Number.isFinite(time)?durationNumber(time,2)+' s leg duration':''}${Number.isFinite(o.arrivalDistanceM)?' · '+o.arrivalDistanceM.toFixed(3)+' m from target':''}`));if(Number.isFinite(o.displacementAlongStartM))n.append(node('p',`${o.displacementAlongStartM.toFixed(3)} m along the starting heading`));if(Number.isFinite(o.signedYawRad))n.append(node('p',`${o.signedYawRad.toFixed(3)} rad signed turn`));if(Number.isSafeInteger(o.uprightSlowDwellSteps))n.append(node('p',`${durationNumber(o.uprightSlowDwellSteps*Number(m.physicsDtNs)/1e9,2)} s consecutive upright and slow at the end`));if(o.semanticRate)n.append(node('p',`Native result: ${o.semanticRate.split('/').at(-1)}`));observations.append(n)}if(observations.childNodes.length)root.append(observations);if(paired)root.append(pairRounds(m));
+ const observations=node('div',undefined,'observations');let cumulative=0;for(const o of paired?[]:m?.observations||[]){const n=node('div',undefined,'observation');n.onclick=()=>chooseObservation(o.sequence);n.append(node('div',(o.action?'ACTION ':'LEG ')+o.sequence,'step'),node('strong',`${o.action?human(o.action):destination(o.waypoint)} · ${['pass','fail'].includes(o.semanticRate?.split('/').at(-1))?o.semanticRate.split('/').at(-1):o.outcome}`));if(o.iterations!==undefined){n.append(node('p',`${o.iterations} confirmed learning iterations`));if(o.lastNativeIteration!==null)n.append(node('p',`Native final iteration index ${o.lastNativeIteration}`));if(Number.isFinite(o.learnerWallSeconds))n.append(node('p',`${o.learnerWallSeconds.toFixed(2)} s learner wall time`));observations.append(n);continue}const time=Number(o.completedPhysicsSteps??o.elapsedSteps)*Number(m.physicsDtNs)/1e9;cumulative+=time;n.append(node('p',`${Number.isFinite(cumulative)?durationNumber(cumulative,2)+' s mission time':'Time not retained'}`));n.append(node('p',`${Number.isFinite(time)?durationNumber(time,2)+' s leg duration':''}${Number.isFinite(o.arrivalDistanceM)?' · '+o.arrivalDistanceM.toFixed(3)+' m from target':''}`));if(Number.isFinite(o.displacementAlongStartM))n.append(node('p',`${o.displacementAlongStartM.toFixed(3)} m along the starting heading`));if(Number.isFinite(o.signedYawRad))n.append(node('p',`${o.signedYawRad.toFixed(3)} rad signed turn`));if(Number.isSafeInteger(o.uprightSlowDwellSteps))n.append(node('p',`${durationNumber(o.uprightSlowDwellSteps*Number(m.physicsDtNs)/1e9,2)} s consecutive upright and slow at the end`));if(o.semanticRate)n.append(node('p',`Native event: ${o.semanticRate}`));observations.append(n)}if(observations.childNodes.length)root.append(observations);if(paired)root.append(pairRounds(m));
  if(assets?.unavailable){root.append(node('p',assets.unavailable,'source-note'));const retry=node('button','Retry assets');retry.onclick=()=>{retry.disabled=true;if(fullReview)location.reload();else loadAssets(value,openGeneration)};root.append(retry)}
 
- const heading=node('div',undefined,'section-heading');heading.append(node('h2','Decisions and observations'),node('p','Native Axionomy exchanges and exact account changes'));root.append(heading);const history=historyFor(value);root.append(history.status,history.element);updateTrialTagReview(value,history);
+ const heading=node('div',undefined,'section-heading');heading.append(node('h2','Decisions and observations'),node('p','Native Axionomy exchanges and exact account changes'));root.append(heading);const history=historyFor(value);root.append(history.status,history.element);updateAuthoredEventReview(value,history);
  const parentRun=relatedRun('parent');if(parentRun)root.append(parentRun);
  const actions=node('div',undefined,'actions'),again=node('button','Run the pinned simulation again','primary');again.disabled=!!currentTask;again.onclick=()=>fullReview?openLink(runUrl(value.report)):runAgain(repeatArguments(value));if(fullReview)again.textContent='Return to Simulation to run again';actions.append(again);if(assets?.controller)actions.append(link('Controller weights',assets.controller.viewUri));if(assets?.checkpoint)actions.append(link('Learned checkpoint',assets.checkpoint.viewUri));root.append(actions,derivedRuns(value));
  const sameDefinition=definition?relatedScenarioRuns([...rows.values()],definition).filter(item=>item.report!==value.report):[];
@@ -696,7 +690,7 @@ async function loadHistory(value,history,point=null){
   }
   history.data=data;
   const focus=point?data.ancestors?.indexOf(point):-1;
-  window.SimNativeHistory.show(history.element,focus>=0?{...data,focusStep:focus}:data,next=>loadHistory(value,history,next),event=>nativeSelection(history,event));history.status.hidden=true;updateTrialTagReview(value,history);
+  window.SimNativeHistory.show(history.element,focus>=0?{...data,focusStep:focus}:data,next=>loadHistory(value,history,next),event=>nativeSelection(history,event));history.status.hidden=true;updateAuthoredEventReview(value,history);
   if(pointChanged)render();
  }catch(e){if(activeHistory!==history||history.query!==query)return;history.status.hidden=false;history.message.textContent='The native history did not load for this request.';history.retry.hidden=false}
 }
@@ -718,13 +712,7 @@ function pairObservationStep(history, round, team) {
  return pairedObservationStep(missionFor(selected), history?.data, round, team);
 }
 function observationStep(history,sequence){
- const frames=history.data?.document?.frames||[],source=history.data?.document?.source?.key,observations=selected?.document?.physical?.mission?.observations||[];let at=0;
- for(let index=0;index<frames.length;index++){
-  const literal=frames[index].exchange.rate.key.replace(source+'/rate/',''),rate=literal.split('/');if(rate[0]!=='observe')continue;
-  const observation=observations[at++];if(!observation)return null;
-  const matching=observation.semanticRate?literal===observation.semanticRate:rate[1]===observation.waypoint&&rate.at(-1)===observation.outcome?.replaceAll('_','-');
-  if(!matching)return null;if(observation.sequence===sequence)return index+1;
- }return null;
+ return observationEvents(selected?.document?.physical?.mission,history.data).find(event=>event.observation.sequence===sequence)?.step??null;
 }
 /* observation-mapping:end */
 function chooseObservation(sequence){if(!activeHistory?.data)return;const step=observationStep(activeHistory,sequence);if(step!==null)window.SimNativeHistory.choose(activeHistory.element,step)}

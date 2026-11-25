@@ -6,7 +6,7 @@ const source=fs.readFileSync(new URL('../crates/veoveo-mcp-sim/assets/comparison
 const context=vm.createContext({});vm.runInContext(source.split('/* comparison-model:start */')[1].split('/* comparison-model:end */')[0],context);
 function projection({namespace='inspection',boundary=1296,captured=1300,time=6.5,media=true,history=true,rates=['request/a','observe/a/arrived'],observations}={}){
  const native={document:{source:{key:namespace},frames:rates.map(rate=>({exchange:{rate:{key:namespace+'/rate/'+rate}}}))},package:{name:namespace}};
- return {report:{document:{physical:{mission:{status:'completed',observations:observations||[{sequence:1,waypoint:'a',outcome:'arrived'}]}}}},
+ return {report:{document:{physical:{mission:{status:'completed',observations:observations||[{sequence:1,waypoint:'a',outcome:'arrived',semanticRate:'observe/a/arrived'}]}}}},
   history:history?native:null,media:media?{initialFrame:{observedPhysicsStep:0,observedTimeSeconds:0,capturedPhysicsStep:0,capturedTimeSeconds:0,videoTimeSeconds:0},cues:[{sequence:1,observedPhysicsStep:boundary,observedTimeSeconds:boundary*.005,capturedPhysicsStep:captured,capturedTimeSeconds:captured*.005,videoTimeSeconds:time}]}:null};
 }
 // DTO fixtures verify presentation and clocks, not physical execution or media encoding.
@@ -82,7 +82,9 @@ function pairedProjection({trial='trial-0002',firstMissing=false,period=.05}={})
  const cue=round=>({sequence:round+1,round,observedPhysicsStep:(round+1)*20,capturedPhysicsStep:(round+1)*20,videoTimeSeconds:(round+1)*.1,observedTimeSeconds:(round+1)*.1,capturedTimeSeconds:(round+1)*.1,startFrame:{observedPhysicsStep:round*20,capturedPhysicsStep:round*20,observedTimeSeconds:round*.1,capturedTimeSeconds:round*.1,videoTimeSeconds:round*.1}});
  const cues=[cue(0),cue(1)];if(firstMissing)cues[0].startFrame=null;
  const rates=[0,1].flatMap(()=>['begin-round','choose/red/advance','choose/blue/guard','observe/red/advance/tagged','observe/blue/guard/missed','end-round']);
- return {trial,report:{report:'same-batch',document:{physical:{mission:{trials:rows}},outputs:{trials:rows.map(row=>({trialId:row.trialId,video:{artifact:row.trialId+'-movie'}}))}}},history:{package:{name:'tag'},document:{source:{key:'tag'},frames:rates.map(rate=>({exchange:{rate:{key:'tag/rate/'+rate}}}))}},media:{cues,framePeriodSeconds:period}};
+ const ancestors=Array.from({length:rates.length+1},(_,step)=>'run-'+'a'.repeat(32)+':'+step);
+ for(const row of rows)for(const observation of row.observations){const offset=observation.physical.round*6;observation.requestPoints=[ancestors[offset+2],ancestors[offset+3]];}
+ return {trial,report:{report:'same-batch',document:{physical:{mission:{trials:rows}},outputs:{trials:rows.map(row=>({trialId:row.trialId,video:{artifact:row.trialId+'-movie'}}))}}},history:{ancestors,package:{name:'tag'},document:{source:{key:'tag'},frames:rates.map(rate=>({exchange:{rate:{key:'tag/rate/'+rate}}}))}},media:{cues,framePeriodSeconds:period}};
 }
 test('paired comparison uses selected trial observations and both team exchanges with actual interval start and end frames',()=>{
  const value=pairedProjection();assert.equal(context.comparisonMission(value).trialId,'trial-0002');assert.equal(context.comparisonMission(value).seed,31415);
