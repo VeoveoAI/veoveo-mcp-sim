@@ -111,7 +111,7 @@ fn installed_physical_capability_accepts_project_decision_names_and_shared_slot_
             (
                 path,
                 // The fixture also uses this decision name as a Rhai variable.
-                text.replace("advance", "survey_pass")
+                text.replace("advance", "traverse")
                     .replace("\"Red\"", "\"Survey north\""),
             )
         })
@@ -126,15 +126,15 @@ fn installed_physical_capability_accepts_project_decision_names_and_shared_slot_
     )
     .unwrap();
     let command = mission.request(400).unwrap().unwrap();
-    assert_eq!(command.red.choice, "survey_pass");
-    assert_eq!(command.blue.choice, "survey_pass");
+    assert_eq!(command.red.choice, "traverse");
+    assert_eq!(command.blue.choice, "traverse");
     assert!(!command.request_points.is_empty());
     mission.accept(observed(&command)).unwrap();
     let report = mission.report().unwrap();
     assert_eq!(report.red_label, "Survey north");
     let accepted = &report.observations[0];
     assert_ne!(accepted.red_point, accepted.blue_point);
-    assert!(accepted.red_semantic_rate.contains("survey_pass"));
+    assert!(accepted.red_semantic_rate.contains("traverse"));
     assert_eq!(accepted.request_points, command.request_points);
 }
 #[test]
