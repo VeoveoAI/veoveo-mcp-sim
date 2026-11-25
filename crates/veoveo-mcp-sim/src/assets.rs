@@ -597,9 +597,66 @@ async fn selected(
     .await
 }
 
+/// Project only display/source-selection fields from one already evaluated program.
+/// Native decode rejects ignored fields even without serde deny_unknown_fields.
+fn source_fields(value: &rhai::Dynamic, fields: &[&str]) -> rhai::Dynamic {
+    let Some(mut map) = value.clone().try_cast::<rhai::Map>() else {
+        return value.clone();
+    };
+    map.retain(|key, _| fields.contains(&key.as_str()));
+    map.into()
+}
+
 /// Read selection data without granting compatibility with the current launch contract.
 pub(crate) fn definition_context(value: &rhai::Dynamic) -> Result<Scenario> {
-    let scenario: Scenario = axionomy_authoring::program::decode(value)?;
+    let projected = source_fields(
+        value,
+        &[
+            "scene",
+            "control",
+            "seed",
+            "training",
+            "robot_asset",
+            "participants",
+            "mission_package",
+            "display_name",
+            "displayName",
+            "acceptance",
+            "spawn_position_m",
+            "spawn_orientation_wxyz",
+        ],
+    );
+    let mut map = projected
+        .try_cast::<rhai::Map>()
+        .context("scenario must return a Rhai map")?;
+    for (name, fields) in [
+        (
+            "training",
+            &[
+                "num_envs",
+                "max_iterations",
+                "rel_standing_envs",
+                "wheel_vel_penalty_weight",
+            ][..],
+        ),
+        (
+            "acceptance",
+            &["arrival_radius_m", "dwell_physics_steps"][..],
+        ),
+    ] {
+        if let Some(value) = map.get_mut(name) {
+            *value = source_fields(value, fields);
+        }
+    }
+    if let Some(value) = map.get_mut("participants")
+        && let Some(mut participants) = value.clone().try_cast::<rhai::Array>()
+    {
+        for participant in &mut participants {
+            *participant = source_fields(participant, &["team", "robot_asset"]);
+        }
+        *value = participants.into();
+    }
+    let scenario: Scenario = axionomy_authoring::program::decode(&map.into())?;
     safe_relative(&scenario.mission_package)?;
     if let Some(scene) = &scenario.scene {
         safe_relative(scene)?;

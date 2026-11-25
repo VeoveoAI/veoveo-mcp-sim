@@ -1680,3 +1680,11 @@ but does not parse them through the current launch contract. Missing historical
 fields remain absent with literal pinned source links; they are not replaced with
 current definitions or launch eligibility. Explicit report, point, trial, derived
 and source entries supersede the bare Projects entry and stale asynchronous reads.
+
+Read-only definition inspection projects the existing source-selection/display fields
+from the one bounded native Rhai evaluation before native typed decoding. Nested
+participant, training and acceptance projections use the same explicit read fields.
+This is necessary because the native decoder rejects all ignored fields, including
+otherwise valid launch-only fields. The original evaluated value independently enters
+the unchanged strict launch parser; extra fields never imply launch compatibility.
+Malformed selected references or wrong types in displayed fields remain errors.

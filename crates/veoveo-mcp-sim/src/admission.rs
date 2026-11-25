@@ -2387,6 +2387,91 @@ mod tests {
     }
 
     #[test]
+    fn readable_rhai_definitions_project_all_four_families_before_strict_native_decode() {
+        let native_contract_required = true;
+        let world = serde_json::json!({
+            "control":"body_velocity", "scene":"court.usda", "mission_package":"missions/motion",
+            "robot_asset":"library/model/urdf/robot.urdf", "robot_prim":"/World/Robot",
+            "spawn_position_m":[0.0,0.0,0.4], "spawn_orientation_wxyz":[1.0,0.0,0.0,0.0],
+            "physics_dt_ns":5000000, "policy_decimation":4, "seed":17,
+            "max_physics_steps_per_request":1200,
+            "acceptance":{"arrival_radius_m":0.2,"stopped_speed_mps":0.1,
+                "dwell_physics_steps":20,"minimum_body_up_z":0.7}
+        });
+        let mut navigation = world.clone();
+        navigation["control"] = "waypoint_navigation".into();
+        let training = serde_json::json!({
+            "control":"train_velocity", "mission_package":"missions/training",
+            "robot_asset":"library/model/urdf/robot.urdf", "seed":17,
+            "training":{"num_envs":4096,"max_iterations":5000,"rel_standing_envs":0.20,
+                "wheel_vel_penalty_weight":0.0}
+        });
+        let paired = serde_json::json!({
+            "control":"virtual_tag", "display_name":"Recorded court", "scene":"court.usda",
+            "mission_package":"missions/tag", "physics_dt_ns":5000000,"policy_decimation":4,
+            "seed":17,"trial_seeds":[17,23,37,41],"spawn_yaw_jitter_degrees":2.0,
+            "participants":[
+                {"team":"red","robot_asset":"library/red/urdf/robot.urdf",
+                    "robot_prim":"/World/Robots/Red","spawn_prim":"/World/Spawns/Red"},
+                {"team":"blue","robot_asset":"library/blue/urdf/robot.urdf",
+                    "robot_prim":"/World/Robots/Blue","spawn_prim":"/World/Spawns/Blue"}
+            ]
+        });
+        for definition in [navigation, world, training, paired] {
+            let control = definition["control"].as_str().unwrap();
+            let body = String::from_utf8(authored_fixture(&definition)).unwrap();
+            let (remove, bind) = if control == "virtual_tag" {
+                (
+                    r#"for i in 0..2 { definition["participants"][i].remove("native_task"); definition["participants"][i].remove("controller_contract"); }"#,
+                    r#"for i in 0..2 { definition["participants"][i]["native_task"] = "Fixture-Installed-v0"; definition["participants"][i]["controller_contract"] = "controllers/fixture.rhai"; }"#,
+                )
+            } else if control == "train_velocity" {
+                (
+                    r#"definition.remove("native_task");"#,
+                    r#"definition["native_task"] = "Fixture-Installed-v0";"#,
+                )
+            } else {
+                (
+                    r#"definition.remove("native_task"); definition.remove("controller_contract");"#,
+                    r#"definition["native_task"] = "Fixture-Installed-v0"; definition["controller_contract"] = "controllers/fixture.rhai";"#,
+                )
+            };
+            for (statements, compatible) in [
+                (remove, !native_contract_required),
+                (bind, native_contract_required),
+            ] {
+                let source = format!("let definition = {body}; {statements} definition");
+                let (read, actual) = review_scenario(source.as_bytes())
+                    .unwrap_or_else(|error| panic!("{control}: {error:#}"));
+                assert_eq!(read.control.as_deref(), Some(control));
+                assert_eq!(actual, compatible, "{control}: strict launch-format fact");
+                assert_eq!(scenario_projection(source.as_bytes()).is_ok(), compatible);
+                let read = serde_json::to_value(read).unwrap();
+                if control == "virtual_tag" {
+                    assert_eq!(read["participants"][0]["team"], "red");
+                    assert_eq!(read["participants"][1]["team"], "blue");
+                    assert_eq!(
+                        read["participants"][1]["robot_asset"],
+                        definition["participants"][1]["robot_asset"]
+                    );
+                } else {
+                    assert_eq!(read["robot_asset"], definition["robot_asset"]);
+                }
+                if control == "train_velocity" {
+                    assert_eq!(read["training"]["rel_standing_envs"], 0.20);
+                    assert_eq!(read["training"]["wheel_vel_penalty_weight"], 0.0);
+                }
+                // A read-only reference projection cannot turn extra author fields into launch permission.
+                let changed = format!(
+                    "let definition = {body}; {statements} definition[\"unsupported_setting\"] = true; definition"
+                );
+                assert!(!review_scenario(changed.as_bytes()).unwrap().1);
+                assert!(scenario_projection(changed.as_bytes()).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn readable_rhai_definitions_do_not_require_or_invent_the_current_launch_contract() {
         let old = br#"let model = "library/models/urdf/robot.urdf"; #{
             control:"train_velocity", mission_package:"missions/training", robot_asset:model,
