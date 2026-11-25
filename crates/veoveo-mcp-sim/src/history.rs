@@ -1,5 +1,5 @@
 //! Read-only native Axionomy projections from one independently authorized retained snapshot.
-use crate::api::{Digest, InspectHistoryRequest, InspectRunRequest, RunHistory};
+use crate::api::{Digest, GitRevision, InspectRunRequest, InspectTimelineRequest, RunTimeline};
 use axionomy_engine::Engine;
 use axionomy_store::{Point, Store};
 use rmcp::{RoleServer, service::RequestContext};
@@ -22,9 +22,9 @@ fn refused(message: &'static str) -> ToolError {
 }
 
 pub async fn inspect(
-    request: InspectHistoryRequest,
+    request: InspectTimelineRequest,
     context: RequestContext<RoleServer>,
-) -> Result<RunHistory, ToolError> {
+) -> Result<RunTimeline, ToolError> {
     let artifacts = ArtifactClient::new(context.client()?, reqwest::Client::new());
     let mut report = crate::runs::inspect(
         InspectRunRequest {
@@ -83,8 +83,9 @@ pub(crate) async fn inspect_report(
     report: crate::api::RunInspection,
     selected_point: Option<String>,
     artifacts: &ArtifactClient,
-) -> Result<RunHistory, ToolError> {
-    let (snapshot, expected, recorded) = binding(&report.document)?;
+) -> Result<RunTimeline, ToolError> {
+    let bound = binding(&report.document)?;
+    let recorded = bound.recorded;
     let point = match selected_point {
         Some(point) => point
             .parse::<axionomy_studio_api::PointId>()
@@ -95,14 +96,14 @@ pub(crate) async fn inspect_report(
     if point.step > MAX_STEPS {
         return Err(refused("native history exceeds this viewer's step limit"));
     }
-    let bytes = snapshot_bytes(snapshot, &expected, artifacts).await?;
+    let bytes = snapshot_bytes(bound.snapshot, &bound.expected, artifacts).await?;
     let permit = INSPECTIONS
         .clone()
         .try_acquire_owned()
         .map_err(|_| refused("native history inspection is busy; retry shortly"))?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        project(report.report, snapshot, expected, recorded, point, &bytes).map_err(|_| {
+        project(report.report, bound, point, &bytes).map_err(|_| {
             refused("native snapshot does not contain the report's inspectable history")
         })
     })
@@ -112,7 +113,7 @@ pub(crate) async fn inspect_report(
 
 /// Read a package point and bind media only to a recorded native trajectory.
 pub(crate) struct ReviewHistory {
-    pub(crate) history: RunHistory,
+    pub(crate) history: RunTimeline,
     pub(crate) trial: Option<String>,
     pub(crate) recorded_trajectory: bool,
 }
@@ -125,7 +126,8 @@ pub(crate) async fn inspect_review(
 ) -> Result<ReviewHistory, ToolError> {
     let preferred = trial_index(&report.document, selected_trial)?;
     select_trial(&mut report.document, selected_trial)?;
-    let (snapshot, expected, recorded) = binding(&report.document)?;
+    let bound = binding(&report.document)?;
+    let recorded = bound.recorded;
     let point = selected_point
         .map(|point| {
             point
@@ -143,13 +145,13 @@ pub(crate) async fn inspect_review(
             .map(|index| {
                 let mut document = report.document.clone();
                 select_trial(&mut document, Some(&format!("trial-{index:04}")))?;
-                binding(&document).map(|(_, _, point)| point)
+                binding(&document).map(|bound| bound.recorded)
             })
             .collect::<Result<Vec<_>, _>>()?
     } else {
         vec![recorded]
     };
-    let bytes = snapshot_bytes(snapshot, &expected, artifacts).await?;
+    let bytes = snapshot_bytes(bound.snapshot, &bound.expected, artifacts).await?;
     let permit = INSPECTIONS
         .clone()
         .try_acquire_owned()
@@ -163,9 +165,10 @@ pub(crate) async fn inspect_review(
             let history = project_engine(
                 &engine,
                 report.report,
-                snapshot,
-                expected,
-                heads[index],
+                SnapshotBinding {
+                    recorded: heads[index],
+                    ..bound
+                },
                 point,
                 bytes.len(),
             )?;
@@ -333,7 +336,7 @@ async fn snapshot_bytes(
 pub(crate) async fn inspect_batch(
     report: crate::api::RunInspection,
     artifacts: &ArtifactClient,
-) -> Result<Vec<Option<RunHistory>>, ToolError> {
+) -> Result<Vec<Option<RunTimeline>>, ToolError> {
     if trial_index(&report.document, None)?.is_none() {
         return Err(refused("this simulation has no paired batch"));
     }
@@ -355,10 +358,10 @@ pub(crate) async fn inspect_batch(
             );
         })?);
     }
-    let (snapshot, expected, _) = &heads[0];
+    let first = &heads[0];
     if heads
         .iter()
-        .any(|(id, sha, _)| id != snapshot || sha != expected)
+        .any(|bound| bound.snapshot != first.snapshot || bound.expected != first.expected)
     {
         log_history_failure(
             "batch_snapshot_binding",
@@ -367,7 +370,7 @@ pub(crate) async fn inspect_batch(
         );
         return Err(refused("paired snapshot bindings disagree"));
     }
-    let bytes = snapshot_bytes(*snapshot, expected, artifacts).await?;
+    let bytes = snapshot_bytes(first.snapshot, &first.expected, artifacts).await?;
     let permit = batch_permit(INSPECTIONS.clone())?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -399,9 +402,9 @@ fn batch_permit(
 
 fn project_heads(
     report: ArtifactId,
-    heads: Vec<(ArtifactId, Digest, Point)>,
+    heads: Vec<SnapshotBinding>,
     bytes: &[u8],
-) -> Vec<Option<RunHistory>> {
+) -> Vec<Option<RunTimeline>> {
     let store = match Store::from_bytes(bytes) {
         Ok(store) => store,
         Err(_) => {
@@ -427,16 +430,9 @@ fn project_heads(
     heads
         .into_iter()
         .enumerate()
-        .map(|(index, (snapshot, expected, point))| {
-            match project_engine(
-                &engine,
-                report,
-                snapshot,
-                expected,
-                point,
-                point,
-                bytes.len(),
-            ) {
+        .map(|(index, bound)| {
+            let point = bound.recorded;
+            match project_engine(&engine, report, bound, point, bytes.len()) {
                 Ok(history) => Some(history),
                 Err(_) => {
                     log_history_failure(
@@ -451,12 +447,30 @@ fn project_heads(
         .collect()
 }
 
-fn binding(document: &Value) -> Result<(ArtifactId, Digest, Point), ToolError> {
-    if document["executables"]["axionomyRevision"] != crate::facts::AXIONOMY_REVISION {
-        return Err(refused(
-            "this report requires another pinned Axionomy engine revision",
-        ));
-    }
+#[derive(Clone)]
+struct SnapshotBinding {
+    snapshot: ArtifactId,
+    expected: Digest,
+    recorded: Point,
+    producer_revision: GitRevision,
+}
+
+const PREVIOUS_PRODUCER: &str = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54";
+
+fn binding(document: &Value) -> Result<SnapshotBinding, ToolError> {
+    let producer = document["executables"]["axionomyRevision"]
+        .as_str()
+        .filter(|revision| {
+            matches!(
+                *revision,
+                crate::facts::AXIONOMY_REVISION | PREVIOUS_PRODUCER
+            )
+        })
+        .ok_or_else(|| refused("this report requires another pinned Axionomy engine revision"))?;
+    let producer_revision: GitRevision = producer
+        .to_owned()
+        .try_into()
+        .map_err(|_| refused("invalid snapshot producer revision"))?;
     let snapshot: ArtifactId =
         serde_json::from_value(document["outputs"]["semanticSnapshot"]["artifact"].clone())
             .map_err(|_| refused("this report has no retained semantic snapshot"))?;
@@ -471,38 +485,37 @@ fn binding(document: &Value) -> Result<(ArtifactId, Digest, Point), ToolError> {
     if point.step > MAX_STEPS {
         return Err(refused("native history exceeds this viewer's step limit"));
     }
-    Ok((snapshot, expected, point))
+    Ok(SnapshotBinding {
+        snapshot,
+        expected,
+        recorded: point,
+        producer_revision,
+    })
 }
 
 fn project(
     report: ArtifactId,
-    snapshot: ArtifactId,
-    expected: Digest,
-    recorded: Point,
+    bound: SnapshotBinding,
     point: Point,
     bytes: &[u8],
-) -> anyhow::Result<RunHistory> {
+) -> anyhow::Result<RunTimeline> {
     let engine = Engine::new(Store::from_bytes(bytes)?)?;
-    project_engine(
-        &engine,
-        report,
-        snapshot,
-        expected,
-        recorded,
-        point,
-        bytes.len(),
-    )
+    project_engine(&engine, report, bound, point, bytes.len())
 }
 
 fn project_engine(
     engine: &Engine,
     report: ArtifactId,
-    snapshot: ArtifactId,
-    expected: Digest,
-    recorded: Point,
+    bound: SnapshotBinding,
     point: Point,
     snapshot_bytes: usize,
-) -> anyhow::Result<RunHistory> {
+) -> anyhow::Result<RunTimeline> {
+    let SnapshotBinding {
+        snapshot,
+        expected,
+        recorded,
+        producer_revision,
+    } = bound;
     engine.reach(point)?;
     let package = axionomy_studio_api::packages(engine)
         .map_err(|_| anyhow::anyhow!("native packages unavailable"))?
@@ -515,13 +528,13 @@ fn project_engine(
                 .any(|reference| reference.point.point() == recorded)
         })
         .ok_or_else(|| anyhow::anyhow!("recorded point has no native package ref"))?;
-    let histories = axionomy_studio_api::histories(engine, &package.name)
+    let timelines = axionomy_studio_api::timelines(engine, &package.name)
         .map_err(|_| anyhow::anyhow!("native history unavailable"))?;
     anyhow::ensure!(
-        histories.segments.len() <= 4 * (MAX_STEPS as usize + 1),
+        timelines.segments.len() <= 4 * (MAX_STEPS as usize + 1),
         "native history exceeds segment bound"
     );
-    let belongs = histories.segments.iter().any(|segment| {
+    let belongs = timelines.segments.iter().any(|segment| {
         let tip = segment.tip.point();
         point.step <= tip.step && engine.ancestor(tip, point.step).is_ok_and(|at| at == point)
     });
@@ -541,7 +554,7 @@ fn project_engine(
                 .map(|point| axionomy_studio_api::PointId::from(point).to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let result = RunHistory {
+    let result = RunTimeline {
         report,
         snapshot,
         snapshot_sha256: expected,
@@ -550,9 +563,10 @@ fn project_engine(
             .to_owned()
             .try_into()
             .expect("pinned engine revision"),
+        producer_engine_revision: producer_revision,
         document: serde_json::to_value(document)?,
         package: serde_json::to_value(package)?,
-        histories: serde_json::to_value(histories)?,
+        timelines: serde_json::to_value(timelines)?,
         point: axionomy_studio_api::PointId::from(point).to_string(),
         recorded_point: axionomy_studio_api::PointId::from(recorded).to_string(),
         ancestors,
@@ -578,6 +592,18 @@ mod tests {
         json!({"executables":{"axionomyRevision":crate::facts::AXIONOMY_REVISION},
             "outputs":{"semanticSnapshot":{"artifact":"019a5b30-0000-7000-8000-000000000001","sha256":"ab".repeat(32)}},
             "physical":{"semanticSnapshotSha256":"ab".repeat(32),"mission":{"point":{"run":"run-00000000000000000000000000000001","step":2}}}})
+    }
+
+    fn test_binding(snapshot: ArtifactId, expected: Digest, recorded: Point) -> SnapshotBinding {
+        SnapshotBinding {
+            snapshot,
+            expected,
+            recorded,
+            producer_revision: crate::facts::AXIONOMY_REVISION
+                .to_owned()
+                .try_into()
+                .unwrap(),
+        }
     }
 
     #[test]
@@ -658,7 +684,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         select_trial(&mut value, Some("trial-0003")).unwrap();
-        let (_, _, point) = binding(&value).unwrap();
+        let point = binding(&value).unwrap().recorded;
         assert_eq!(point.step, 5);
         assert_ne!(value["physical"]["mission"]["point"], original);
         assert_eq!(
@@ -771,9 +797,7 @@ mod tests {
             serde_json::from_value(json!("019a5b30-0000-7000-8000-000000000001")).unwrap();
         let projected = project(
             artifact,
-            artifact,
-            crate::admission::digest(&bytes),
-            final_point,
+            test_binding(artifact, crate::admission::digest(&bytes), final_point),
             final_point,
             &bytes,
         )
@@ -796,9 +820,7 @@ mod tests {
         assert_eq!(projected.package["name"], "fixture");
         let alternate = project(
             artifact,
-            artifact,
-            crate::admission::digest(&bytes),
-            final_point,
+            test_binding(artifact, crate::admission::digest(&bytes), final_point),
             alternative,
             &bytes,
         )
@@ -818,13 +840,18 @@ mod tests {
             artifact,
             points
                 .iter()
-                .map(|point| (artifact, digest.clone(), *point))
+                .map(|point| test_binding(artifact, digest.clone(), *point))
                 .collect(),
             &bytes,
         );
         for (index, point) in points.iter().enumerate() {
-            let independent =
-                project(artifact, artifact, digest.clone(), *point, *point, &bytes).unwrap();
+            let independent = project(
+                artifact,
+                test_binding(artifact, digest.clone(), *point),
+                *point,
+                &bytes,
+            )
+            .unwrap();
             assert_eq!(
                 serde_json::to_value(complete[index].as_ref().unwrap()).unwrap(),
                 serde_json::to_value(independent).unwrap()
@@ -854,7 +881,7 @@ mod tests {
             artifact,
             mixed
                 .iter()
-                .map(|point| (artifact, digest.clone(), *point))
+                .map(|point| test_binding(artifact, digest.clone(), *point))
                 .collect(),
             &bytes,
         );
@@ -867,7 +894,7 @@ mod tests {
         }
         let repeated = project_heads(
             artifact,
-            vec![(artifact, digest.clone(), final_point); 4],
+            vec![test_binding(artifact, digest.clone(), final_point); 4],
             &bytes,
         );
         for view in repeated {
@@ -880,7 +907,7 @@ mod tests {
             artifact,
             points
                 .iter()
-                .map(|point| (artifact, digest.clone(), *point))
+                .map(|point| test_binding(artifact, digest.clone(), *point))
                 .collect(),
             b"bad",
         );
@@ -895,10 +922,10 @@ mod tests {
         let views = project_heads(
             artifact,
             vec![
-                (artifact, digest.clone(), final_point),
-                (artifact, digest.clone(), alternative),
-                (artifact, digest.clone(), final_point),
-                (artifact, digest, missing),
+                test_binding(artifact, digest.clone(), final_point),
+                test_binding(artifact, digest.clone(), alternative),
+                test_binding(artifact, digest.clone(), final_point),
+                test_binding(artifact, digest, missing),
             ],
             &bytes,
         );
@@ -914,14 +941,83 @@ mod tests {
         assert!(
             project(
                 artifact,
-                artifact,
-                crate::admission::digest(b"bad"),
-                final_point,
+                test_binding(artifact, crate::admission::digest(b"bad"), final_point),
                 final_point,
                 b"bad"
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn retained_previous_producer_has_explicit_identity_and_unknown_producers_are_refused() {
+        let mut value = report();
+        value["executables"]["axionomyRevision"] = json!(PREVIOUS_PRODUCER);
+        assert_eq!(
+            binding(&value).unwrap().producer_revision.as_str(),
+            PREVIOUS_PRODUCER
+        );
+        value["executables"]["axionomyRevision"] = json!("cd".repeat(20));
+        assert!(binding(&value).is_err());
+    }
+
+    /// Optional private retained bytes: native store compatibility, not a new physics run.
+    #[test]
+    fn actual_previous_producer_snapshot_projects_all_retained_heads_on_current_engine() {
+        let (Ok(report_path), Ok(snapshot_path)) = (
+            std::env::var("SIM_TIMELINE_REPORT_JSON"),
+            std::env::var("SIM_TIMELINE_SNAPSHOT"),
+        ) else {
+            eprintln!(
+                "retained native snapshot qualification requires both SIM_TIMELINE fixture paths"
+            );
+            return;
+        };
+        let value: Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
+        let original = value.get("document").unwrap_or(&value);
+        let bytes = std::fs::read(snapshot_path).unwrap();
+        let count = if original["physical"]["mission"]["trials"].is_array() {
+            4
+        } else {
+            1
+        };
+        let artifact: ArtifactId =
+            serde_json::from_value(json!("019a5b30-0000-7000-8000-000000000001")).unwrap();
+        for index in 0..count {
+            let mut document = original.clone();
+            if count == 4 {
+                select_trial(&mut document, Some(&format!("trial-{index:04}"))).unwrap();
+            }
+            let bound = binding(&document).unwrap();
+            assert_eq!(bound.producer_revision.as_str(), PREVIOUS_PRODUCER);
+            assert_eq!(crate::admission::digest(&bytes), bound.expected);
+            assert!(bytes.len() as u64 <= SNAPSHOT_LIMIT);
+            let head = bound.recorded;
+            let projected = project(artifact, bound, head, &bytes).unwrap();
+            assert_eq!(
+                projected.producer_engine_revision.as_str(),
+                PREVIOUS_PRODUCER
+            );
+            assert_eq!(
+                projected.engine_revision.as_str(),
+                crate::facts::AXIONOMY_REVISION
+            );
+            assert_ne!(
+                projected.producer_engine_revision,
+                projected.engine_revision
+            );
+            assert_eq!(
+                projected.document["frames"].as_array().unwrap().len(),
+                head.step as usize
+            );
+            assert_eq!(projected.ancestors.len(), head.step as usize + 1);
+            assert!(
+                !projected.timelines["segments"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     #[test]

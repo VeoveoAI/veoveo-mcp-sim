@@ -90,15 +90,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/packages/{name}/histories": {
+    "/api/packages/{name}/timelines": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** List a package's history tree: each history its refs are on and every branch grown from it */
-        get: operations["listHistories"];
+        /** List a package's timeline tree: each timeline its refs are on and every branch grown from it */
+        get: operations["listTimelines"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1087,14 +1087,6 @@ export interface components {
             engine: string;
             status: string;
         };
-        /**
-         * @description A package's history tree: each history its refs are on, from its first
-         *     state, then every branch grown from a segment already listed, parents
-         *     first.
-         */
-        HistoriesView: {
-            segments: components["schemas"]["SegmentView"][];
-        };
         /** @description Lowercase segments of a–z, 0–9 and `-`, separated by `/`, such as `loans/42`; each segment starts and ends with a letter or digit. */
         InvariantPath: string;
         InvariantTermView: {
@@ -1867,11 +1859,16 @@ export interface components {
         /** @example east */
         Segment: string;
         /**
-         * @description One run of the history tree: the steps from `from`, the point it
-         *     branched at, or from the history's first state when `from` is none, up
+         * @description One run of the timeline tree: the steps from `from`, the point it
+         *     branched at, or from the timeline's first state when `from` is none, up
          *     to `tip`, its last point.
          */
         SegmentView: {
+            /**
+             * @description What the strategy that made it was asked, when one the store keeps
+             *     did: asked again from `from`, it plays the same steps.
+             */
+            asked?: components["schemas"]["StrategyRequest"] | null;
             from?: components["schemas"]["PointId"] | null;
             tip: components["schemas"]["PointId"];
         };
@@ -1962,6 +1959,14 @@ export interface components {
             lane: components["schemas"]["ItemPath"];
             /** Format: uint64 */
             start: number;
+        };
+        /**
+         * @description A package's timeline tree: each timeline its refs are on, from its first
+         *     state, then every branch grown from a segment already listed, parents
+         *     first.
+         */
+        TimelinesView: {
+            segments: components["schemas"]["SegmentView"][];
         };
         /** @description One end of the histories compared, with the objectives measured there. */
         TipView: {
@@ -2277,7 +2282,7 @@ export interface operations {
             };
         };
     };
-    listHistories: {
+    listTimelines: {
         parameters: {
             query?: never;
             header?: never;
@@ -2289,7 +2294,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             /**
-             * @description A package's history tree: each history its refs are on, from its first
+             * @description A package's timeline tree: each timeline its refs are on, from its first
              *     state, then every branch grown from a segment already listed, parents
              *     first.
              */
@@ -2298,7 +2303,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HistoriesView"];
+                    "application/json": components["schemas"]["TimelinesView"];
                 };
             };
             default: {

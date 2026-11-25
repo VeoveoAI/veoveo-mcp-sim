@@ -282,6 +282,9 @@ async function openTrialComparison(value,current,other){
 function renderComparison(){
  const gridReview=Array.isArray(fullReview.trialsGrid),projections=gridReview?fullReview.trialsGrid:[fullReview,fullReview.comparison],root=$('inspection');root.replaceChildren();
  const title=node('h1',gridReview?'Four recorded trials':'Compare simulation runs');root.append(title,node('p',gridReview?'Ended recordings hold their final verified frame. Other independent recordings continue, while aligned players pause together at the first recording end.':'Each recording keeps its own clock. Select a shared native event to align recorded frames.','muted'));
+ const activeTimelineIndex=gridReview?Math.max(0,projections.findIndex(projection=>projection?.trial===fullReview.trial)):null;
+ const batchTimeline=gridReview?node('section',undefined,'batch-timeline'):null;
+ if(batchTimeline)root.append(batchTimeline);
  const toolbar=node('div',undefined,'comparison-toolbar'),play=node('button','Play available recordings','primary'),pause=node('button',gridReview?'Pause all':'Pause both');
  const label=node('label','Align to native event '),events=node('select');events.setAttribute('aria-label','Shared native semantic event');
  const independent=node('option','Independent clocks');independent.value='';events.append(independent);
@@ -291,7 +294,7 @@ function renderComparison(){
  const joint=node('label','Media seconds after selected event '),slider=node('input');slider.type='range';slider.step='0.01';slider.disabled=true;slider.min='0';slider.max='0';slider.value='0';slider.setAttribute('aria-label','Seek both recordings relative to selected event');
  const elapsed=node('output','0.00 s');joint.append(slider,elapsed);root.append(joint);
  const status=node('p',shared.length?'Choose a shared event, or use either player independently.':'No shared recorded semantic event is available. Use each recording’s own controls.','comparison-status');root.append(status);
- const facts=gridReview?['The native snapshot contains all four histories. Each recording requires its own current read access.']:comparisonProvenance(...projections);
+ const facts=gridReview?['The native snapshot contains all four timelines. Each recording requires its own current read access.']:comparisonProvenance(...projections);
  const grid=node('div',undefined,gridReview?'comparison-grid trial-grid':'comparison-grid'),panes=[],state={alignment:null,updating:false,driftSince:null};root.append(grid);
  const pauseAll=()=>panes.forEach(pane=>{if(pane.video&&!pane.video.paused){pane.programmaticPause=true;pane.video.pause()}});
  const playable=pane=>pane.video&&!pane.mediaFailed&&!pane.video.error&&!pane.holdingFinalFrame&&!pane.video.ended;
@@ -309,7 +312,7 @@ function renderComparison(){
   pane.clock.textContent='Recording unavailable. Current report and member access are checked on every media request.';
   pane.retry.hidden=false;pane.retry.disabled=false;updatePlaybackControls();
  }
- function clearAlignment(){state.alignment=null;state.driftSince=null;events.value='';slider.disabled=true;status.textContent='Independent clocks. Each player and native history can be inspected separately.';updatePlaybackControls()}
+ function clearAlignment(){state.alignment=null;state.driftSince=null;events.value='';slider.disabled=true;status.textContent='Independent clocks. Each player and native Timeline can be inspected separately.';updatePlaybackControls()}
  function refreshRange(){
   const range=sharedMediaRange(state.alignment,panes.map(pane=>pane.video?.duration));
   slider.disabled=!range;if(range){slider.min=String(range.minimum);slider.max=String(range.maximum);slider.value='0';elapsed.textContent='0.00 s'}
@@ -388,11 +391,13 @@ function renderComparison(){
     window.SimNativeHistory.show(history,evidence,point=>{
      const url=new URL(location.href);url.searchParams.set(gridReview?'point':index===0?'point':'comparePoint',point);if(gridReview)url.searchParams.set('trial',m.trialId);location.assign(url.href);
     },event=>chosen(pane,event));
-   }else{const retry=node('button','Reload history','history-retry');retry.onclick=()=>location.reload();history.append(node('p','The native history did not load for this request. This recording keeps an independent clock.','muted'),retry)}
+   }else{const retry=node('button','Reload Timeline','history-retry');retry.onclick=()=>location.reload();history.append(node('p','The native Timeline did not load for this request. This recording keeps an independent clock.','muted'),retry)}
   };
-  if(gridReview){
-   const disclosure=node('details');disclosure.append(node('summary','Native decisions and observations'),history);disclosure.ontoggle=()=>{if(disclosure.open)mountHistory()};section.append(disclosure);
-  }else{section.append(node('h3','Decisions and observations'),history);mountHistory()}
+  if(gridReview&&index===activeTimelineIndex){
+   batchTimeline.append(node('h2','Timeline'),node('p','Selected '+m.trialId+'. Native named points open the corresponding recorded trial under current access.'),history);mountHistory();
+  }else if(gridReview){
+   const disclosure=node('details');disclosure.append(node('summary','Trial Timeline'),node('h3','Timeline'),history);disclosure.ontoggle=()=>{if(disclosure.open)mountHistory()};section.append(disclosure);
+  }else{section.append(node('h3','Timeline'),history);mountHistory()}
   if(gridReview&&Number.isSafeInteger(projection.focusNativeStep)&&projection.focusNativeStep>0){
    pane.pendingStep=projection.focusNativeStep;
    const event=comparisonEvents(projection).find(event=>event.step===projection.focusNativeStep);
@@ -436,7 +441,7 @@ function renderComparison(){
   if(!selected){clearAlignment();return}
   state.alignment=selected.seekable?selected:null;
   for(const pane of panes){const event=selected.sides[pane.index];if(!event)continue;if(selected.seekable)seek(pane,event.cue);if(pane.historyMounted)window.SimNativeHistory.choose(pane.history,event.step);else pane.pendingStep=event.step}
-  refreshRange();updatePlaybackControls();status.textContent=selected.seekable?'Aligned to '+selected.rate+'. Relative controls use media seconds; captured simulation steps are listed for each run.':'Selected '+selected.rate+' in both native histories. No verified frame mapping is available for both sides; playback clocks remain independent.';
+  refreshRange();updatePlaybackControls();status.textContent=selected.seekable?'Aligned to '+selected.rate+'. Relative controls use media seconds; captured simulation steps are listed for each run.':'Selected '+selected.rate+' in both native timelines. No verified frame mapping is available for both sides; playback clocks remain independent.';
  };
  slider.oninput=()=>{
   if(!state.alignment)return;const relative=Number(slider.value);state.updating=true;

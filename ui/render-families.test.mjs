@@ -33,7 +33,9 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false } = {}) {
+  const heldTimelineReads = [];
+  const nativeSelections = new Map();
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -86,7 +88,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
    const head=mission.trials.find(row=>row.trialId===trial).point;
    history.report=report.report;history.point=head.run+':'+head.step;history.recordedPoint=history.point;
    history.ancestors=['run-'+('a'.repeat(32))+':0','run-'+('b'.repeat(32))+':1','run-'+('c'.repeat(32))+':2','run-'+('d'.repeat(32))+':3',history.point];
-   history.histories={segments:[]};history.package={name:'tag'};history.snapshot='fixture-snapshot';history.snapshotSha256='ab'.repeat(32);
+   history.timelines={segments:[]};history.package={name:'tag'};history.snapshot='fixture-snapshot';history.snapshotSha256='ab'.repeat(32);
    report.document.outputs.semanticSnapshot={artifact:history.snapshot,sha256:history.snapshotSha256};
    history.document.frames=[{exchange:{rate:{key:'tag/rate/choose/red/'+(mappedChoices?'tag':'advance')}}},{exchange:{rate:{key:'tag/rate/choose/blue/'+(mappedChoices?'tag':'hold')}}},...history.document.frames];
    for(const row of mission.trials)row.observations[0].requestPoints=history.ancestors.slice(1,3);
@@ -208,10 +210,10 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     if(name==='list_runs'){value={reports:reportPages?.[message.params.arguments.cursor?'next':'initial']??(listing||(projectsFixture?[]:[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}])),nextCursor:reportPages&&!message.params.arguments.cursor?'next-page':null};if(holdListing){const held=value;heldListingReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
     else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value={...report,report:message.params.arguments.report};const held=value,failed=reportFailures-->0||reportFailureIds.includes(message.params.arguments.report),reply=()=>respond(failed?{isError:true,content:[{text:'report is unavailable or not readable by the caller; private provider diagnostic'}]}:{structuredContent:held,content:[]});if(holdRunRead){heldRunReads.push(reply);return;}reply();return;}
     else if(name==='inspect_assets'){initialTitles.push(ids.get('inspection').querySelector('h1')?.textContent);if(deniedAssets){respond({isError:true,content:[{text:'Current source unavailable'}]});return;}const requested=message.params.arguments.trial??(family==='game'?defaultRecordingTrial:null),askedReport=message.params.arguments.report;value=family==='game'?{...assets,report:askedReport,trial:requested,video:noTrialMedia||partialTrialMedia&&requested!=='trial-0002'?null:assets.video,reviewUri:'https://sim.example/review/'+askedReport+'?trial='+requested}:{...assets,report:askedReport};if(holdAssetsRead){const held=value;heldAssetReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
-    else if(name==='inspect_history'){if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nativeHeads&&family==='game'){const id=message.params.arguments.trial??'trial-0000',row=mission.trials.find(row=>row.trialId===id),point=row.point.run+':'+row.point.step;value={...history,point:message.params.arguments.point??point,recordedPoint:point,ancestors:[...history.ancestors.slice(0,4),point]};}}
+    else if(name==='inspect_timeline'){if(holdTimelineRead){heldTimelineReads.push(()=>respond({structuredContent:history,content:[]}));return;}if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nativeHeads&&family==='game'){const id=message.params.arguments.trial??'trial-0000',row=mission.trials.find(row=>row.trialId===id),point=row.point.run+':'+row.point.step;value={...history,point:message.params.arguments.point??point,recordedPoint:point,ancestors:[...history.ancestors.slice(0,4),point]};}}
     respond({structuredContent:value,content:[]});
   }};
-  const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report'+(locationPoint?'?point='+encodeURIComponent(locationPoint):''),assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data,_next,onSelect)=>{selectedHistories.push(data);historySelectionCallbacks.push(onSelect)},choose(element,step){nativeChoices.push({element,step})}}} });
+  const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report'+(locationPoint?'?point='+encodeURIComponent(locationPoint):''),assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{close(element){nativeSelections.delete(element)},show:(element,data,_next,onSelect)=>{selectedHistories.push(data);nativeSelections.set(element,{step:data.focusStep??0});historySelectionCallbacks.push(onSelect)},choose(element,step){nativeChoices.push({element,step});const selection=nativeSelections.get(element);if(selection)selection.step=step}}} });
   vm.runInContext(script,context);
   // Most rendering cases request Recent runs explicitly; bare-entry cases
   // exercise the production Projects default without that host input.
@@ -219,14 +221,14 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
    messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{view:'runs'}}}});
   }
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report}}}});
-  return {ids,body,calls,nativeChoices,denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
+  return {ids,body,calls,nativeChoices,currentNativeStep:element=>nativeSelections.get(element)?.step,currentNativeSteps:()=>[...nativeSelections.values()].map(selection=>selection.step),releaseTimelineReads:()=>heldTimelineReads.splice(0).forEach(reply=>reply()),denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
   const app=fixture(family,{ownOrigin:false});await settle();
   assert.equal(app.ids.get('error').textContent,'');
   assert.deepEqual(app.initialTitles,[family==='training'?'Train A1':'Locomotion']);
-  assert.ok(app.calls.includes('inspect_assets'));assert.ok(app.calls.includes('inspect_history'));
+  assert.ok(app.calls.includes('inspect_assets'));assert.ok(app.calls.includes('inspect_timeline'));
   assert.equal(app.selectedHistories.length,1);
   assert.doesNotMatch(app.ids.get('inspection').textContent,/Checking (recording|checkpoint) access/);
   assert.match(app.ids.get('reports').textContent,family==='training'?/Train A1/:/Locomotion/);
@@ -259,16 +261,16 @@ test('selected source names, declared seed/heading and actual governing links re
 });
 test('a temporary native history failure has a neutral local retry without remounting the report',async()=>{
  const app=fixture('motion',{ownOrigin:false,historyFailures:1});await settle();
- assert.match(app.ids.get('inspection').textContent,/history did not load for this request/);
+ assert.match(app.ids.get('inspection').textContent,/Timeline did not load for this request/);
  assert.doesNotMatch(app.ids.get('inspection').textContent,/provider-specific|permission/);
- const retry=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Retry history');
+ const retry=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Retry Timeline');
  assert.ok(retry);retry.onclick();await settle();assert.equal(app.selectedHistories.length,1);
  assert.equal(app.calls.filter(name=>name==='inspect_run').length,1);
 });
 test('own-origin missing history preserves video and offers an existing-page reload',async()=>{
  const app=fixture('motion',{missingHistory:true});await settle();
  assert.equal(app.ids.get('inspection').querySelectorAll('video').length,1);
- const retry=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Reload history');
+ const retry=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Reload Timeline');
  assert.ok(retry);retry.onclick();assert.equal(app.reloads.length,1);
 });
 
@@ -432,11 +434,14 @@ test('four-trial grid keeps four real projection slots, applies explicit initial
  for(const [index,pane]of panes.entries()){
   assert.match(pane.textContent,new RegExp(`trial-000${index}`));
   assert.equal(pane.querySelector('video').src,`/review/fixture-report/video?trial=trial-000${index}`);
-  const disclosure=pane.querySelectorAll('details').find(element=>element.querySelector('summary')?.textContent==='Native decisions and observations');
+  const disclosure=pane.querySelectorAll('details').find(element=>element.querySelector('summary')?.textContent==='Trial Timeline');
+  if(index===2){assert.equal(disclosure,undefined);continue;}
   assert.ok(disclosure);disclosure.open=true;disclosure.ontoggle();
  }
- assert.deepEqual(app.selectedHistories.map(history=>history.recordedPoint),[0,1,2,3].map(index=>`native-trial-000${index}:2`));
- assert.equal(app.selectedHistories[2].focusStep,1);
+ assert.deepEqual(app.selectedHistories.map(history=>history.recordedPoint).sort(),[0,1,2,3].map(index=>`native-trial-000${index}:2`));
+ assert.equal(app.selectedHistories.find(history=>history.recordedPoint==='native-trial-0002:2').focusStep,1);
+ const batch=app.ids.get('inspection').querySelector('.batch-timeline');assert.ok(batch);
+ assert.ok(app.ids.get('inspection').children.indexOf(batch)<app.ids.get('inspection').children.findIndex(element=>element.className==='comparison-grid trial-grid'));
 });
 
 
@@ -647,8 +652,8 @@ test('an unopened requested point preserves the authorized grid and never invent
  const unavailable=root.querySelectorAll('.comparison-pane')[2];
  assert.equal(unavailable.querySelector('video'),null);
  assert.equal(root.querySelectorAll('video').filter(video=>video.currentTime===0).length,3);
- const history=unavailable.querySelector('details');history.open=true;history.ontoggle();
- assert.ok(unavailable.querySelectorAll('button').some(button=>button.textContent==='Reload history'));
+ const timeline=root.querySelector('.batch-timeline');
+ assert.ok(timeline.querySelectorAll('button').some(button=>button.textContent==='Reload Timeline'));
 });
 
 test('explicit native Projects URL input performs one pinned inspection before initialization',async()=>{
@@ -703,7 +708,7 @@ function nativeHistoryFor(index=2,point=null){
  const head='run-'+String(index+1).padStart(32,'0')+':4';
  const ancestors=['run-'+('a'.repeat(32))+':0','run-'+('b'.repeat(32))+':1','run-'+('c'.repeat(32))+':2','run-'+('d'.repeat(32))+':3',head];
  return {report:'fixture-report',snapshot:'fixture-snapshot',snapshotSha256:'ab'.repeat(32),recordedPoint:head,point:point??head,ancestors:point?ancestors.slice(0,ancestors.indexOf(point)+1):ancestors,
-  package:{name:'tag'},histories:{segments:[]},document:{source:{key:'tag'},frames:[{exchange:{rate:{key:'tag/rate/choose/red/advance'}}},{exchange:{rate:{key:'tag/rate/choose/blue/hold'}}},{exchange:{rate:{key:'tag/rate/observe/red/tag/tagged'}}},{exchange:{rate:{key:'tag/rate/observe/blue/hold/held'}}}]}};
+  package:{name:'tag'},timelines:{segments:[]},document:{source:{key:'tag'},frames:[{exchange:{rate:{key:'tag/rate/choose/red/advance'}}},{exchange:{rate:{key:'tag/rate/choose/blue/hold'}}},{exchange:{rate:{key:'tag/rate/observe/red/tag/tagged'}}},{exchange:{rate:{key:'tag/rate/observe/blue/hold/held'}}}]}};
 }
 
 test('result-only history before init resolves its literal recorded trial head and exact returned point',async()=>{
@@ -711,7 +716,7 @@ test('result-only history before init resolves its literal recorded trial head a
  const app=fixture('game',{ownOrigin:false,nativeHeads:true,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:{structuredContent:data}}}]});await settle();
  assert.equal(app.ids.get('error').textContent,'');assert.equal(app.ids.get('inspection').querySelector('.trial-picker').querySelector('select').value,'trial-0002');
  assert.equal(app.selectedHistories.at(-1).point,data.point);assert.equal(app.selectedHistories.at(-1).focusStep,4);
- assert.equal(app.calls.filter(name=>name==='inspect_history').length,0);
+ assert.equal(app.calls.filter(name=>name==='inspect_timeline').length,0);
  assert.equal(app.readRequests.find(call=>call.name==='inspect_assets').args.trial,'trial-0002');
  const play=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Review recording');assert.ok(play);await play.onclick();await settle();
  const uri=new URL(app.nativeCalls.find(call=>call.method==='ui/open-link').params.url);assert.equal(uri.searchParams.get('trial'),'trial-0002');assert.equal(uri.searchParams.get('point'),data.point);
@@ -771,7 +776,7 @@ test('implicit filmed landing and normal row click carry Rozgo-like only-trial-t
  assert.equal(app.ids.get('error').textContent,'');assert.equal(trialPickerValue(app),'trial-0002');
  assert.ok(recordingAction(app));
  assert.deepEqual(app.readRequests.filter(call=>call.name==='inspect_assets').map(call=>call.args.trial),['trial-0002']);
- assert.deepEqual(app.readRequests.filter(call=>call.name==='inspect_history').map(call=>call.args.trial),['trial-0002']);
+ assert.deepEqual(app.readRequests.filter(call=>call.name==='inspect_timeline').map(call=>call.args.trial),['trial-0002']);
  app.ids.get('reports').querySelectorAll('button').find(button=>button.dataset.report==='fixture-report').onclick();await settle();
  assert.equal(trialPickerValue(app),'trial-0002');assert.equal(app.readRequests.filter(call=>call.name==='inspect_assets').at(-1).args.trial,'trial-0002');
  await recordingAction(app).onclick();await settle();
@@ -886,6 +891,10 @@ test('run suggestions use only listed matches for the exact pinned definition an
 test('unequal trial grid keeps later healthy footage, holds ended or partial movies and seeks backward',async()=>{
  const app=fixture('game',{grid:true,unequalGrid:true});await settle();
  const root=app.ids.get('inspection'),panes=root.querySelectorAll('.comparison-pane');
+ const visibleHistory=root.querySelector('.batch-timeline').children.at(-1);
+ assert.equal(app.currentNativeStep(visibleHistory),1);
+ assert.equal(app.selectedHistories.length,1);
+ assert.equal(app.selectedHistories[0].focusStep,1,'initial explicit focus is retained as mount evidence');
  const clock=root.querySelectorAll('input').find(element=>element.attributes['aria-label']==='Recorded batch physics step');
  assert.equal(clock.max,'400');assert.equal(clock.disabled,false);
  clock.value='400';clock.oninput();
@@ -897,15 +906,22 @@ test('unequal trial grid keeps later healthy footage, holds ended or partial mov
  assert.match(panes[2].textContent,/Recording ends at 0.500 simulated s/);
  assert.doesNotMatch(panes[2].textContent,/Trial ended at/);
  clock.value='0';clock.oninput();
+ assert.equal(app.currentNativeStep(visibleHistory),0,'backward seek updates the already mounted Timeline to native step zero');
+ assert.ok(app.nativeChoices.some(choice=>choice.element===visibleHistory&&choice.step===0));
+ const mountedBefore=app.selectedHistories.length;
  assert.equal(panes[0].querySelector('video').currentTime,0);
  assert.equal(panes[1].querySelector('video').currentTime,0);
  assert.equal(panes[2].querySelector('video').currentTime,0);
  assert.doesNotMatch(panes[0].textContent,/Holding its final verified frame/);
  for(const pane of panes){
-  const disclosure=pane.querySelectorAll('details').find(element=>element.querySelector('summary')?.textContent==='Native decisions and observations');
-  disclosure.open=true;disclosure.ontoggle();
+  const disclosure=pane.querySelectorAll('details').find(element=>element.querySelector('summary')?.textContent==='Trial Timeline');
+  if(disclosure){disclosure.open=true;disclosure.ontoggle();}
  }
- assert.ok(app.selectedHistories.every(history=>history.focusStep===0));
+ assert.equal(app.selectedHistories[0].focusStep,1,'mount data is not rewritten by live selection');
+ const laterMounted=app.selectedHistories.slice(mountedBefore);
+ assert.equal(laterMounted.length,3);
+ assert.ok(laterMounted.every(history=>history.focusStep===0),'lazy trial Timelines mount at their pending backward selection');
+ assert.deepEqual(app.currentNativeSteps(),[0,0,0,0]);
 });
 
 
@@ -1200,7 +1216,7 @@ test('failed selected report replaces initial loading and manually retries exact
  const retry=selectedReportRetry(app);assert.ok(retry);retry.onclick();retry.onclick();await settle();
  assert.deepEqual(app.openedReports,['fixture-report','fixture-report']);assert.equal(selectedReportRetry(app),undefined);
  assert.match(app.ids.get('inspection').textContent,/Source red model/);assert.equal(derivedRequests(app).length,1);assert.equal(modelRequests(app).length,1);
- const assets=app.readRequests.filter(call=>call.name==='inspect_assets').at(-1),history=app.readRequests.filter(call=>call.name==='inspect_history').at(-1);
+ const assets=app.readRequests.filter(call=>call.name==='inspect_assets').at(-1),history=app.readRequests.filter(call=>call.name==='inspect_timeline').at(-1);
  assert.equal(assets.args.trial,'trial-0002');assert.equal(history.args.trial,'trial-0002');assert.equal(history.args.point,point);
  assert.deepEqual(JSON.parse(JSON.stringify(modelRequests(app)[0].args.model)),fixtureModel);
 });
@@ -1238,9 +1254,9 @@ test('a failed execution without physical outputs keeps both identities and no p
   assert.match(text,/No recording or frame map was retained with this failed execution/);
   assert.match(text,/No native semantic snapshot was retained/);
   assert.match(text,/Retained diagnostic: caller-bound Lore file read failed/);
-  assert.doesNotMatch(text,/historical run|not currently readable|history did not load|Reading the retained semantic snapshot|0\.0 simulated seconds/);
+  assert.doesNotMatch(text,/historical run|not currently readable|Timeline did not load|Reading the retained semantic snapshot|0\.0 simulated seconds/);
   assert.equal(root.querySelectorAll('video').length,0);
-  assert.equal(app.calls.filter(name=>name==='inspect_history').length,0);
+  assert.equal(app.calls.filter(name=>name==='inspect_timeline').length,0);
  }
 });
 test('a retained optional snapshot and recording remain independently readable without physical telemetry',async()=>{
@@ -1666,4 +1682,59 @@ test('a refused exact source input cannot be replaced by an earlier readable def
  assert.doesNotMatch(panel.textContent,/Go2 locomotion gates|private refusal detail/);
  assert.equal(app.ids.get('project-branch').value,'@'+data.source.revision);
  assert.equal(app.openedReports.length,0);
+});
+
+function timelineHeading(root) {
+  return root.children.find(element => element.className === 'section-heading'
+    && element.querySelector('h2')?.textContent === 'Timeline');
+}
+function assertPrimaryTimeline(app) {
+  const root = app.ids.get('inspection'), heading = timelineHeading(root);
+  assert.ok(heading, 'one labeled Timeline is present');
+  assert.equal(root.querySelectorAll('h2').filter(element => element.textContent === 'Timeline').length, 1);
+  const index = root.children.indexOf(heading);
+  const player = root.children.find(element => element.querySelector?.('video'));
+  if (player) assert.equal(index, root.children.indexOf(player) + 1);
+  for (const later of root.children.filter(element => ['visuals', 'paired-visuals', 'observations', 'selected-source'].includes(element.className))) {
+    assert.ok(index < root.children.indexOf(later), 'Timeline precedes assets and raw observations');
+  }
+  return heading;
+}
+
+test('single review puts Timeline after its original player and before optional assets on both origins', async () => {
+  for (const ownOrigin of [true, false]) {
+    const app = fixture('motion', { ownOrigin });
+    await settle();
+    assert.equal(app.ids.get('error').textContent, '');
+    assertPrimaryTimeline(app);
+    assert.equal(app.selectedHistories.length, 1);
+  }
+});
+
+test('Timeline keeps its primary labeled position without a recording and during source/history failure', async () => {
+  for (const [family, options] of [
+    ['training', {}],
+    ['motion', { ownOrigin: false, deniedAssets: true }],
+    ['motion', { missingHistory: true }],
+  ]) {
+    const app = fixture(family, options);
+    await settle();
+    assertPrimaryTimeline(app);
+    if (options.missingHistory) {
+      assert.match(app.ids.get('inspection').textContent, /The native Timeline did not load/);
+      assert.ok(app.ids.get('inspection').querySelectorAll('button').some(button => button.textContent === 'Reload Timeline'));
+    }
+  }
+});
+
+test('a pending Timeline read has one early heading and preserves that position when it resolves', async () => {
+  const app = fixture('motion', { ownOrigin: false, holdTimelineRead: true });
+  await settle();
+  assertPrimaryTimeline(app);
+  assert.match(app.ids.get('inspection').textContent, /Reading the retained semantic snapshot/);
+  assert.equal(app.selectedHistories.length, 0);
+  app.releaseTimelineReads();
+  await settle();
+  assertPrimaryTimeline(app);
+  assert.equal(app.selectedHistories.length, 1);
 });

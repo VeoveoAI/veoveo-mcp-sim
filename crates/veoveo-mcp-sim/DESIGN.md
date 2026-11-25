@@ -445,9 +445,9 @@ strings. Run again submits the report's typed pinned arguments to the existing
 Task route, whose ordinary admission rechecks current source and controller access.
 It starts a new finite mission, not physical resumption.
 
-`inspect_history` independently authorizes the selected report and its referenced
-native snapshot. It checks the snapshot's recorded SHA-256, bound and exact
-Axionomy engine revision, opens its bytes with native `Store::from_bytes`, reaches
+`inspect_timeline` independently authorizes the selected report and its referenced
+native snapshot. It checks the snapshot's recorded SHA-256, bound and supported producer
+Axionomy revision, opens its bytes with native `Store::from_bytes`, reaches
 the report's recorded point, and projects native Studio package/history/document
 responses. Snapshot inspection is read-only and bounded to 32 MiB, 128 exchanges
 and a 2 MiB projected response. Native view projection may evaluate the stored pure Rhai view functions under
@@ -456,7 +456,7 @@ external code or physics.
 Blocking native store work runs off the async executor, with at most two native
 inspections concurrently in this process. It has no cross-request authority cache.
 
-The App uses unmodified native Studio HistoryTree, ExchangeView, ledger and
+The App uses unmodified native Studio TimelineTree, ExchangeView, ledger and
 inspector components, copied from the pinned Axionomy source with hashes and its
 license. The small Sim-owned React adapter connects those components to this
 selected authorized snapshot's actual data. Selecting another genuine native
@@ -931,7 +931,7 @@ separate independently authorized Artifacts. The report names all native trial
 IDs/points and this batch visibility boundary explicitly. Run again reauthorizes
 the whole selected input closure and every referenced controller/evidence product.
 
-`inspect_history` selects a recorded trial head through its optional `trial`
+`inspect_timeline` selects a recorded trial head through its optional `trial`
 argument. Native `Engine::ancestor` supplies the actual per-step points, whose run
 IDs may change across steps. The selected trial never acquires a manufactured
 history by combining its final run ID with an earlier step. Inspection still
@@ -1688,3 +1688,39 @@ This is necessary because the native decoder rejects all ignored fields, includi
 otherwise valid launch-only fields. The original evaluated value independently enters
 the unchanged strict launch parser; extra fields never imply launch compatibility.
 Malformed selected references or wrong types in displayed fields remain errors.
+
+## Native Timeline review
+
+The review consumes upstream Axionomy's `timelines` API, `TimelinesView` and
+unmodified `TimelineTree`. A timeline contains the browsable steps and branches;
+a point's history remains its immutable past. `inspect_timeline` keeps the existing
+report/trial/point selection and caller-authorized snapshot boundary. Its native
+DTOs are projected directly, without another event or branch schema. Recorded
+exchange labels come from the native document, not inferred mission rate names.
+
+The Timeline is always visible immediately after the original player, or after
+the run/trial summary when recording is absent. It precedes participant/environment
+cards, optional asset errors and raw physical observations. The outer review owns
+one visible Timeline heading, including loading or unavailable states; the native
+adapter supplies the graph and exchange inspector without another heading. It opens as a branch overview, with native refs available as
+named navigation. The presentation joins a parent and its only child only when
+the child starts at that parent's actual tip. True forks, interior branches,
+roots and every native label remain intact. Every drawn step resolves through
+its original segment to the canonical native point; a boundary stays on its
+actual parent. No economic ancestry or retained state is rewritten. Opening a
+late point visibly marks it in the condensed tree and preserves its exchange and
+media cue without scrolling to a clipped storage-segment tail. A reader can open
+all native segments, return to the overview or pick a native step/ref. Those actions reuse
+the existing exact point route, including independent sibling-camera authorization.
+Wide native content stays inside its own keyboard-accessible scrollport.
+Four-trial review places the selected trial's shared batch Timeline above the
+camera grid, with all native refs available together. Other per-trial inspectors
+remain optional; a failure in that selected projection stays explicit.
+
+Read-only inspection supports the installed Axionomy producer and the precisely
+verified previous `fb91e1cc677582eaaf8203a90fdfb424e4ba1d54` producer. Upstream leaves
+its store format unchanged; the current native store/engine validates the retained
+bytes, digest, package and ancestors. The projection records producerEngineRevision
+and the actual reader engineRevision separately. Unknown producers fail closed.
+This read-only allowance changes neither execution/replay guards nor a retained
+record; actual old snapshots must pass native inspection qualification before release.

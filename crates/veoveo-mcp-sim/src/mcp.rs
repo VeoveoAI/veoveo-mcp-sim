@@ -2,7 +2,7 @@
 pub(crate) mod app;
 mod tasks;
 use crate::api::{
-    InspectAssetsRequest, InspectHistoryRequest, InspectRunRequest, InspectScenarioRequest,
+    InspectAssetsRequest, InspectRunRequest, InspectScenarioRequest, InspectTimelineRequest,
     ListProjectsRequest, ListRunsRequest, RunCompleted, RunRequest, SimPermission, SimProvider,
     SimScope,
 };
@@ -126,8 +126,8 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 Ok::<_,veoveo_hub_sdk::hosting::ToolError>(result)
             },
         )
-        .tool::<InspectHistoryRequest, _, _>(
-            "Inspect the actual native Axionomy history tree, exchanges and account changes from a report's independently caller-authorized semantic snapshot, verified against its recorded digest and point.",
+        .tool::<InspectTimelineRequest, _, _>(
+            "Inspect the actual native Axionomy Timeline tree, exchanges and account changes from a report's independently caller-authorized semantic snapshot, verified against its recorded digest and point.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |_, request, context| async move { crate::history::inspect(request, context).await },
         )
@@ -147,7 +147,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 ListProjectsRequest::TOOL,
                 InspectScenarioRequest::TOOL,
                 InspectRunRequest::TOOL,
-                InspectHistoryRequest::TOOL,
+                InspectTimelineRequest::TOOL,
                 InspectAssetsRequest::TOOL,
                 RunRequest::TOOL,
             ],

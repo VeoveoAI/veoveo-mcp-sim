@@ -1,0 +1,124 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+// Execute the actual adapter and unmodified native components, not a mocked tree.
+const require = createRequire(import.meta.url);
+const modules = new Map();
+function load(file) {
+  file = path.resolve(file);
+  if (modules.has(file)) return modules.get(file).exports;
+  const module = { exports: {} };
+  modules.set(file, module);
+  const source = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const local = name => {
+    if (!name.startsWith('.')) return require(name);
+    const base = path.resolve(path.dirname(file), name);
+    const found = [base, base + '.ts', base + '.tsx'].find(candidate => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+    assert.ok(found, 'native local import exists');
+    return load(found);
+  };
+  new Function('require', 'module', 'exports', source)(local, module, module.exports);
+  return module.exports;
+}
+const root = path.dirname(fileURLToPath(import.meta.url));
+const { timelineOverview } = load(path.join(root, 'timeline.ts'));
+const { branchesOf, parsePoint } = load(path.join(root, 'native/packageTree.ts'));
+const { layoutTree, pathOf } = load(path.join(root, 'native/TimelineTree.tsx'));
+const { TimelineReview } = load(path.join(root, 'history.tsx'));
+const branch = (id, first, last, parent) => ({ id, first, last, title: id, ...(parent ? { parent } : {}) });
+
+test('only uninterrupted native continuations join, and every drawn boundary resolves canonically', () => {
+  const native = [branch('a', 0, 2), branch('b', 2, 4, { id: 'a', step: 2 }), branch('c', 4, 6, { id: 'b', step: 4 })];
+  native[0].labels = [{ step: 1, text: 'Authored point' }];
+  const overview = timelineOverview(native);
+  assert.equal(overview.branches.length, 1);
+  assert.equal(overview.branches[0].id, 'c');
+  assert.deepEqual(overview.branches[0].labels, native[0].labels);
+  assert.deepEqual(Array.from({ length: 7 }, (_, step) => overview.pointAt('c', step)), ['a:0', 'a:1', 'a:2', 'b:3', 'b:4', 'c:5', 'c:6']);
+  assert.equal(overview.pointAt('c', 7), undefined);
+  assert.equal(overview.pointAt('unknown', 2), undefined);
+  assert.equal(overview.pointAt('c', 1.5), undefined);
+  assert.equal(native[0].id, 'a');
+});
+
+test('true and interior forks remain native branches, with shared boundary on their actual parent', () => {
+  const native = [branch('root', 0, 4), branch('tip', 4, 6, { id: 'root', step: 4 }), branch('inside', 2, 5, { id: 'root', step: 2 }), branch('tip-next', 6, 7, { id: 'tip', step: 6 })];
+  const overview = timelineOverview(native);
+  assert.equal(overview.branches.length, 3);
+  assert.deepEqual(overview.branches.find(row => row.id === 'inside').parent, { id: 'root', step: 2 });
+  assert.equal(overview.pointAt('inside', 2), 'root:2');
+  assert.equal(overview.pointAt('inside', 3), 'inside:3');
+  assert.equal(overview.pointAt('tip-next', 4), 'root:4');
+  assert.equal(overview.pointAt('tip-next', 6), 'tip:6');
+  assert.deepEqual([...pathOf(overview.branches, { id: 'inside', end: 5, cursor: 2 }).keys()], ['inside', 'root']);
+});
+
+function evidence() {
+  const frames = Array.from({ length: 3 }, (_, index) => ({
+    exchange: { rate: { key: `sample/rate/point-${index}`, label: `Authored event ${index}` }, units: '1', bindings: [], parameters: [] },
+    receipt: { deltas: [] }, after: { accounts: [] },
+  }));
+  return {
+    report: 'synthetic-report', snapshot: 'synthetic-snapshot', snapshotSha256: 'ab'.repeat(32), snapshotBytes: 123,
+    engineRevision: 'reader', producerEngineRevision: 'producer', point: 'b:3', recordedPoint: 'b:3', ancestors: ['a:0', 'a:1', 'a:2', 'b:3'], focusStep: 3,
+    package: { name: 'sample', refs: [{ name: 'sample/first', point: 'b:3' }, { name: 'sample/alternative', point: 'c:3' }] },
+    timelines: { segments: [{ tip: 'a:2' }, { from: 'a:2', tip: 'b:3' }, { from: 'a:2', tip: 'c:3' }] },
+    document: { source: { key: 'sample' }, initial: { accounts: [] }, frames },
+  };
+}
+
+test('real React Timeline starts visible before exchange cards and preserves an explicit event and both refs', () => {
+  const html = renderToStaticMarkup(React.createElement(TimelineReview, { evidence: evidence(), choosePoint() {}, register() {} }));
+  assert.ok(html.indexOf('aria-label="Timeline"') < html.indexOf('class="recorded-exchanges"'));
+  assert.ok(html.indexOf('aria-label="Timeline"') < html.indexOf('Applied exchange'));
+  assert.match(html, /Selected step 3 of 3/);
+  assert.match(html, /tree-cursor/);
+  assert.match(html, /sample\/first/);
+  assert.match(html, /sample\/alternative/);
+  assert.match(html, /Authored event 2/);
+  assert.doesNotMatch(html, /<details[^>]*><summary>Native history tree/);
+  assert.doesNotMatch(html, /<h[1-6][^>]*>Timeline<\/h[1-6]>/, "outer review owns the sole visible Timeline heading");
+  assert.match(html, /Producer engine revision/);
+  assert.match(html, /Reader engine revision/);
+});
+
+test('empty native Timeline is honest and keeps initial-state inspection available', () => {
+  const data = evidence();
+  data.point = data.recordedPoint = 'a:0'; data.ancestors = ['a:0']; data.focusStep = 0;
+  data.document.frames = []; data.timelines.segments = [{ tip: 'a:0' }]; data.package.refs = [];
+  const html = renderToStaticMarkup(React.createElement(TimelineReview, { evidence: data, choosePoint() {}, register() {} }));
+  assert.match(html, /Selected step 0 of 0/);
+  assert.match(html, /Initial semantic state/);
+  assert.match(html, /Recorded exchanges · 0/);
+});
+
+test('actual retained four-trial native tree condenses without losing any ancestor or named point', { skip: !process.env.SIM_BATCH_HISTORY_MAP_JSON }, () => {
+  // This private prior API fixture contains HistoriesView; its native segment shape
+  // is the unchanged input to the current upstream TimelinesView. It is not committed.
+  const fixture = JSON.parse(fs.readFileSync(process.env.SIM_BATCH_HISTORY_MAP_JSON, 'utf8')).history;
+  const native = branchesOf(fixture.histories.segments, fixture.package, [], new Map(), () => {}).branches;
+  const overview = timelineOverview(native);
+  assert.ok(native.length > 100);
+  assert.ok(overview.branches.length <= 6);
+  assert.equal(overview.branches.flatMap(row => row.labels).length, native.flatMap(row => row.labels).length);
+  for (const point of fixture.ancestors) {
+    const at = parsePoint(point);
+    assert.equal(overview.pointAt(overview.laneOf.get(at.run), at.step), point);
+  }
+  for (const ref of fixture.package.refs) {
+    const at = parsePoint(ref.point);
+    assert.equal(overview.pointAt(overview.laneOf.get(at.run), at.step), ref.point);
+  }
+  const head = parsePoint(fixture.point);
+  const laid = layoutTree(overview.branches, { id: overview.laneOf.get(head.run), end: head.step, cursor: 67 });
+  assert.ok(laid.height < 260, 'all named trials fit as readable full-size native lines');
+});

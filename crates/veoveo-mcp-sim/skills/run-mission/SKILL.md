@@ -69,7 +69,7 @@ endpoints; older stop-all reports may instead record healthy siblings as
 interrupted and never establish that every participant fell. Missing or partial
 evidence does not establish an unobserved outcome or a complete recording.
 
-`sim__inspect_history` accepts `trial: "trial-0000"` through `"trial-0003"` to
+`sim__inspect_timeline` accepts `trial: "trial-0000"` through `"trial-0003"` to
 select the corresponding recorded native head. Use its actual ancestor point
 identities for earlier events. The semantic snapshot contains all four refs and
 is shared as a whole. Each trial's video and frame map in `outputs.trials` is a

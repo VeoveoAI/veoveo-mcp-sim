@@ -185,29 +185,30 @@ pub struct RunInspection {
 /// Inspect the original native semantic store referenced by this report.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[veoveo_hub_sdk::tool(provider = SimProvider, output = RunHistory, name = "inspect_history")]
-pub struct InspectHistoryRequest {
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = RunTimeline, name = "inspect_timeline")]
+pub struct InspectTimelineRequest {
     pub report: ArtifactId,
     /// Native trial in a caller-owned paired batch. Omission selects its first recorded trial.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<String>,
-    /// Optional native point within the authorized snapshot's actual history tree.
+    /// Optional native point within the authorized snapshot's actual Timeline tree.
     #[serde(default)]
     pub point: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
 #[serde(rename_all = "camelCase")]
-pub struct RunHistory {
+pub struct RunTimeline {
     pub report: ArtifactId,
     pub snapshot: ArtifactId,
     pub snapshot_sha256: Digest,
     pub snapshot_bytes: u64,
     pub engine_revision: GitRevision,
+    pub producer_engine_revision: GitRevision,
     /// Native Studio DTOs. Exact quantities stay decimal strings.
     pub document: serde_json::Value,
     pub package: serde_json::Value,
-    pub histories: serde_json::Value,
+    pub timelines: serde_json::Value,
     pub point: String,
     pub recorded_point: String,
     pub ancestors: Vec<String>,

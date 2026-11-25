@@ -477,7 +477,7 @@ dependencies = [
 [[package]]
 name = "axionomy"
 version = "0.3.0"
-source = "git+https://github.com/BiomaAI/axionomy?rev=fb91e1cc677582eaaf8203a90fdfb424e4ba1d54#fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+source = "git+https://github.com/BiomaAI/axionomy?rev=e61a44ea776f6a9cb5f8341895ce541a69623141#e61a44ea776f6a9cb5f8341895ce541a69623141"
 dependencies = [
  "axionomy-derive",
  "indexmap 2.14.2",
@@ -490,7 +490,7 @@ dependencies = [
 [[package]]
 name = "axionomy-authoring"
 version = "0.3.0"
-source = "git+https://github.com/BiomaAI/axionomy?rev=fb91e1cc677582eaaf8203a90fdfb424e4ba1d54#fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+source = "git+https://github.com/BiomaAI/axionomy?rev=e61a44ea776f6a9cb5f8341895ce541a69623141#e61a44ea776f6a9cb5f8341895ce541a69623141"
 dependencies = [
  "axionomy",
  "indexmap 2.14.2",
@@ -504,7 +504,7 @@ dependencies = [
 [[package]]
 name = "axionomy-derive"
 version = "0.3.0"
-source = "git+https://github.com/BiomaAI/axionomy?rev=fb91e1cc677582eaaf8203a90fdfb424e4ba1d54#fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+source = "git+https://github.com/BiomaAI/axionomy?rev=e61a44ea776f6a9cb5f8341895ce541a69623141#e61a44ea776f6a9cb5f8341895ce541a69623141"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -514,7 +514,7 @@ dependencies = [
 [[package]]
 name = "axionomy-engine"
 version = "0.3.0"
-source = "git+https://github.com/BiomaAI/axionomy?rev=fb91e1cc677582eaaf8203a90fdfb424e4ba1d54#fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+source = "git+https://github.com/BiomaAI/axionomy?rev=e61a44ea776f6a9cb5f8341895ce541a69623141#e61a44ea776f6a9cb5f8341895ce541a69623141"
 dependencies = [
  "axionomy",
  "axionomy-authoring",
@@ -535,7 +535,7 @@ dependencies = [
 [[package]]
 name = "axionomy-search"
 version = "0.3.0"
-source = "git+https://github.com/BiomaAI/axionomy?rev=fb91e1cc677582eaaf8203a90fdfb424e4ba1d54#fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+source = "git+https://github.com/BiomaAI/axionomy?rev=e61a44ea776f6a9cb5f8341895ce541a69623141#e61a44ea776f6a9cb5f8341895ce541a69623141"
 dependencies = [
  "axionomy",
  "rand 0.10.4",
@@ -548,7 +548,7 @@ dependencies = [
 [[package]]
 name = "axionomy-store"
 version = "0.3.0"
-source = "git+https://github.com/BiomaAI/axionomy?rev=fb91e1cc677582eaaf8203a90fdfb424e4ba1d54#fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+source = "git+https://github.com/BiomaAI/axionomy?rev=e61a44ea776f6a9cb5f8341895ce541a69623141#e61a44ea776f6a9cb5f8341895ce541a69623141"
 dependencies = [
  "axionomy",
  "axionomy-tree",
@@ -563,7 +563,7 @@ dependencies = [
 [[package]]
 name = "axionomy-studio-api"
 version = "0.3.0"
-source = "git+https://github.com/BiomaAI/axionomy?rev=fb91e1cc677582eaaf8203a90fdfb424e4ba1d54#fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+source = "git+https://github.com/BiomaAI/axionomy?rev=e61a44ea776f6a9cb5f8341895ce541a69623141#e61a44ea776f6a9cb5f8341895ce541a69623141"
 dependencies = [
  "axionomy",
  "axionomy-engine",
@@ -579,7 +579,7 @@ dependencies = [
 [[package]]
 name = "axionomy-tree"
 version = "0.3.0"
-source = "git+https://github.com/BiomaAI/axionomy?rev=fb91e1cc677582eaaf8203a90fdfb424e4ba1d54#fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+source = "git+https://github.com/BiomaAI/axionomy?rev=e61a44ea776f6a9cb5f8341895ce541a69623141#e61a44ea776f6a9cb5f8341895ce541a69623141"
 dependencies = [
  "blake3",
  "thiserror",
@@ -588,7 +588,7 @@ dependencies = [
 [[package]]
 name = "axionomy-units"
 version = "0.3.0"
-source = "git+https://github.com/BiomaAI/axionomy?rev=fb91e1cc677582eaaf8203a90fdfb424e4ba1d54#fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+source = "git+https://github.com/BiomaAI/axionomy?rev=e61a44ea776f6a9cb5f8341895ce541a69623141#e61a44ea776f6a9cb5f8341895ce541a69623141"
 dependencies = [
  "axionomy",
  "indexmap 2.14.2",
@@ -602,7 +602,7 @@ dependencies = [
 [[package]]
 name = "axionomy-view"
 version = "0.3.0"
-source = "git+https://github.com/BiomaAI/axionomy?rev=fb91e1cc677582eaaf8203a90fdfb424e4ba1d54#fb91e1cc677582eaaf8203a90fdfb424e4ba1d54"
+source = "git+https://github.com/BiomaAI/axionomy?rev=e61a44ea776f6a9cb5f8341895ce541a69623141#e61a44ea776f6a9cb5f8341895ce541a69623141"
 dependencies = [
  "axionomy",
  "schemars 1.2.3",

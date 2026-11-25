@@ -28,18 +28,18 @@ test('actual own-origin fullRequest to tool reads listing, report and independen
 });
 test('recording starts at initial native state unless an explicit point selected another step', async () => {
   const initial = fixture();
-  const history = await initial.context.tool('inspect_history', { report: 'authorized-report' });
+  const history = await initial.context.tool('inspect_timeline', { report: 'authorized-report' });
   assert.equal(history.focusStep, 0);
   assert.equal(initial.fullReview.history.focusStep, undefined);
   const explicit = fixture({ focusNativeStep: 4 });
-  assert.equal((await explicit.context.tool('inspect_history', { report: 'authorized-report' })).focusStep, 4);
-  await assert.rejects(explicit.context.tool('inspect_history', { report: 'authorized-report', point: 'another:2' }), /Opening the selected native point/);
+  assert.equal((await explicit.context.tool('inspect_timeline', { report: 'authorized-report' })).focusStep, 4);
+  await assert.rejects(explicit.context.tool('inspect_timeline', { report: 'authorized-report', point: 'another:2' }), /Opening the selected native point/);
   assert.deepEqual(explicit.navigations, ['/review/authorized-report?point=another%3A2']);
 });
 test('absent grants, changed report and operational methods do not gain authority from bootstrap', async () => {
   const { context, navigations } = fixture({ assets: null, history: null });
   await assert.rejects(context.tool('inspect_assets', { report: 'authorized-report' }), /not currently accessible/);
-  await assert.rejects(context.tool('inspect_history', { report: 'authorized-report' }), /did not load for this request/);
+  await assert.rejects(context.tool('inspect_timeline', { report: 'authorized-report' }), /did not load for this request/);
   await assert.rejects(context.tool('inspect_run', { report: 'another-report' }), /Opening the selected report/);
   assert.deepEqual(navigations, ['/review/another-report']);
   await assert.rejects(context.fullRequest('tasks/cancel', { taskId: 'x' }), /Return to Simulation/);
@@ -99,8 +99,8 @@ test('server-resolved sibling trials become canonical without guessing from nati
   assert.equal(changes[0].searchParams.get('trial'),'trial-0000');
   assert.equal(changes[0].searchParams.get('compareTrial'),'trial-0003');
   assert.equal(changes[0].searchParams.get('point'),'native-sibling:8');
-  assert.equal((await context.tool('inspect_history',{report:'authorized-report',trial:'trial-0000'})).focusStep,1);
-  await assert.rejects(context.tool('inspect_history',{report:'authorized-report',trial:'trial-0000',point:'other-native-ref:7'}),/Opening the selected native point/);
+  assert.equal((await context.tool('inspect_timeline',{report:'authorized-report',trial:'trial-0000'})).focusStep,1);
+  await assert.rejects(context.tool('inspect_timeline',{report:'authorized-report',trial:'trial-0000',point:'other-native-ref:7'}),/Opening the selected native point/);
   // Trial remains a preference. The server resolves native ancestry and
   // independently authorizes the next movie, rather than JS inferring an ID.
   assert.equal(navigations[0],'/review/authorized-report?point=other-native-ref%3A7&trial=trial-0000');
@@ -108,7 +108,7 @@ test('server-resolved sibling trials become canonical without guessing from nati
 
 test('semantic-only branches do not manufacture authorized media from a readable history', async () => {
   const {context,fullReview}=fixture({semanticOnly:true,media:null,history:{point:'unrecorded-native-ref:3',document:{frames:[1,2,3]}},focusNativeStep:3});
-  assert.equal((await context.tool('inspect_history',{report:'authorized-report'})).focusStep,3);
+  assert.equal((await context.tool('inspect_timeline',{report:'authorized-report'})).focusStep,3);
   assert.equal(fullReview.media,null);
 });
 
@@ -128,7 +128,7 @@ test('assets identity uses typed report or matching input and never parses a his
 test('malformed history and explicit input point mismatch cannot degrade into a report-only selection',()=>{
  const {context}=fixture();vm.runInContext(block('result-context'),context);
  const point='run-'+('a'.repeat(32))+':4';
- const data={report:'authorized-report',point,recordedPoint:point,ancestors:[point],document:{},histories:{}};
+ const data={report:'authorized-report',point,recordedPoint:point,ancestors:[point],document:{},timelines:{}};
  assert.equal(context.runResultSelection({structuredContent:{...data,point:'not-a-native-point'}}),null);
  assert.equal(context.runResultSelection({structuredContent:data},{report:'authorized-report',trial:'trial-0002',point:'run-'+('b'.repeat(32))+':4'}),null);
  assert.equal(context.runResultSelection({isError:true,structuredContent:data}),null);

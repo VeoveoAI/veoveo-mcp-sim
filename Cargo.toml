@@ -13,11 +13,11 @@ publish = false
 [workspace.dependencies]
 axum = "=0.8.9"
 base64 = "0.22.1"
-axionomy = { git = "https://github.com/BiomaAI/axionomy", rev = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54" }
-axionomy-authoring = { git = "https://github.com/BiomaAI/axionomy", rev = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54" }
-axionomy-engine = { git = "https://github.com/BiomaAI/axionomy", rev = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54" }
-axionomy-studio-api = { git = "https://github.com/BiomaAI/axionomy", rev = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54" }
-axionomy-store = { git = "https://github.com/BiomaAI/axionomy", rev = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54" }
+axionomy = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
+axionomy-authoring = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
+axionomy-engine = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
+axionomy-studio-api = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
+axionomy-store = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
 rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "no_time", "serde", "internals", "metadata"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
