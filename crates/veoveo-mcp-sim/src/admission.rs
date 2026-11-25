@@ -802,6 +802,7 @@ pub(crate) fn review_scenario(bytes: &[u8]) -> Result<(crate::assets::Scenario, 
     Ok((context, compatible))
 }
 
+#[cfg(test)]
 pub(crate) fn scenario_projection(bytes: &[u8]) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(parse_scenario(bytes)?)?)
 }

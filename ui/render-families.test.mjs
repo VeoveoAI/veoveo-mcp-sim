@@ -176,7 +176,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     if(name==='list_projects'){
       const args=message.params.arguments;projectCalls.push({name,args});
       if(deniedDiscovery&&!args.repository){respond({isError:true,content:[{text:'Simulation project discovery is unavailable for this request.'}]});return;}
-      if(deniedProject&&args.branch){respond({isError:true,content:[{text:'The selected project is unavailable or not readable for this request.'}]});return;}
+      if(deniedProject&&args.repository){respond({isError:true,content:[{text:'The selected project is unavailable or not readable for this request.'}]});return;}
       const repository='ab'.repeat(16), revision=((args.branch??projectDefault)==='variation'?(projectContext?'cd':'ef'):(projectContext?'ef':'cd')).repeat(32);
       const branches=[{name:'main',revision:'ef'.repeat(32)},{name:'variation',revision:'cd'.repeat(32)}];
       if(!branches.some(branch=>branch.name===projectDefault))branches.push({name:projectDefault,revision});
@@ -400,7 +400,7 @@ test('empty or refused project definitions keep normal navigation and never star
  for(const options of [{emptyProject:true},{deniedDefinition:true}]){
   const app=fixture('motion',{ownOrigin:false,projectsFixture:true,...options});await settle();
   app.ids.get('view-projects').onclick();await settle();
-  assert.match(app.ids.get('project-inspection').textContent,options.emptyProject?/no Rhai simulations/:/unavailable or not readable/);
+  assert.match(app.ids.get('project-inspection').textContent,options.emptyProject?/no current simulation entry points/:/unavailable or not readable/);
   assert.ok(!app.calls.includes('run'));assert.ok(!app.calls.includes('inspect_run'));
   if(options.emptyProject)assert.ok(!app.calls.includes('inspect_scenario'));
  }
@@ -583,7 +583,9 @@ test('refused or malformed source results never populate a definition or display
 
 test('late unrelated initial run read cannot overwrite a newer source inspection selection',async()=>{
  const app=fixture('motion',{ownOrigin:false,holdRunRead:true});await settle();assert.deepEqual(app.openedReports,['fixture-report']);
- app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(inspectedDefinition())});await settle();
+ const data=inspectedDefinition();
+ app.sendNotification('ui/notifications/tool-input',{arguments:data.source});
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(data)});await settle();
  app.releaseRunReads();await settle();
  assert.equal(app.ids.get('project-view').hidden,false);
  assert.match(app.ids.get('project-inspection').textContent,/Selected candidate learning/);
@@ -678,7 +680,10 @@ test('native tool-result data needs no URL read and normal run inputs never trig
  const data=inspectedDefinition();
  const cached=fixture('training',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}},{method:'ui/notifications/tool-input',params:{arguments:{view:'projects',...data.source}}}]});await settle();
  assert.equal(cached.projectCalls.length,0);assert.match(cached.ids.get('project-inspection').textContent,/Selected candidate learning/);
- const normal=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{...data.source,controller:'caller-controller',controllerSha256:'ab'.repeat(32)}}}]});await settle();
+ const normal=fixture('motion',{ownOrigin:false,beforeInitialize:[
+  {method:'ui/notifications/tool-input',params:{arguments:{view:'runs'}}},
+  {method:'ui/notifications/tool-input',params:{arguments:{...data.source,controller:'caller-controller',controllerSha256:'ab'.repeat(32)}}}
+ ]});await settle();
  assert.notEqual(normal.ids.get('run-view').hidden,true);assert.equal(normal.projectCalls.length,0);assert.deepEqual(normal.openedReports,['fixture-report']);
 });
 
@@ -1419,6 +1424,10 @@ test('unreadable branch and refused or malformed definition remain errors rather
   const review=app.ids.get('project-inspection');assert.match(review.textContent,options.definitionFailure?/must return a Rhai map/:/unavailable or not readable/);
   assert.doesNotMatch(review.textContent,/no Rhai simulations/);assert.ok(!review.querySelectorAll('button').some(b=>b.textContent==='Browse pinned project files ↗'));
   assert.ok(!app.calls.includes('run'));
+  if(options.deniedProject){
+   assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,0);
+   assert.ok(app.projectCalls.some(call=>call.name==='list_projects'&&call.args.repository&&!call.args.branch));
+  }
  }
 });
 
@@ -1623,5 +1632,38 @@ test('an authorized source result after the bare Projects initialization still o
  const panel=app.ids.get('project-inspection');
  assert.equal(app.ids.get('project-view').hidden,false);
  assert.match(panel.textContent,new RegExp(data.source.revision.slice(0,12)));
+ assert.equal(app.openedReports.length,0);
+});
+
+
+test('a native source result fences a delayed automatic default definition', async () => {
+ const app=fixture('motion',{ownOrigin:false,bareEntry:true,projectsFixture:true,holdScenarioRead:true});
+ await settle();
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,1);
+ const data=inspectedDefinition({revision:'ef'.repeat(32),name:'Exact native result'});
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(data)});
+ await settle();
+ app.releaseScenarioReads();
+ await settle();
+ assert.match(app.ids.get('project-inspection').textContent,/Exact native result/);
+ assert.doesNotMatch(app.ids.get('project-inspection').textContent,/Go2 locomotion gates/);
+ assert.equal(app.ids.get('project-branch').value,'@'+data.source.revision);
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,1);
+ assert.equal(app.openedReports.length,0);
+});
+
+test('a refused exact source input cannot be replaced by an earlier readable default reply', async () => {
+ const app=fixture('motion',{ownOrigin:false,bareEntry:true,projectsFixture:true,holdScenarioRead:true});
+ await settle();
+ const data=inspectedDefinition({revision:'ef'.repeat(32)});
+ app.sendNotification('ui/notifications/tool-input',{arguments:data.source});
+ app.sendNotification('ui/notifications/tool-result',{result:{isError:true,content:[{text:'private refusal detail'}]}});
+ await settle();
+ app.releaseScenarioReads();
+ await settle();
+ const panel=app.ids.get('project-inspection');
+ assert.match(panel.textContent,/could not be opened for this request/);
+ assert.doesNotMatch(panel.textContent,/Go2 locomotion gates|private refusal detail/);
+ assert.equal(app.ids.get('project-branch').value,'@'+data.source.revision);
  assert.equal(app.openedReports.length,0);
 });
