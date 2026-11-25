@@ -158,8 +158,9 @@ asset/history reads. Missing map identifiers must not stall media admission.
 
 The review App offers **Projects** alongside **Recent runs**. A person can open
 a readable project, choose a branch, and inspect a simulation before it has
-produced its first report. The project chooser uses the caller's native Lore
-repository listing through Repo. Repo activity supplies branch names and tips.
+produced its first report. The project chooser uses the caller's exact native
+repository text metadata predicate through Hub. Repo activity supplies branch
+names and tips; the initial branch is the native repository default.
 Opening a branch resolves its revision once. The scenario listing, scenario
 bytes, mission package, linked models and stage all use that exact revision
 and the current caller's grants. Changing branches selects a new revision.
@@ -231,8 +232,9 @@ results, and changing the selection invalidates pending project/read responses.
 Refused or malformed results cannot populate a source definition. No new App
 route, source inventory or editor is introduced.
 
-`list_projects` uses Repo's typed caller-bound `list_files` and `activity`
-contracts. It returns readable repositories, then branches, and freezes a chosen
+`list_projects` uses Hub's caller-bound native repository metadata listing and
+Repo's typed `activity` contract. It returns explicitly tagged readable
+repositories, then branches, and freezes a chosen
 branch through the existing Lore tree boundary before listing scenario paths.
 `inspect_scenario` reads only that pinned scenario, its complete native Rhai
 package and selected model packages. Native Flat training reads no USD. Other
@@ -1088,8 +1090,9 @@ distinguishable without URLs, artifact IDs, source hashes, grants or arbitrary
 error strings. Public history failures stay generic, camera review stays
 independent, and neither the two-slot limit nor read/projection bounds change.
 
-Projects prefers the selected readable run's source repository, and a matching
-branch tip when one exists, before falling back to the ordinary caller catalog.
+Projects prefers the selected readable run's repository when it is currently
+marked as a simulation project, then uses that repository's native default branch.
+The run's exact source navigation remains independent of discovery and branch tips.
 Native participant keys label Red and Blue. A null-physical report surfaces its
 retained diagnostic and a link to the original report; an old unphased error is
 not retroactively classified as a pre-launch failure.
@@ -1650,3 +1653,30 @@ recorded producer/publisher expectations tied to those weights. The worker check
 required admitted URDF joints before constructing an automatically resetting
 environment, then checks the installed native managers and policy clock. Source
 availability, capability and measured controller fitness remain separate facts.
+
+
+## Native project discovery and immutable review
+
+The ordinary Simulation entry opens Projects. Discovery lists only repositories
+whose caller-authorized native Lore repository metadata contains the exact text
+key `veoveo.sim.project` with value `true`. Names, scenario-shaped files, missing
+metadata and non-text truthy values do not admit a repository to this list. The
+Hub forwards a generic native metadata predicate and Sim requires the explicit
+matching native value. An unavailable discovery read remains an error or a marked
+incomplete response, never proof that no projects exist. No registry or background
+source scan is introduced.
+
+Selecting a project initially uses its actual native repository default branch.
+The UI never substitutes a matching historical run branch, the word `main` or the
+first alphabetically listed branch. A person may explicitly choose another readable
+branch; each definition inspection freezes its returned revision. A saved report's
+exact definition and original files remain independently inspectable under current
+caller grants, regardless of present discovery metadata or execution schema.
+
+Saved-run asset inspection derives model, scene and governing-package references
+from that report's validated retained selection and exact Inputs membership. It
+still reads/verifies the original pinned source bytes, including Rhai definitions,
+but does not parse them through the current launch contract. Missing historical
+fields remain absent with literal pinned source links; they are not replaced with
+current definitions or launch eligibility. Explicit report, point, trial, derived
+and source entries supersede the bare Projects entry and stale asynchronous reads.

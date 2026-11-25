@@ -39,7 +39,7 @@
 'use strict';
 const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.getElementById('sim-review-data').textContent):null;
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
-let derivedState=null,requestedDerivedReport=null,modelRunsState=null,requestedModelRuns=null,requestedProjects=false;
+let derivedState=null,requestedDerivedReport=null,modelRunsState=null,requestedModelRuns=null,requestedProjects=!fullReview;
 let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=null,requestedSource=null,acceptScenarioResult=true,sourceEntryRead=false,sourceLinkStarted=null,nativeInput=null,nativeEntry=null,requestedPoint=null;
 let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null,retentionEpoch=0,retentionTimer=null;
 function post(message){if(fullReview)return;parent.postMessage({jsonrpc:'2.0',...message},'*')}
@@ -207,6 +207,10 @@ function selectSource(source,data=null,fromLink=false){
 }
 function selectReport(report,trial,point=null,entry=null){requestedProjects=false;modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
 function selectToolInput(args){
+ if(args?.view==='runs'&&Object.keys(args).length===1){
+  requestedProjects=false;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;
+  if(initialized)$('view-runs').onclick();return;
+ }
  if(args?.view==='projects'&&Object.keys(args).length===1){
   requestedProjects=true;requestedSource=null;pushedScenario=null;pushedReport=null;nativeInput=null;nativeEntry=null;requestedPoint=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;openGeneration++;
   if(initialized)$('view-projects').onclick();return;
@@ -792,6 +796,7 @@ function projectBrowser() {
   select.disabled = !entries.length;
  }
  function mode(active) {
+  if(!active&&state.active)++state.query;
   if(active&&!state.active)++openGeneration;
   state.active = active;
   $('project-view').hidden = !active;
@@ -803,10 +808,11 @@ function projectBrowser() {
  }
  async function repositories() {
   modelRunsState=null;requestedModelRuns=null;
-  acceptScenarioResult=false;state.inspection=null;
+  state.inspection=null;state.focusedRun=selected?.report;
   const query = ++state.query;
   message('Reading projects you can access…');
-  definitions.replaceChildren();
+  state.repositories=[];state.branches=[];state.pin=null;state.scenario=null;
+  options(projectSelect,[]);options(branchSelect,[]);definitions.replaceChildren();
   try {
    const data = await tool('list_projects', {});
    if (query !== state.query) return;
@@ -814,13 +820,19 @@ function projectBrowser() {
    const selectedRepository=selected?.document?.inputs?.project?.repository??selected?.replayArguments?.repository;
    const preferred=state.repository||data.repositories.find(project=>project.repository===selectedRepository)?.repository;
    options(projectSelect, data.repositories.map(project => ({value:project.repository,label:project.name})), preferred);
-   if (!data.repositories.length) { options(branchSelect,[]); message('No readable source projects were returned.'); return; }
+   if (!data.repositories.length) { options(branchSelect,[]); message('No readable repositories are marked as simulation projects.'); return; }
    await branches(projectSelect.value);
-  } catch (failure) { if(query === state.query) message(failure.message); }
+  } catch (failure) {
+   if(query === state.query) {
+    state.repository=null;state.branch=null;state.pin=null;state.inspection=null;
+    options(projectSelect,[]);options(branchSelect,[]);
+    message('Project discovery is unavailable for this request. Refresh projects to retry.');
+   }
+  }
  }
  async function branches(repository) {
   modelRunsState=null;requestedModelRuns=null;
-  acceptScenarioResult=false;
+  const priorBranch=state.repository===repository?state.branch:null;
   const query = ++state.query;
   state.repository = repository; state.pin = null; state.scenario = null; state.inspection = null;
   definitions.replaceChildren(); options(branchSelect,[]); message('Reading project branches…');
@@ -828,33 +840,37 @@ function projectBrowser() {
    const data = await tool('list_projects', {repository});
    if(query !== state.query) return;
    state.branches = data.branches;
-   const runPin=selected?.document?.inputs?.project,matching=runPin?.repository===repository?data.branches.find(branch=>branch.revision===runPin.revision)?.name:null;
-   const preferred = data.branches.some(branch => branch.name === state.branch) ? state.branch : matching ? matching
-    : data.branches.some(branch => branch.name === 'main') ? 'main' : data.branches[0]?.name;
-   options(branchSelect, data.branches.map(branch => ({value:branch.name,label:branch.name})), preferred);
-   if(!preferred) { message('This project has no readable branches.'); return; }
-   await selectBranch(preferred);
+   const preferred = data.branches.some(branch => branch.name === priorBranch) ? priorBranch : data.defaultBranch;
+   options(branchSelect, data.branches.map(branch => ({value:branch.name,label:branch.name+(branch.name===data.defaultBranch?' · default':'')})), preferred);
+   if(!preferred||!data.branches.some(branch=>branch.name===preferred)) {
+    state.branch=null;message('The repository’s default branch is unavailable for this request. Choose a readable branch.');return;
+   }
+   if(preferred===data.defaultBranch&&data.selected)await showScenarios(data,preferred);
+   else await selectBranch(preferred);
   } catch(failure) { if(query === state.query) message(failure.message); }
  }
+ async function showScenarios(data,branch) {
+  state.branch=branch;state.pin=data.selected;
+  for(const path of data.scenarios) {
+   const button = node('button', human(path), 'run-item');
+   button.dataset.scenario = path; button.setAttribute('aria-pressed','false');
+   button.onclick = () => {acceptScenarioResult=false;inspect(path)}; definitions.append(button);
+  }
+  if(!data.scenarios.length) {
+   message('This revision has no current simulation entry points in scenarios/. Choose another branch or browse its files.');
+   const files=projectFilesUrl(state.pin);if(files)review.append(link('Browse pinned project files ↗',files));
+   related({source:state.pin},review);return;
+  }
+  await inspect(data.scenarios[0]);
+ }
  async function selectBranch(branch) {
-  acceptScenarioResult=false;
   const query = ++state.query;
   state.branch = branch; state.pin = null; state.scenario = null; state.inspection = null;
   definitions.replaceChildren(); message('Reading simulation definitions at this branch…');
   try {
    const data = await tool('list_projects', {repository:state.repository,branch});
    if(query !== state.query) return;
-   state.pin = data.selected;
-   for(const path of data.scenarios) {
-    const button = node('button', human(path), 'run-item');
-    button.dataset.scenario = path; button.setAttribute('aria-pressed','false');
-    button.onclick = () => inspect(path); definitions.append(button);
-   }
-   if(!data.scenarios.length) {
-    message('This revision has no Rhai simulations in scenarios/. Choose another branch or browse its files.');
-    const files=projectFilesUrl(state.pin);if(files)review.append(link('Browse pinned project files ↗',files));return;
-   }
-   await inspect(data.scenarios[0]);
+   await showScenarios(data,branch);
   } catch(failure) { if(query === state.query) message(failure.message); }
  }
  function sourceScene(selection) {
@@ -875,8 +891,10 @@ function projectBrowser() {
  }
  function related(data, panel) {
   const section = node('section',undefined,'project-related');
-  section.append(node('h2','Runs of this definition'));
-  const matches = relatedScenarioRuns([...rows.values()],data.source);
+  const revisionOnly=!data.source.scenario;
+  section.append(node('h2',revisionOnly?'Recorded runs at this revision':'Runs of this definition'));
+  const matches = revisionOnly ? [...rows.values()].filter(report=>report.source?.repository===data.source.repository&&report.source.revision===data.source.revision)
+   : relatedScenarioRuns([...rows.values()],data.source);
   for(const item of matches) {
    const button = node('button',`${rowTitle(item,null)} · ${item.outcome || 'retained'} · ${when(item.createdAt)}`,'run-item');
    button.onclick = () => selectListedReport(item); section.append(button);
@@ -890,8 +908,10 @@ function projectBrowser() {
   panel.append(section);
  }
  function refreshRelated(){
-  if(!state.active||!state.inspection)return;
-  review.querySelector('.project-related')?.remove();related(state.inspection,review);
+  if(!state.active)return;
+  const data=state.inspection??(state.pin&&!state.scenario?{source:state.pin}:null);
+  if(!data)return;
+  review.querySelector('.project-related')?.remove();related(data,review);
  }
  function renderDefinition(data) {
   const first = Object.values(data.selections)[0], project = state.repositories.find(item => item.repository === data.source.repository);
@@ -902,9 +922,11 @@ function projectBrowser() {
   const robots = teams.map(team => (team === 'robot' ? '' : human(team)+': ')+(data.selections[team]?.robot.name||'source details unavailable'));
   title.append(node('p',[...robots,first.scene?.name || (first.nativeEnvironment ? 'Native Flat terrain' : null)].filter(Boolean).join(' · '),'run-identity'));
   header.append(title);const pinnedUrl=definitionUrl(data.source);if(pinnedUrl)header.append(link('Open this pinned definition ↗',pinnedUrl));review.append(header,node('p','Pinned simulation definition · '+(state.branch||'revision '+data.source.revision.slice(0,12)),'source-note'));
+  const compatible=data.launchContractCompatible===true;
+  review.append(node('p',compatible?'Definition matches the current launch format.':'This pinned definition is readable, but it does not match the current launch format. Its source and recorded evidence remain available.','source-note'));
   if(data.control === 'train_velocity') {
-   const start = node('button','Start native training','primary'); start.disabled = !!currentTask;
-   start.onclick = () => { mode(false); runAgain(scenarioRequest(data.source)); }; review.append(start);
+   const start = node('button','Start native training','primary'); start.disabled = !!currentTask||!compatible;
+   start.onclick = () => { if(!compatible)return;mode(false);runAgain(scenarioRequest(data.source)); };review.append(start);
   } else review.append(node('p',data.control === 'virtual_tag' ? 'A run requires two controller Artifacts and their independently readable locomotion evidence.' : 'A run requires an authorized controller Artifact and its SHA-256. Related runs below retain their own launch bindings.','muted'));
   const visuals = node('div',undefined,'visuals');
   for(const team of teams){const selection=data.selections[team],model=selection?robotContext(selection,true,team):node('section',undefined,'robot-context');if(team!=='robot')model.prepend(node('h3',human(team)+' participant'));if(!selection)model.append(node('p','Robot source details are unavailable for this request. Refresh this pinned definition to check current access.','source-note'));visuals.append(model)}
@@ -925,7 +947,6 @@ function projectBrowser() {
  }
  async function inspect(path) {
   modelRunsState=null;requestedModelRuns=null;
-  acceptScenarioResult=false;
   if(!state.pin) return;
   const query = ++state.query, source = {...state.pin,scenario:path};
   state.scenario = path; state.inspection=null; message('Verifying the selected robot, environment and native mission source…');
@@ -958,9 +979,9 @@ function projectBrowser() {
   message('The selected pinned definition could not be opened for this request.');
   const retry=node('button','Retry pinned definition');retry.onclick=()=>inspect(state.scenario);review.append(retry);
  }
- projectSelect.onchange = () => branches(projectSelect.value);
- branchSelect.onchange = () => selectBranch(branchSelect.value);
- $('view-projects').onclick = () => {requestedProjects=true;mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(!state.repositories.length)repositories();};
+ projectSelect.onchange = () => {acceptScenarioResult=false;branches(projectSelect.value)};
+ branchSelect.onchange = () => {acceptScenarioResult=false;selectBranch(branchSelect.value)};
+ $('view-projects').onclick = () => {acceptScenarioResult=false;requestedProjects=true;mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(!state.repositories.length)repositories();};
  $('view-runs').onclick = () => {requestedProjects=false;acceptScenarioResult=false;requestedSource=null;pushedScenario=null;++state.query;mode(false);if(!selected)listing(false,true);};
  return {state,mode,repositories,branches,selectBranch,inspect,accept,failed,refreshRelated};
 }
@@ -973,7 +994,7 @@ $('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(
 if(!fullReview){comparisonButton=node('button','Compare selected runs (0/2)','comparison-start');comparisonButton.disabled=true;comparisonButton.onclick=openComparison;document.querySelector('.sidebar').append(comparisonButton)}
 if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to Simulation');back.onclick=()=>location.assign(new URL(runUrl(fullReview.report.report),fullReview.hubOrigin));document.querySelector('.app-nav').append(back)}
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.body.scrollHeight})).observe(document.body);
-(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedSource)openSourceEntry();else if(requestedProjects)$('view-projects').onclick();const initialSelectionGeneration=openGeneration;await listing(false,!requestedSource&&!requestedProjects);if(pushedReport&&openGeneration===initialSelectionGeneration)await open(pushedReport,nativeEntry)}catch(e){error(e)}})();
+(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedSource)openSourceEntry();else if(requestedProjects){projects.mode(true);projects.repositories();}const initialSelectionGeneration=openGeneration;await listing(false,!requestedSource&&!requestedProjects);if(pushedReport&&openGeneration===initialSelectionGeneration)await open(pushedReport,nativeEntry)}catch(e){error(e)}})();
 })();
 </script>
 </body>

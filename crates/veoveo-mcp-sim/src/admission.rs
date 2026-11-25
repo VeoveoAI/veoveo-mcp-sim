@@ -728,7 +728,10 @@ fn read_controller_contract(
 }
 
 fn parse_scenario(bytes: &[u8]) -> Result<Scenario> {
-    let value = crate::definition::evaluate(bytes)?;
+    parse_scenario_value(crate::definition::evaluate(bytes)?)
+}
+
+fn parse_scenario_value(value: rhai::Dynamic) -> Result<Scenario> {
     let mut map = value
         .try_cast::<rhai::Map>()
         .context("scenario must return a Rhai map")?;
@@ -792,8 +795,75 @@ fn admit_training_features(
     Ok(())
 }
 
+pub(crate) fn review_scenario(bytes: &[u8]) -> Result<(crate::assets::Scenario, bool)> {
+    let value = crate::definition::evaluate(bytes)?;
+    let context = crate::assets::definition_context(&value)?;
+    let compatible = parse_scenario_value(value).is_ok();
+    Ok((context, compatible))
+}
+
 pub(crate) fn scenario_projection(bytes: &[u8]) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(parse_scenario(bytes)?)?)
+}
+
+const SIM_PROJECT_KEY: &str = "veoveo.sim.project";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectMetadataMatch {
+    key: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeProjectRepository {
+    id: RepositoryId,
+    name: String,
+    default_branch: String,
+    matched_metadata: ProjectMetadataMatch,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeProjectCatalog {
+    repositories: Vec<NativeProjectRepository>,
+    metadata_filter: ProjectMetadataMatch,
+}
+
+fn project_catalog(bytes: &[u8]) -> Result<Vec<crate::api::ProjectRepository>> {
+    let native: NativeProjectCatalog = serde_json::from_slice(bytes)?;
+    let matched =
+        |value: &ProjectMetadataMatch| value.key == SIM_PROJECT_KEY && value.text == "true";
+    ensure!(
+        matched(&native.metadata_filter),
+        "native project metadata query was not verified"
+    );
+    ensure!(
+        native.repositories.len() <= 4096,
+        "project listing exceeds repository bound"
+    );
+    let mut ids = std::collections::BTreeSet::new();
+    let mut repositories = Vec::new();
+    for entry in native.repositories {
+        ensure!(
+            matched(&entry.matched_metadata) && ids.insert(entry.id.clone()),
+            "native repository did not explicitly match project metadata"
+        );
+        ensure!(
+            !entry.name.trim().is_empty()
+                && entry.name.len() <= 256
+                && !entry.name.chars().any(char::is_control),
+            "invalid native project name"
+        );
+        veoveo_mcp_repo::contract::BranchName::parse(&entry.default_branch)?;
+        repositories.push(crate::api::ProjectRepository {
+            repository: entry.id,
+            name: entry.name,
+            default_branch: entry.default_branch,
+        });
+    }
+    Ok(repositories)
 }
 
 #[derive(Clone)]
@@ -842,6 +912,24 @@ impl Reader {
             ])
             .extend(path.split('/').filter(|part| !part.is_empty()));
         Ok(url)
+    }
+
+    pub(crate) async fn project_repositories(&self) -> Result<Vec<crate::api::ProjectRepository>> {
+        let mut url = self.base.clone();
+        url.set_query(None);
+        url.set_fragment(None);
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("Hub origin has no path"))?
+            .clear()
+            .extend(["lore", self.profile.as_str(), "repositories"]);
+        url.query_pairs_mut()
+            .append_pair("metadataKey", SIM_PROJECT_KEY)
+            .append_pair("metadataText", "true");
+        // At most 4096 records with bounded names/defaults and one short exact match.
+        let (_, bytes) = self
+            .get(url, ReadPhase::Repositories, 4 * 1024 * 1024)
+            .await?;
+        project_catalog(&bytes)
     }
 
     /// Native, current-caller-readable repository names. This grants no source access.
@@ -1421,6 +1509,7 @@ impl Reader {
         SourceIdentity,
         Vec<InputFile>,
         serde_json::Value,
+        bool,
     )> {
         safe_relative(path)?;
         ensure!(
@@ -1440,27 +1529,23 @@ impl Reader {
             .find(|(logical, _, _)| logical == path)
             .ok_or(UnadmittedInput)?;
         let (scenario_file, bytes) = self.input_bytes(entry).await?;
-        let scenario = parse_scenario(&bytes)?;
-        let (mission, robots, scene) = match &scenario {
-            Scenario::WaypointNavigation(s) | Scenario::BodyVelocity(s) => (
-                s.mission_package.as_str(),
-                vec![s.robot_asset.as_str()],
-                Some(s.scene.as_str()),
-            ),
-            Scenario::TrainVelocity(s) => (
-                s.mission_package.as_str(),
-                vec![s.robot_asset.as_str()],
-                None,
-            ),
-            Scenario::VirtualTag(s) => (
-                s.mission_package.as_str(),
-                s.participants
-                    .iter()
-                    .map(|p| p.robot_asset.as_str())
-                    .collect(),
-                Some(s.scene.as_str()),
-            ),
+        let (scenario, launch_contract_compatible) = review_scenario(&bytes)?;
+        let mission = scenario.mission_package.as_str();
+        let robots = if scenario.control.as_deref() == Some("virtual_tag") {
+            scenario
+                .participants
+                .iter()
+                .map(|participant| participant.robot_asset.as_str())
+                .collect::<Vec<_>>()
+        } else {
+            vec![
+                scenario
+                    .robot_asset
+                    .as_deref()
+                    .context("selected model missing")?,
+            ]
         };
+        let scene = scenario.scene.as_deref();
         safe_relative(mission)?;
         let mut packages = robots
             .iter()
@@ -1493,38 +1578,7 @@ impl Reader {
         }
         stages.sort();
         stages.dedup();
-        let contracts: Vec<&str> = match &scenario {
-            Scenario::WaypointNavigation(s) | Scenario::BodyVelocity(s) => {
-                vec![&s.controller_contract]
-            }
-            Scenario::VirtualTag(s) => s
-                .participants
-                .iter()
-                .map(|p| p.controller_contract.as_str())
-                .collect(),
-            Scenario::TrainVelocity(_) => Vec::new(),
-        };
-        let mut extra = Vec::new();
-        for contract in contracts {
-            safe_relative(contract)?;
-            ensure!(
-                contract.ends_with(".rhai"),
-                "controller contract must be Rhai source"
-            );
-            extra.push(
-                wanted
-                    .iter()
-                    .find(|(logical, _, _)| logical == contract)
-                    .ok_or(UnadmittedInput)?
-                    .clone(),
-            );
-        }
         let mut selected = browse_closure(wanted, path, mission, &packages, &stages)?;
-        for file in extra {
-            if !selected.iter().any(|entry| entry.0 == file.0) {
-                selected.push(file);
-            }
-        }
         selected.sort_by(|left, right| left.0.cmp(&right.0));
         let selected = selected
             .into_iter()
@@ -1539,7 +1593,13 @@ impl Reader {
         .await?;
         files.push(scenario_file);
         files.sort_by(|a, b| a.logical_path.cmp(&b.logical_path));
-        Ok((project, library, files, serde_json::to_value(scenario)?))
+        Ok((
+            project,
+            library,
+            files,
+            serde_json::to_value(scenario)?,
+            launch_contract_compatible,
+        ))
     }
 
     pub(crate) async fn source_ancestry(&self, project: &SourceIdentity) -> Result<SourceIdentity> {
@@ -2281,6 +2341,79 @@ mod tests {
             }
         }
         expr(&value).into_bytes()
+    }
+
+    #[test]
+    fn native_project_metadata_is_exact_and_old_or_unmatched_catalogs_fail_closed() {
+        let marker = serde_json::json!({"key":"veoveo.sim.project","text":"true"});
+        let listing = serde_json::json!({"metadataFilter":marker,"repositories":[{
+            "id":"ab".repeat(16),"name":"A readable project","defaultBranch":"workspace",
+            "matchedMetadata":marker}]});
+        let read = |value: &serde_json::Value| project_catalog(&serde_json::to_vec(value).unwrap());
+        let projects = read(&listing).unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].default_branch, "workspace");
+        for replacement in [
+            serde_json::json!("TRUE"),
+            serde_json::json!("true "),
+            serde_json::json!(true),
+            serde_json::Value::Null,
+        ] {
+            let mut changed = listing.clone();
+            changed["repositories"][0]["matchedMetadata"]["text"] = replacement;
+            assert!(read(&changed).is_err());
+        }
+        let mut old = listing.clone();
+        old.as_object_mut().unwrap().remove("metadataFilter");
+        assert!(read(&old).is_err());
+        let mut missing = listing.clone();
+        missing["repositories"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("matchedMetadata");
+        assert!(read(&missing).is_err());
+        let mut wrong = listing.clone();
+        wrong["metadataFilter"]["key"] = "other.project".into();
+        assert!(read(&wrong).is_err());
+        let mut duplicate = listing.clone();
+        duplicate["repositories"]
+            .as_array_mut()
+            .unwrap()
+            .push(listing["repositories"][0].clone());
+        assert!(read(&duplicate).is_err());
+        let empty = serde_json::json!({"metadataFilter":marker,"repositories":[]});
+        assert!(read(&empty).unwrap().is_empty());
+        assert!(read(&serde_json::json!({"repositories":[]})).is_err());
+    }
+
+    #[test]
+    fn readable_rhai_definitions_do_not_require_or_invent_the_current_launch_contract() {
+        let old = br#"let model = "library/models/urdf/robot.urdf"; #{
+            control:"train_velocity", mission_package:"missions/training", robot_asset:model,
+            seed:17,training:#{num_envs:4096,max_iterations:5000,rel_standing_envs:0.20}}"#;
+        let (definition, compatible) = review_scenario(old).unwrap();
+        assert!(!compatible);
+        assert_eq!(
+            definition.robot_asset.as_deref(),
+            Some("library/models/urdf/robot.urdf")
+        );
+        assert!(parse_scenario(old).is_err());
+        let current = std::str::from_utf8(old)
+            .unwrap()
+            .replace("seed:17", "native_task:\"Team-Installed-v0\",seed:17");
+        assert!(review_scenario(current.as_bytes()).unwrap().1);
+        let paired = br#"#{control:"virtual_tag",mission_package:"missions/tag",scene:"court.usda",
+            participants:[#{team:"red",robot_asset:"library/red/urdf/red.urdf"},
+                          #{team:"blue",robot_asset:"library/blue/urdf/blue.urdf"}]}"#;
+        let (definition, compatible) = review_scenario(paired).unwrap();
+        assert!(!compatible);
+        assert_eq!(definition.participants[1].team, "blue");
+        assert!(parse_scenario(paired).is_err());
+        for bytes in [br#"import "/etc/host" as source; #{}"#.as_slice(),
+            br#"#{control:"body_velocity",mission_package:"../private",robot_asset:"model.urdf"}"#,
+            br#"#{control:"train_velocity",mission_package:"missions/training",robot_asset:"model.urdf",training:#{num_envs:true,max_iterations:2}}"#] {
+            assert!(review_scenario(bytes).is_err());
+        }
     }
 
     #[test]

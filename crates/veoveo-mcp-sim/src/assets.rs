@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
 use rmcp::{RoleServer, service::RequestContext};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, time::Duration};
 use tokio::time::Instant;
@@ -253,21 +253,21 @@ use veoveo_mcp_artifact::{
     contract::{ArtifactId, ArtifactState, ReadArtifact},
 };
 
-#[derive(Deserialize)]
-struct Scenario {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Scenario {
     #[serde(default)]
-    scene: Option<String>,
+    pub(crate) scene: Option<String>,
     #[serde(default)]
-    control: Option<String>,
+    pub(crate) control: Option<String>,
     #[serde(default)]
     seed: Option<u64>,
     #[serde(default)]
     training: Option<TrainingBudget>,
     #[serde(default)]
-    robot_asset: Option<String>,
+    pub(crate) robot_asset: Option<String>,
     #[serde(default)]
-    participants: Vec<ScenarioParticipant>,
-    mission_package: String,
+    pub(crate) participants: Vec<ScenarioParticipant>,
+    pub(crate) mission_package: String,
     #[serde(default, alias = "displayName")]
     display_name: Option<String>,
     #[serde(default)]
@@ -277,12 +277,12 @@ struct Scenario {
     #[serde(default)]
     spawn_orientation_wxyz: Option<[f64; 4]>,
 }
-#[derive(Deserialize)]
-struct ScenarioParticipant {
-    team: String,
-    robot_asset: String,
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ScenarioParticipant {
+    pub(crate) team: String,
+    pub(crate) robot_asset: String,
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct TrainingBudget {
     num_envs: u32,
     max_iterations: u64,
@@ -291,7 +291,7 @@ struct TrainingBudget {
     #[serde(default)]
     wheel_vel_penalty_weight: Option<f64>,
 }
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct Acceptance {
     arrival_radius_m: f64,
     #[serde(default)]
@@ -584,28 +584,69 @@ async fn selected(
     let path = crate::runs::recorded_scenario_path(report)
         .context("recorded scenario identity is unavailable")?;
     let project: SourceIdentity = serde_json::from_value(report["inputs"]["project"].clone())?;
-    if crate::definition::authored_path(path) {
-        selected_source(
-            &files,
-            &project,
-            path,
-            report.pointer("/physical/mission/trainingInputs"),
-            projection,
-            participant,
-        )
-        .await
-    } else {
-        let scenario = recorded_context(report, &files, path)?;
-        selected_source_inner(
-            &files,
-            &project,
-            path,
-            report.pointer("/physical/mission/trainingInputs"),
-            projection,
-            participant,
-            Some(scenario),
-        )
-        .await
+    let scenario = recorded_context(report, &files, path)?;
+    selected_source_inner(
+        &files,
+        &project,
+        path,
+        report.pointer("/physical/mission/trainingInputs"),
+        projection,
+        participant,
+        Some(scenario),
+    )
+    .await
+}
+
+/// Read selection data without granting compatibility with the current launch contract.
+pub(crate) fn definition_context(value: &rhai::Dynamic) -> Result<Scenario> {
+    let scenario: Scenario = axionomy_authoring::program::decode(value)?;
+    safe_relative(&scenario.mission_package)?;
+    if let Some(scene) = &scenario.scene {
+        safe_relative(scene)?;
+    }
+    let control = scenario.control.as_deref().unwrap_or("waypoint_navigation");
+    match control {
+        "virtual_tag" => {
+            ensure!(
+                scenario.robot_asset.is_none() && scenario.participants.len() == 2,
+                "paired source must select two participants"
+            );
+            let mut teams = std::collections::BTreeSet::new();
+            for participant in &scenario.participants {
+                ensure!(
+                    matches!(participant.team.as_str(), "red" | "blue")
+                        && teams.insert(&participant.team),
+                    "paired source team is missing or ambiguous"
+                );
+                safe_relative(&participant.robot_asset)?;
+            }
+        }
+        "waypoint_navigation" | "body_velocity" | "train_velocity" => {
+            ensure!(
+                scenario.participants.is_empty(),
+                "ordinary source has no paired participants"
+            );
+            safe_relative(
+                scenario
+                    .robot_asset
+                    .as_deref()
+                    .context("selected model absent")?,
+            )?;
+        }
+        _ => anyhow::bail!("unsupported source control family"),
+    }
+    Ok(scenario)
+}
+
+fn retained_training_setting(native: &Value, group: &str) -> Result<Option<f64>> {
+    let value = native.get(group).and_then(|value| value.get("requested"));
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .map(Some)
+            .context("retained native training setting is not finite numeric data"),
     }
 }
 
@@ -665,8 +706,11 @@ fn recorded_context(report: &Value, files: &[InputFile], path: &str) -> Result<S
                 max_iterations: native["maxIterations"]
                     .as_u64()
                     .context("retained native budget absent")?,
-                rel_standing_envs: None,
-                wheel_vel_penalty_weight: None,
+                rel_standing_envs: retained_training_setting(native, "standingCommandSampling")?,
+                wheel_vel_penalty_weight: retained_training_setting(
+                    native,
+                    "wheelVelocityPenalty",
+                )?,
             })
         })
         .transpose()?;
@@ -749,8 +793,8 @@ async fn selected_source_inner(
     let scenario: Scenario = if let Some(recorded) = recorded {
         recorded
     } else {
-        serde_json::from_value(
-            crate::admission::scenario_projection(&bytes).context(SelectionPhase("scenario"))?,
+        definition_context(
+            &crate::definition::evaluate(&bytes).context(SelectionPhase("scenario"))?,
         )
         .context(SelectionPhase("scenario"))?
     };
@@ -1752,6 +1796,85 @@ mod tests {
         let fresh = tokio::sync::OnceCell::new();
         shared_scene(&fresh, &binding, initialize).await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn historical_training_projection_keeps_only_explicit_native_requested_settings() {
+        let native = serde_json::json!({"standingCommandSampling":{"requested":0.0},
+            "wheelVelocityPenalty":{"requested":-0.01}});
+        assert_eq!(
+            retained_training_setting(&native, "standingCommandSampling").unwrap(),
+            Some(0.0)
+        );
+        assert_eq!(
+            retained_training_setting(&native, "wheelVelocityPenalty").unwrap(),
+            Some(-0.01)
+        );
+        assert_eq!(
+            retained_training_setting(&serde_json::json!({}), "standingCommandSampling").unwrap(),
+            None
+        );
+        assert_eq!(
+            retained_training_setting(
+                &serde_json::json!({"standingCommandSampling":{"requested":null}}),
+                "standingCommandSampling"
+            )
+            .unwrap(),
+            None
+        );
+        assert!(
+            retained_training_setting(
+                &serde_json::json!({"standingCommandSampling":{"requested":true}}),
+                "standingCommandSampling"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn retained_paired_rhai_context_is_independent_of_current_launch_fields_and_metadata() {
+        let mut scenario = input("old", "source", "ab");
+        scenario.logical_path = "scenarios/retained-pair.rhai".into();
+        scenario.source_path = scenario.logical_path.clone();
+        let mut mission = scenario.clone();
+        mission.logical_path = "missions/tag/package.rhai".into();
+        mission.source_path = mission.logical_path.clone();
+        let red = input("red", "urdf/red.urdf", "ab");
+        let blue = input("blue", "urdf/blue.urdf", "ab");
+        let model = |asset: InputFile| crate::admission::SelectedRobot {
+            name: "Retained robot".into(),
+            package_files: vec![asset.clone()],
+            asset,
+            source_manifest: None,
+            manifest_matches_package: false,
+        };
+        let selected = crate::admission::SelectedInputs {
+            scenario: scenario.clone(),
+            mission_name: Some("Original paired definition".into()),
+            mission: mission.clone(),
+            robot: None,
+            participants: BTreeMap::from([
+                ("red".into(), model(red.clone())),
+                ("blue".into(), model(blue.clone())),
+            ]),
+            scene: None,
+        };
+        let mut report = serde_json::json!({"selection":selected});
+        let files = vec![scenario.clone(), mission, red, blue];
+        let context = recorded_context(&report, &files, &scenario.logical_path).unwrap();
+        assert_eq!(context.control.as_deref(), Some("virtual_tag"));
+        assert_eq!(context.participants.len(), 2);
+        assert_eq!(
+            context
+                .participants
+                .iter()
+                .find(|member| member.team == "red")
+                .unwrap()
+                .robot_asset,
+            files[2].logical_path
+        );
+        report["selection"]["participants"]["red"]["asset"]["sha256"] = "ff".repeat(32).into();
+        assert!(recorded_context(&report, &files, &scenario.logical_path).is_err());
     }
 
     #[test]

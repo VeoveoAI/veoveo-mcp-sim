@@ -86,7 +86,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
         .uses(ArtifactPermission::ArtifactsRead.name())
         .uses(ArtifactPermission::ArtifactsWrite.name())
         .tool::<ListProjectsRequest, _, _>(
-            "Browse caller-readable source projects and branches through Repo, then freeze a selected branch and list its simulation definitions. This does not start physics.",
+            "Discover caller-readable repositories explicitly marked by native simulation-project text metadata. Open their actual default or an explicitly selected branch and inspect pinned definitions independently of launch compatibility. This does not start physics.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move {
                 let reader = domain.reader(&context)?;

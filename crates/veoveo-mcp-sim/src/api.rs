@@ -362,6 +362,7 @@ pub struct SourceRunIdentity {
 pub struct ProjectRepository {
     pub repository: RepositoryId,
     pub name: String,
+    pub default_branch: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -382,6 +383,7 @@ pub struct ProjectPin {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectListing {
+    pub default_branch: Option<String>,
     pub repositories: Vec<ProjectRepository>,
     pub branches: Vec<ProjectBranch>,
     pub selected: Option<ProjectPin>,
@@ -400,6 +402,7 @@ pub struct SourceAncestry {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
 #[serde(rename_all = "camelCase")]
 pub struct ScenarioInspection {
+    pub launch_contract_compatible: bool,
     pub source: SourceRunIdentity,
     pub control: String,
     pub selections: BTreeMap<String, VerifiedRunSelection>,

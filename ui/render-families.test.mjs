@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -159,6 +159,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
   const document = { body,getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
   const projectCalls=[];
+  const heldProjectLists=[];
   const heldModelReads=[];
   const heldListingReads=[];
   const nativeChoices=[], nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], historySelectionCallbacks=[], reloads=[], openedReports=[],openedWindows=[],navigations=[], heldRunReads=[], heldScenarioReads=[],heldAssetReads=[],heldDerivedReads=[],readRequests=[];let messageHandler;
@@ -174,17 +175,20 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     const {name}=message.params;calls.push(name);readRequests.push({name,args:message.params.arguments});let value;
     if(name==='list_projects'){
       const args=message.params.arguments;projectCalls.push({name,args});
+      if(deniedDiscovery&&!args.repository){respond({isError:true,content:[{text:'Simulation project discovery is unavailable for this request.'}]});return;}
       if(deniedProject&&args.branch){respond({isError:true,content:[{text:'The selected project is unavailable or not readable for this request.'}]});return;}
-      const repository='ab'.repeat(16), revision=(args.branch==='variation'?(projectContext?'cd':'ef'):(projectContext?'ef':'cd')).repeat(32);
-      if(!args.repository)value={repositories:projectContext?[{repository:'ef'.repeat(16),name:'Unrelated source'},{repository,name:'Team source project'}]:[{repository,name:'Team source project'}],branches:[],scenarios:[]};
-      else if(!args.branch)value={repositories:[],branches:[{name:'main',revision:'ef'.repeat(32)},{name:'variation',revision:'cd'.repeat(32)}],scenarios:[]};
-      else value={repositories:[],branches:[{name:'main'},{name:'variation'}],selected:{repository,revision},scenarios:emptyProject?[]:['scenarios/locomotion.rhai']};
+      const repository='ab'.repeat(16), revision=((args.branch??projectDefault)==='variation'?(projectContext?'cd':'ef'):(projectContext?'ef':'cd')).repeat(32);
+      const branches=[{name:'main',revision:'ef'.repeat(32)},{name:'variation',revision:'cd'.repeat(32)}];
+      if(!branches.some(branch=>branch.name===projectDefault))branches.push({name:projectDefault,revision});
+      if(!args.repository)value={repositories:projectContext?[{repository:'ef'.repeat(16),name:'Unrelated source',defaultBranch:projectDefault},{repository,name:'Team source project',defaultBranch:projectDefault}]:[{repository,name:'Team source project',defaultBranch:projectDefault}],branches:[],scenarios:[]};
+      else value={repositories:[],defaultBranch:projectDefault,branches,selected:{repository,revision},scenarios:emptyProject?[]:['scenarios/locomotion.rhai']};
+      if(holdProjectList&&!args.repository){const held=value;heldProjectLists.push(()=>respond({structuredContent:held,content:[]}));return;}
       respond({structuredContent:value,content:[]});return;
     }
     if(name==='inspect_scenario'){
       const args=message.params.arguments;projectCalls.push({name,args});
       if(deniedDefinition||definitionFailure){respond({isError:true,content:[{text:definitionFailure||'The selected project or simulation source is unavailable or not readable for this request.'}]});return;}
-      value=scenarioData??{source:args,control:projectPairs?'virtual_tag':'body_velocity',selections:projectPairs?{red:assets.selection,blue:{...assets.selection,robot:{...assets.selection.robot,name:'Source Blue robot'}}}:{robot:assets.selection},notices:[],library,ancestry:{mount:'upstream-mission',name:'Original source project',path:'missions/locomotion',viewUri:'/pinned/source/mission'}};
+      value=scenarioData??{source:args,launchContractCompatible:!oldDefinition,control:projectPairs?'virtual_tag':family==='training'?'train_velocity':'body_velocity',selections:projectPairs?{red:assets.selection,blue:{...assets.selection,robot:{...assets.selection.robot,name:'Source Blue robot'}}}:{robot:assets.selection},notices:[],library,ancestry:{mount:'upstream-mission',name:'Original source project',path:'missions/locomotion',viewUri:'/pinned/source/mission'}};
       if(holdScenarioRead){const captured=value;heldScenarioReads.push(()=>respond({structuredContent:captured,content:[]}));return;}
       respond({structuredContent:value,content:[]});return;
     }
@@ -201,7 +205,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
      if(holdDerivedRead){heldDerivedReads.push(()=>respond({structuredContent:page,content:[]}));return;}
      respond({structuredContent:page,content:[]});return;
     }
-    if(name==='list_runs'){value={reports:reportPages?.[message.params.arguments.cursor?'next':'initial']??(projectsFixture?[]:listing||[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}]),nextCursor:reportPages&&!message.params.arguments.cursor?'next-page':null};if(holdListing){const held=value;heldListingReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
+    if(name==='list_runs'){value={reports:reportPages?.[message.params.arguments.cursor?'next':'initial']??(listing||(projectsFixture?[]:[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}])),nextCursor:reportPages&&!message.params.arguments.cursor?'next-page':null};if(holdListing){const held=value;heldListingReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
     else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value={...report,report:message.params.arguments.report};const held=value,failed=reportFailures-->0||reportFailureIds.includes(message.params.arguments.report),reply=()=>respond(failed?{isError:true,content:[{text:'report is unavailable or not readable by the caller; private provider diagnostic'}]}:{structuredContent:held,content:[]});if(holdRunRead){heldRunReads.push(reply);return;}reply();return;}
     else if(name==='inspect_assets'){initialTitles.push(ids.get('inspection').querySelector('h1')?.textContent);if(deniedAssets){respond({isError:true,content:[{text:'Current source unavailable'}]});return;}const requested=message.params.arguments.trial??(family==='game'?defaultRecordingTrial:null),askedReport=message.params.arguments.report;value=family==='game'?{...assets,report:askedReport,trial:requested,video:noTrialMedia||partialTrialMedia&&requested!=='trial-0002'?null:assets.video,reviewUri:'https://sim.example/review/'+askedReport+'?trial='+requested}:{...assets,report:askedReport};if(holdAssetsRead){const held=value;heldAssetReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
     else if(name==='inspect_history'){if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nativeHeads&&family==='game'){const id=message.params.arguments.trial??'trial-0000',row=mission.trials.find(row=>row.trialId===id),point=row.point.run+':'+row.point.step;value={...history,point:message.params.arguments.point??point,recordedPoint:point,ancestors:[...history.ancestors.slice(0,4),point]};}}
@@ -209,8 +213,13 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   }};
   const context = vm.createContext({ document,parent,URL,Intl,console,queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report'+(locationPoint?'?point='+encodeURIComponent(locationPoint):''),assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{close(){},show:(_element,data,_next,onSelect)=>{selectedHistories.push(data);historySelectionCallbacks.push(onSelect)},choose(element,step){nativeChoices.push({element,step})}}} });
   vm.runInContext(script,context);
+  // Most rendering cases request Recent runs explicitly; bare-entry cases
+  // exercise the production Projects default without that host input.
+  if(!ownOrigin&&!bareEntry&&!projectsFixture&&!beforeInitialize.length&&!explicitReport){
+   messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{view:'runs'}}}});
+  }
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report}}}});
-  return {ids,body,calls,nativeChoices,releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
+  return {ids,body,calls,nativeChoices,denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -431,11 +440,11 @@ test('four-trial grid keeps four real projection slots, applies explicit initial
 });
 
 
-test('Projects starts at the selected readable run source and its matching branch with native participant labels',async()=>{
+test('Projects starts at the selected readable project default with native participant labels',async()=>{
  const app=fixture('motion',{ownOrigin:false,projectContext:true,projectPairs:true});await settle();
  app.ids.get('view-projects').onclick();await settle();
  assert.equal(app.ids.get('project-repository').value,'ab'.repeat(16));
- assert.equal(app.ids.get('project-branch').value,'variation');
+ assert.equal(app.ids.get('project-branch').value,'main');
  const text=app.ids.get('project-inspection').textContent;assert.match(text,/Red participant/);assert.match(text,/Blue participant/);
 });
 test('a retained null-physical failure surfaces its literal diagnostic without inventing a launch phase',async()=>{
@@ -531,13 +540,14 @@ test('source inspection result before initialization opens cached Projects defin
 });
 
 test('wrapped source inspection after initialization adopts existing renderer without repeated source reads',async()=>{
- const app=fixture('motion',{ownOrigin:false});await settle();
+ const app=fixture('motion',{ownOrigin:false,bareEntry:true});await settle();
+ const priorInspections=app.projectCalls.filter(call=>call.name==='inspect_scenario').length;
  const data=inspectedDefinition({name:'New pinned definition'});
  app.sendNotification('ui/notifications/tool-result',scenarioResult(data,true));await settle();
  assert.equal(app.ids.get('project-view').hidden,false);
  assert.match(app.ids.get('project-inspection').textContent,/New pinned definition/);
- assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,0);
- assert.deepEqual(app.openedReports,['fixture-report']);
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,priorInspections);
+ assert.deepEqual(app.openedReports,[]);
  // Genuine normal run-completion envelopes retain their existing Recent runs path.
  app.sendNotification('ui/notifications/tool-result',{result:{structuredContent:{metadata:{report:'completed-native-run'}}}});await settle();
  assert.equal(app.ids.get('run-view').hidden,false);assert.equal(app.openedReports.at(-1),'completed-native-run');
@@ -1386,13 +1396,13 @@ test('literal Projects view input opens discovery before or after initialization
 
 test('empty Rhai branch retains exact native Files navigation without another source read or branch scan',async()=>{
  const app=fixture('motion',{ownOrigin:false,projectsFixture:true,emptyProject:true,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}}]});await settle();
- const view=app.ids.get('project-inspection');assert.match(view.textContent,/This revision has no Rhai simulations in scenarios\//);assert.match(view.textContent,/Choose another branch or browse its files/);
+ const view=app.ids.get('project-inspection');assert.match(view.textContent,/This revision has no current simulation entry points in scenarios\//);assert.match(view.textContent,/Choose another branch or browse its files/);
  const files=view.querySelectorAll('button').find(b=>b.textContent==='Browse pinned project files ↗');assert.ok(files);await files.onclick();await settle();
  const links=app.nativeCalls.filter(c=>c.method==='ui/open-link');assert.equal(links.length,1);
  const url=new URL(links[0].params.url,'https://hub.example');assert.equal(url.pathname,'/apps/repo/activity');
  assert.deepEqual(Object.fromEntries(url.searchParams),{view:'files',repository:'ab'.repeat(16),branch:'@'+'cd'.repeat(32),revision:'cd'.repeat(32)});
  assert.equal(app.openedWindows.length,0);assert.ok(!app.calls.includes('inspect_scenario'));assert.ok(!app.calls.includes('run'));
- assert.equal(app.projectCalls.filter(c=>c.name==='list_projects').length,3);
+ assert.equal(app.projectCalls.filter(c=>c.name==='list_projects').length,2);
 });
 
 test('an explicit run input supersedes a bare Projects entry during initialization',async()=>{
@@ -1502,4 +1512,116 @@ test('a single authored survey event opens its exact committed point and origina
  app.chooseNative(0,{step:4,point:app.historyData.ancestors[4]});
  assert.equal(root.querySelector('video').currentTime,7.5);
  assert.match(root.textContent,/step 1500/);
+});
+
+test('bare Simulation entry opens Projects and Recent runs remains an explicit choice', async () => {
+ const app=fixture('motion',{ownOrigin:false,bareEntry:true});
+ await settle();
+ assert.equal(app.ids.get('project-view').hidden,false);
+ assert.equal(app.ids.get('run-view').hidden,true);
+ assert.equal(app.openedReports.length,0);
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,1);
+ app.ids.get('view-runs').onclick();
+ await settle();
+ assert.equal(app.ids.get('project-view').hidden,true);
+ assert.equal(app.openedReports.at(-1),'fixture-report');
+});
+
+test('Projects uses the actual native default branch rather than main or a matching historical run', async () => {
+ const app=fixture('motion',{ownOrigin:false,bareEntry:true,projectsFixture:true,projectContext:true,projectDefault:'workspace'});
+ await settle();
+ assert.equal(app.ids.get('project-branch').value,'workspace');
+ assert.match(app.ids.get('project-branch').textContent,/workspace · default/);
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,1);
+ assert.equal(app.projectCalls.filter(call=>call.name==='list_projects').length,2);
+ app.ids.get('project-branch').value='variation';
+ app.ids.get('project-branch').onchange();
+ await settle();
+ assert.equal(app.ids.get('project-branch').value,'variation');
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').at(-1).args.revision,'cd'.repeat(32));
+});
+
+test('older readable definitions retain source and related evidence while training launch stays disabled', async () => {
+ const source={repository:'ab'.repeat(16),revision:'cd'.repeat(32),scenario:'scenarios/locomotion.rhai'};
+ const app=fixture('training',{ownOrigin:false,bareEntry:true,projectsFixture:true,oldDefinition:true,
+  listing:[{report:'failed-walking-report',createdAt:'2026-11-24T06:00:00Z',outcome:'failed',source}]});
+ await settle();
+ const panel=app.ids.get('project-inspection');
+ assert.match(panel.textContent,/pinned definition is readable/);
+ assert.match(panel.textContent,/does not match the current launch format/);
+ assert.match(panel.textContent,/Ontology/);
+ assert.match(panel.textContent,/failed/);
+ const start=panel.querySelectorAll('button').find(button=>button.textContent==='Start native training');
+ assert.ok(start);
+ assert.equal(start.disabled,true);
+ start.onclick();
+ await settle();
+ assert.ok(!app.calls.includes('run'));
+ assert.equal(app.ids.get('project-view').hidden,false);
+});
+
+test('failed project discovery clears stale selectors without making a no-project claim', async () => {
+ const app=fixture('motion',{ownOrigin:false,bareEntry:true,projectsFixture:true});
+ await settle();
+ assert.ok(app.ids.get('project-repository').children.length);
+ app.denyProjectDiscovery();
+ app.ids.get('refresh').onclick();
+ await settle();
+ for(const id of ['project-repository','project-branch']){
+  assert.equal(app.ids.get(id).children.length,0);
+  assert.equal(app.ids.get(id).disabled,true);
+ }
+ const text=app.ids.get('project-inspection').textContent;
+ assert.match(text,/discovery is unavailable/);
+ assert.doesNotMatch(text,/No readable repositories/);
+});
+
+test('late project discovery cannot replace an explicitly selected recording', async () => {
+ const app=fixture('motion',{ownOrigin:false,bareEntry:true,holdProjectList:true});
+ await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:{report:'explicit-recording'}});
+ await settle();
+ app.releaseProjectLists();
+ await settle();
+ assert.equal(app.ids.get('project-view').hidden,true);
+ assert.equal(app.ids.get('run-view').hidden,false);
+ assert.equal(app.openedReports.at(-1),'explicit-recording');
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,0);
+});
+
+
+test('an explicitly selected empty revision retains native files and readable recorded runs without branch substitution', async () => {
+ const repository='ab'.repeat(16),revision='ef'.repeat(32);
+ const app=fixture('motion',{ownOrigin:false,bareEntry:true,projectsFixture:true,emptyProject:true,
+  listing:[{report:'old-json-run',outcome:'failed',createdAt:'2026-11-24T06:00:00Z',
+   source:{repository,revision,scenario:'scenarios/retained.json'}}]});
+ await settle();
+ app.ids.get('project-branch').value='variation';
+ app.ids.get('project-branch').onchange();
+ await settle();
+ const panel=app.ids.get('project-inspection');
+ assert.equal(app.ids.get('project-branch').value,'variation');
+ assert.match(panel.textContent,/no current simulation entry points/);
+ assert.match(panel.textContent,/Recorded runs at this revision/);
+ assert.match(panel.textContent,/failed/);
+ const files=panel.querySelectorAll('button').find(button=>button.textContent==='Browse pinned project files ↗');
+ assert.ok(files);
+ await files.onclick();
+ await settle();
+ const url=new URL(app.nativeCalls.find(call=>call.method==='ui/open-link').params.url,'https://hub.example');
+ assert.equal(url.searchParams.get('revision'),revision);
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,0);
+});
+
+
+test('an authorized source result after the bare Projects initialization still opens its exact pinned definition', async () => {
+ const app=fixture('motion',{ownOrigin:false,bareEntry:true,projectsFixture:true});
+ await settle();
+ const data=inspectedDefinition();
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(data)});
+ await settle();
+ const panel=app.ids.get('project-inspection');
+ assert.equal(app.ids.get('project-view').hidden,false);
+ assert.match(panel.textContent,new RegExp(data.source.revision.slice(0,12)));
+ assert.equal(app.openedReports.length,0);
 });

@@ -3,7 +3,7 @@ use crate::{
     admission::{Reader, safe_relative},
     api::{
         InspectScenarioRequest, ListProjectsRequest, ProjectBranch, ProjectListing, ProjectPin,
-        ProjectRepository, Revision, ScenarioInspection, SourceAncestry, SourceRunIdentity,
+        Revision, ScenarioInspection, SourceAncestry, SourceRunIdentity,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, time::Duration};
 use tokio::time::Instant;
 use veoveo_hub_sdk::hosting::{ClientContext, ToolError};
 use veoveo_mcp_artifact::client::ArtifactClient;
-use veoveo_mcp_repo::contract::{ActivityRequest, BranchName, ListFilesRequest, RepositoryId};
+use veoveo_mcp_repo::contract::{ActivityRequest, BranchName, RepositoryId};
 
 fn refused() -> ToolError {
     ToolError::Rejected("The selected project or simulation source is unavailable or not readable for this request.".into())
@@ -26,24 +26,18 @@ pub async fn list(
     let client = context.client()?;
     let result = tokio::time::timeout(Duration::from_secs(35), async {
         let mut output = ProjectListing::default();
+        let repositories = reader.project_repositories().await?;
         let Some(repository) = request.repository else {
             ensure!(request.branch.is_none(), "branch requires repository");
-            let listing = client
-                .call(ListFilesRequest::default())
-                .timeout(Duration::from_secs(15))
-                .await?;
-            ensure!(listing.repositories.len() <= 4096, "catalog exceeds bound");
-            for entry in listing.repositories {
-                // Sim's real Lore identities are canonical partition IDs.
-                if let Ok(repository) = entry.id.as_str().to_owned().try_into() {
-                    output.repositories.push(ProjectRepository {
-                        repository,
-                        name: entry.name,
-                    });
-                }
-            }
+            output.repositories = repositories;
             return Ok::<_, anyhow::Error>(output);
         };
+        let default_branch = repositories
+            .into_iter()
+            .find(|entry| entry.repository == repository)
+            .context("selected repository is not a native simulation project")?
+            .default_branch;
+        output.default_branch = Some(default_branch.clone());
         let activity = client
             .call(ActivityRequest {
                 repository: Some(RepositoryId::parse(repository.as_str())?),
@@ -73,23 +67,28 @@ pub async fn list(
                 authored_by_caller: branch.latest.map(|push| push.by.yours),
             });
         }
-        if let Some(branch) = request.branch {
-            BranchName::parse(&branch)?;
-            ensure!(
-                output.branches.iter().any(|entry| entry.name == branch),
-                "branch is not currently readable"
-            );
-            let (source, scenarios) = reader.scenario_paths(&repository, &branch).await?;
-            output.selected = Some(ProjectPin {
-                repository,
-                revision: source.revision,
-            });
-            output.scenarios = scenarios;
-        }
+        let branch = request.branch.unwrap_or(default_branch);
+        BranchName::parse(&branch)?;
+        ensure!(
+            output.branches.iter().any(|entry| entry.name == branch),
+            "branch is not currently readable"
+        );
+        let (source, scenarios) = reader.scenario_paths(&repository, &branch).await?;
+        output.selected = Some(ProjectPin {
+            repository,
+            revision: source.revision,
+        });
+        output.scenarios = scenarios;
+
         Ok(output)
     })
     .await;
-    result.map_err(|_| refused())?.map_err(|_| refused())
+    let unavailable = || {
+        ToolError::Rejected("Simulation project discovery is unavailable for this request. Refresh projects to retry.".into())
+    };
+    result
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())
 }
 
 pub async fn inspect(
@@ -116,7 +115,7 @@ async fn inspect_sources(
     // The unchanged 40-second outer fuse leaves response assembly headroom.
     let deadline = Instant::now() + Duration::from_secs(35);
     safe_relative(&request.scenario)?;
-    let (project, library, files, scenario) = reader
+    let (project, library, files, scenario, launch_contract_compatible) = reader
         .scenario_sources(&request.repository, &request.revision, &request.scenario)
         .await?;
     let control = scenario
@@ -199,6 +198,7 @@ async fn inspect_sources(
         "scenario source differs"
     );
     Ok(ScenarioInspection {
+        launch_contract_compatible,
         source: SourceRunIdentity {
             repository: request.repository,
             revision: request.revision,
