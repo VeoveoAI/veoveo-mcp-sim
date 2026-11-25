@@ -300,6 +300,14 @@ impl Mission {
             "observe",
             (pending.waypoint.as_str().to_owned(), measurement),
         )?;
+        if exchange.units() != Quantity::new(1)
+            || exchange.parameters().get(&path!("physics-steps"))
+                != Some(&Quantity::new(observation.completed_physics_steps))
+        {
+            return Err(MissionError::InvalidObservation(
+                "native observation must retain the actual measured physics steps",
+            ));
+        }
         let rate = exchange.rate().as_str().to_owned();
         let point = self.commit(pending.expected, exchange)?;
         let mut retained = ReportObservation::from(observation);
@@ -401,6 +409,9 @@ impl Mission {
             "halt",
             (ScriptState::new(economy.clone()), operation.to_owned()),
         )?;
+        if exchange.units() != Quantity::new(1) || !exchange.parameters().is_empty() {
+            return Err(MissionError::UnsupportedRequest);
+        }
         let point = self.commit(at, exchange)?;
         self.pending = None;
         Ok(point)
