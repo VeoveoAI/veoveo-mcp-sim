@@ -1,5 +1,5 @@
 // Sim's read-only adapter. Timeline, exchange, quantity and ledger components are native Studio.
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { TimelineTree } from './native/TimelineTree';
 import { branchesOf, lastPart, parsePoint } from './native/packageTree';
@@ -10,7 +10,7 @@ import { QuantityFormats } from './native/Quantity';
 import { RateView } from './native/RateView';
 import type { ViewDocument } from './native/api';
 import type { PackageView, TimelinesView } from './native/packageEngine';
-import { timelineOverview } from './timeline';
+import { observeTimelineTooltip, timelineOverview } from './timeline';
 
 type Evidence = {
   report: string; snapshot: string; snapshotSha256: string; snapshotBytes: number;
@@ -67,6 +67,7 @@ export function TimelineReview({ evidence, choosePoint, onStep, register }: {
   const names = evidence.package.refs.map(ref => ref.name);
   const readableName = (name: string) => names.filter(candidate => lastPart(candidate) === lastPart(name)).length === 1 ? lastPart(name) : name;
   for (const branch of tree.branches) {
+    if (names.includes(branch.title)) branch.title = readableName(branch.title);
     branch.labels = branch.labels?.map(label => label.name ? { ...label, text: readableName(label.name) } : label);
   }
   const compact = timelineOverview(tree.branches);
@@ -99,7 +100,11 @@ export function TimelineReview({ evidence, choosePoint, onStep, register }: {
         <button aria-pressed={!overview} onClick={() => setOverview(false)}>All native segments</button>
       </nav>
       <nav className="timeline-refs" aria-label="Named native timelines">{evidence.package.refs.map(ref => <button key={ref.name} title={ref.name} aria-label={ref.name} onClick={() => { const point = parsePoint(ref.point); pick(point.run, point.step); }}>{readableName(ref.name)}</button>)}</nav>
-      <TimelineTree key={overview ? 'overview' : 'selected'} branches={shown} selection={{ id: selectedBranch, end: head.step, cursor: step }} onSelect={selectNativePoint} label="Retained native Timeline" height={Math.max(130, Math.min(360, 50 + shown.length * 30))} describe={(branch, at) => <><strong>{branch.title}</strong><p>Step {at}</p><code>{overview ? compact.pointAt(branch.id, at) : `${branch.id}:${at}`}</code><p>Open this native point to inspect its exchange.</p></>} />
+      <TimelineTree key={overview ? 'overview' : 'selected'} branches={shown} selection={{ id: selectedBranch, end: head.step, cursor: step }} onSelect={selectNativePoint} label="Retained native Timeline" height={Math.max(130, Math.min(360, 50 + shown.length * 30))} describe={(branch, at) => {
+        const point = overview ? compact.pointAt(branch.id, at) : `${branch.id}:${at}`;
+        const event = point === evidence.ancestors[at] && at > 0 ? doc.frames[at - 1]?.exchange.rate.label : undefined;
+        return <TimelineTooltip name={branch.title} step={at} event={event} />;
+      }} />
       <p className="timeline-help">{overview ? 'Each line joins uninterrupted native segments. Forks, named points and the selected step remain visible. Select a step to inspect its exchange.' : 'Every native segment is shown. Return to Branch overview for the retained timelines and their forks.'}</p>
     </section>
     <nav className="history-controls" aria-label="Timeline steps">
@@ -111,7 +116,18 @@ export function TimelineReview({ evidence, choosePoint, onStep, register }: {
     </nav>
     <details className="recorded-exchanges"><summary>Recorded exchanges · {doc.frames.length}</summary><div className="decision-strip" aria-label="Recorded exchanges">{doc.frames.map((candidate, index) => <button key={index} aria-pressed={step === index + 1} onClick={() => selectStep(index + 1)}><strong>{candidate.exchange.rate.label}</strong><span>Step {index + 1}</span></button>)}</div></details>
     <div className="history-columns"><div><h3>Applied exchange</h3>{frame ? <><code className="literal-rate">{frame.exchange.rate.key}</code><ExchangeView exchange={frame.exchange} assessment={frame.assessment} deltas={frame.receipt.deltas} form="full" recorded /><details><summary>Native exchange and receipt JSON</summary><pre>{JSON.stringify({ exchange: frame.exchange, receipt: frame.receipt }, null, 2)}</pre></details></> : <p>Initial semantic state.</p>}</div><div><h3>Account changes</h3><StateList accounts={current.accounts} before={before?.accounts} /><details open><summary>All balances at this step</summary>{current.accounts.map(account => <div className="history-account" key={account.account.key}><h4>{account.account.label}</h4><AccountView account={account} before={before?.accounts.find(prior => prior.account.key === account.account.key)} /></div>)}</details></div></div>
-    <details><summary>Native snapshot provenance</summary><dl><dt>Snapshot Artifact</dt><dd>{evidence.snapshot}</dd><dt>SHA-256</dt><dd>{evidence.snapshotSha256}</dd><dt>Bytes</dt><dd>{evidence.snapshotBytes}</dd><dt>Producer engine revision</dt><dd>{evidence.producerEngineRevision}</dd><dt>Reader engine revision</dt><dd>{evidence.engineRevision}</dd><dt>Selected semantic point</dt><dd>{evidence.point}</dd><dt>Report’s recorded physical/semantic boundary</dt><dd>{evidence.recordedPoint}</dd></dl></details>
+    <details><summary>Native snapshot provenance</summary><dl><dt>Snapshot Artifact</dt><dd>{evidence.snapshot}</dd><dt>SHA-256</dt><dd>{evidence.snapshotSha256}</dd><dt>Bytes</dt><dd>{evidence.snapshotBytes}</dd><dt>Producer engine revision</dt><dd>{evidence.producerEngineRevision}</dd><dt>Reader engine revision</dt><dd>{evidence.engineRevision}</dd><dt>Selected semantic point</dt><dd>{evidence.ancestors[step]}</dd><dt>Report’s recorded physical/semantic boundary</dt><dd>{evidence.recordedPoint}</dd></dl></details>
     <InspectorDock pinned={pinned} inspect={inspect} onClose={subject => setPinned(values => values.filter(value => subjectKey(value) !== subjectKey(subject)))} />
   </div></InspectionProvider></QuantityFormats.Provider>;
+}
+
+/** Content for the upstream tree's body portal; detailed native IDs remain in provenance. */
+export function TimelineTooltip({ name, step, event }: { name: string; step: number; event?: string }) {
+  const element = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (element.current) return observeTimelineTooltip(element.current, window);
+  });
+  return <div className="sim-timeline-tooltip" ref={element}>
+    <strong>{name}</strong><span>Step {step}</span>{event && <span>{event}</span>}
+  </div>;
 }

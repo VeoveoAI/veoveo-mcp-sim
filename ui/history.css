@@ -18,3 +18,12 @@
 .timeline-refs button { overflow-wrap: anywhere; min-width: 0; }
 .timeline-view-controls button[aria-pressed=true] { border-color: var(--accent); }
 .recorded-exchanges { margin: 12px 0; }
+
+/* Upstream tree tooltips portal to body, outside the native-history subtree. */
+.tree-hover:has(.sim-timeline-tooltip) {
+  box-sizing: border-box; width: max-content; min-width: 0;
+  max-width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px);
+  overflow: auto; overflow-wrap: anywhere; white-space: normal;
+}
+.sim-timeline-tooltip { display: grid; gap: 4px; font-size: 12px; line-height: 1.4; }
+.sim-timeline-tooltip > * { min-width: 0; white-space: normal; overflow-wrap: anywhere; }

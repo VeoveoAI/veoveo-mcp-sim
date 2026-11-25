@@ -72,8 +72,8 @@ async function fullRequest(method,params){
  if(params.name==='inspect_assets'){if(!fullReview.assets)throw Error('Selected source assets are not currently accessible.');return structured(fullReview.assets)}
  if(params.name==='inspect_timeline'){
   if(!fullReview.history)throw Error('The native Timeline did not load for this request.');
-  if(params.arguments.point&&params.arguments.point!==fullReview.history.point){location.assign('/review/'+encodeURIComponent(fullReview.report.report)+'?point='+encodeURIComponent(params.arguments.point)+(fullReview.trial?'&trial='+encodeURIComponent(fullReview.trial):''));throw Error('Opening the selected native point…')}
-  return structured({...fullReview.history,focusStep:fullReview.focusNativeStep??0});
+  if(params.arguments.point&&params.arguments.point!==fullReview.history.point&&(fullReview.semanticOnly||!fullReview.history.ancestors?.includes(params.arguments.point))){location.assign('/review/'+encodeURIComponent(fullReview.report.report)+'?point='+encodeURIComponent(params.arguments.point)+(fullReview.trial?'&trial='+encodeURIComponent(fullReview.trial):''));throw Error('Opening the selected native point…')}
+  return structured({...fullReview.history,focusStep:params.arguments.point?fullReview.history.ancestors?.indexOf(params.arguments.point)??fullReview.focusNativeStep??0:fullReview.focusNativeStep??0});
  }
  throw Error('This read-only review does not start work. Return to Simulation.');
 }
@@ -678,18 +678,34 @@ function historyFor(value){
  const status=node('div',undefined,'history-status'),message=node('span','Reading the retained semantic snapshot…'),retry=node('button',fullReview?'Reload Timeline':'Retry Timeline','history-retry');retry.hidden=true;status.append(message,retry);
  activeHistory={report:value.report,trial:selectedTrial,element,status,message,retry,query:0,point:null};retry.onclick=()=>fullReview?location.reload():loadHistory(value,activeHistory,activeHistory.point);loadHistory(value,activeHistory,requestedPoint);return activeHistory;
 }
+/* interactive-timeline:start */
+async function interactiveTimeline(value,history,point,cached){
+ const read=selected=>tool('inspect_timeline',{report:value.report,point:selected,trial:history.trial});
+ if(!point||fullReview||point===nativePointId(missionFor(value)?.point))return cached??read(point);
+ const contains=data=>{
+  if(!data||data.point!==data.recordedPoint||data.ancestors?.at(-1)!==data.recordedPoint
+   ||data.ancestors.length!==data.document?.frames?.length+1||!data.ancestors.includes(point))return false;
+  try{reportSelection(value,{history:data,input:{trial:history.trial},point},history.trial);return true}catch{return false}
+ };
+ if(contains(history.data))return history.data;
+ if(contains(cached))return cached;
+ try{const enclosing=await read(null);if(contains(enclosing))return enclosing}catch{}
+ return cached??read(point);
+}
+/* interactive-timeline:end */
 async function loadHistory(value,history,point=null){
  const query=++history.query;history.point=point;history.retry.hidden=true;history.message.textContent='Reading the retained semantic snapshot…';
  try{
   const cached=nativeEntry?.report===value.report&&nativeEntry.trial===history.trial&&nativeEntry.history?.point===point?nativeEntry.history:null;
-  const data=cached??await tool('inspect_timeline',{report:value.report,point,trial:history.trial});
+  const data=await interactiveTimeline(value,history,point,cached);
   if(activeHistory!==history||history.query!==query)return;
   let pointChanged=false;
   if(!fullReview&&point){
-   const entry={...nativeEntry,report:value.report,history:data,point:data.point,input:{report:value.report,trial:history.trial,point:data.point}};
+   const focused=data.ancestors?.includes(point)?point:data.point;
+   const entry={...nativeEntry,report:value.report,history:data,point:focused,input:{report:value.report,trial:history.trial,point:focused}};
    const resolved=reportSelection(value,entry,history.trial);
-   if(resolved.trial!==selectedTrial){selectReport(value.report,resolved.trial,data.point,entry);return;}
-   pointChanged=requestedPoint!==data.point;requestedPoint=data.point;nativeEntry={...entry,...resolved};
+   if(resolved.trial!==selectedTrial){selectReport(value.report,resolved.trial,focused,entry);return;}
+   pointChanged=requestedPoint!==focused;requestedPoint=focused;nativeEntry={...entry,...resolved};
    if(nativeEntry.assets)assets=bindPointAssets(value,nativeEntry.assets);
   }
   history.data=data;

@@ -57,3 +57,25 @@ export function timelineOverview(native: TreeBranch[]) {
     },
   };
 }
+
+/** Bound the native body's fixed-position portal after its content has been laid out. */
+export function positionTimelineTooltip(child: HTMLElement, viewport: { innerWidth: number; innerHeight: number }) {
+  const popup = child.closest<HTMLElement>('.tree-hover');
+  if (!popup) return;
+  const client = child.ownerDocument?.documentElement;
+  const width = Math.min(viewport.innerWidth, client?.clientWidth || viewport.innerWidth);
+  const height = Math.min(viewport.innerHeight, client?.clientHeight || viewport.innerHeight);
+  popup.style.maxWidth = `${Math.max(0, Math.min(320, width - 16))}px`;
+  popup.style.maxHeight = `${Math.max(0, height - 16)}px`;
+  const box = popup.getBoundingClientRect();
+  popup.style.left = `${Math.max(8, Math.min(box.left, width - box.width - 8))}px`;
+  popup.style.top = `${Math.max(8, Math.min(box.top, height - box.height - 8))}px`;
+}
+
+/** Keep the open body portal within its own viewport; the caller disposes the listener. */
+export function observeTimelineTooltip(child: HTMLElement, viewport: Window) {
+  const place = () => positionTimelineTooltip(child, viewport);
+  place();
+  viewport.addEventListener('resize', place);
+  return () => viewport.removeEventListener('resize', place);
+}

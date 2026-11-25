@@ -171,6 +171,7 @@ pub(crate) async fn inspect_review(
                 },
                 point,
                 bytes.len(),
+                ProjectionExtent::RecordedIfAncestor,
             )?;
             Ok(ReviewHistory {
                 history,
@@ -432,7 +433,14 @@ fn project_heads(
         .enumerate()
         .map(|(index, bound)| {
             let point = bound.recorded;
-            match project_engine(&engine, report, bound, point, bytes.len()) {
+            match project_engine(
+                &engine,
+                report,
+                bound,
+                point,
+                bytes.len(),
+                ProjectionExtent::Selected,
+            ) {
                 Ok(history) => Some(history),
                 Err(_) => {
                     log_history_failure(
@@ -500,7 +508,20 @@ fn project(
     bytes: &[u8],
 ) -> anyhow::Result<RunTimeline> {
     let engine = Engine::new(Store::from_bytes(bytes)?)?;
-    project_engine(&engine, report, bound, point, bytes.len())
+    project_engine(
+        &engine,
+        report,
+        bound,
+        point,
+        bytes.len(),
+        ProjectionExtent::Selected,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum ProjectionExtent {
+    Selected,
+    RecordedIfAncestor,
 }
 
 fn project_engine(
@@ -509,6 +530,7 @@ fn project_engine(
     bound: SnapshotBinding,
     point: Point,
     snapshot_bytes: usize,
+    extent: ProjectionExtent,
 ) -> anyhow::Result<RunTimeline> {
     let SnapshotBinding {
         snapshot,
@@ -542,6 +564,16 @@ fn project_engine(
         belongs,
         "selected point is not in this native package history"
     );
+    let point = if matches!(extent, ProjectionExtent::RecordedIfAncestor)
+        && point.step <= recorded.step
+        && engine
+            .ancestor(recorded, point.step)
+            .is_ok_and(|at| at == point)
+    {
+        recorded
+    } else {
+        point
+    };
     let document = engine.draw(point)?;
     anyhow::ensure!(
         document.frames.len() == point.step as usize,
@@ -831,6 +863,41 @@ mod tests {
             projected.document["frames"][0]["exchange"]
         );
         assert_eq!(alternate.recorded_point, projected.point);
+        let exact = project(
+            artifact,
+            test_binding(artifact, crate::admission::digest(&bytes), extended),
+            final_point,
+            &bytes,
+        )
+        .unwrap();
+        assert_eq!(exact.document["frames"].as_array().unwrap().len(), 1);
+        assert_eq!(exact.ancestors.last(), Some(&exact.point));
+        let reader = Engine::new(Store::from_bytes(&bytes).unwrap()).unwrap();
+        let interactive = project_engine(
+            &reader,
+            artifact,
+            test_binding(artifact, crate::admission::digest(&bytes), extended),
+            final_point,
+            bytes.len(),
+            ProjectionExtent::RecordedIfAncestor,
+        )
+        .unwrap();
+        assert_eq!(interactive.document["frames"].as_array().unwrap().len(), 2);
+        assert_eq!(interactive.ancestors[1], exact.point);
+        assert_eq!(interactive.point, interactive.recorded_point);
+        let unrelated = project_engine(
+            &reader,
+            artifact,
+            test_binding(artifact, crate::admission::digest(&bytes), final_point),
+            alternative,
+            bytes.len(),
+            ProjectionExtent::RecordedIfAncestor,
+        )
+        .unwrap();
+        assert_eq!(unrelated.point, alternate.point);
+        assert_eq!(unrelated.document, alternate.document);
+        assert_ne!(unrelated.point, unrelated.recorded_point);
+
         // All four shared-engine results must equal independent native store reads.
         // Different balances/exchange counts and a later repeated read must not
         // inherit the last reached state from another head.
@@ -1011,6 +1078,29 @@ mod tests {
                 head.step as usize
             );
             assert_eq!(projected.ancestors.len(), head.step as usize + 1);
+            if head.step > 6 {
+                let reader = Engine::new(Store::from_bytes(&bytes).unwrap()).unwrap();
+                let selected = reader.ancestor(head, head.step - 6).unwrap();
+                let exact =
+                    project(artifact, binding(&document).unwrap(), selected, &bytes).unwrap();
+                assert_eq!(
+                    exact.document["frames"].as_array().unwrap().len(),
+                    selected.step as usize
+                );
+                let interactive = project_engine(
+                    &reader,
+                    artifact,
+                    binding(&document).unwrap(),
+                    selected,
+                    bytes.len(),
+                    ProjectionExtent::RecordedIfAncestor,
+                )
+                .unwrap();
+                assert_eq!(interactive.ancestors, projected.ancestors);
+                assert_eq!(interactive.document, projected.document);
+                assert_eq!(interactive.ancestors[selected.step as usize], exact.point);
+            }
+
             assert!(
                 !projected.timelines["segments"]
                     .as_array()

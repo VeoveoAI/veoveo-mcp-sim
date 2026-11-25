@@ -1724,3 +1724,25 @@ bytes, digest, package and ancestors. The projection records producerEngineRevis
 and the actual reader engineRevision separately. Unknown producers fail closed.
 This read-only allowance changes neither execution/replay guards nor a retained
 record; actual old snapshots must pass native inspection qualification before release.
+
+
+### Selected Timeline points and compact inspection
+
+The exact-point `inspect_timeline` tool retains its document and ancestors through
+the requested point. Interactive review can project the recorded head only when
+the native engine proves that the selected point is its ancestor. Its explicit
+focusNativeStep preserves the selection within that complete document. The Hub
+App can request that known head and must verify the exact selected ancestor before
+using its complete extent. The UI shows the real recorded denominator and can
+inspect Next/End within the loaded document.
+A speculative or unrelated native branch retains its own actual endpoint; its
+mere presence in the snapshot never attaches the recorded head or movie to it.
+
+Timeline hover/focus inspection shows a short unambiguous native name, its step
+and an available recorded event label. Native IDs stay in the existing point
+provenance. The upstream tree remains unmodified. Its describe callback renders
+a compact child in the native React body portal; scoped portal styles wrap long
+authored labels and bound width/height, and the child clamps the native popup's
+actual rendered rectangle to the viewport. This applies on keyboard focus and
+pointer hover, including the native tree's own scrolling. Viewport resize updates
+the open portal without requiring another hover; unmount removes its listener.

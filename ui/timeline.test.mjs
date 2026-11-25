@@ -30,10 +30,10 @@ function load(file) {
   return module.exports;
 }
 const root = path.dirname(fileURLToPath(import.meta.url));
-const { timelineOverview } = load(path.join(root, 'timeline.ts'));
+const { timelineOverview, positionTimelineTooltip, observeTimelineTooltip } = load(path.join(root, 'timeline.ts'));
 const { branchesOf, parsePoint } = load(path.join(root, 'native/packageTree.ts'));
 const { layoutTree, pathOf } = load(path.join(root, 'native/TimelineTree.tsx'));
-const { TimelineReview } = load(path.join(root, 'history.tsx'));
+const { TimelineReview, TimelineTooltip } = load(path.join(root, 'history.tsx'));
 const branch = (id, first, last, parent) => ({ id, first, last, title: id, ...(parent ? { parent } : {}) });
 
 test('only uninterrupted native continuations join, and every drawn boundary resolves canonically', () => {
@@ -121,4 +121,50 @@ test('actual retained four-trial native tree condenses without losing any ancest
   const head = parsePoint(fixture.point);
   const laid = layoutTree(overview.branches, { id: overview.laneOf.get(head.run), end: head.step, cursor: 67 });
   assert.ok(laid.height < 260, 'all named trials fit as readable full-size native lines');
+});
+
+
+test('compact native portal tooltip contains only readable selection and available authored event', () => {
+  const html = renderToStaticMarkup(React.createElement(TimelineTooltip, { name: 'trial-0003', step: 67, event: 'Blue tag missed' }));
+  assert.match(html, /trial-0003/); assert.match(html, /Step 67/); assert.match(html, /Blue tag missed/);
+  assert.doesNotMatch(html, /<code|run-|live\/|Open this native point/);
+  const long = renderToStaticMarkup(React.createElement(TimelineTooltip, { name: '<script>authored label</script>'.repeat(20), step: 0 }));
+  assert.doesNotMatch(long, /<script>/); assert.match(long, /&lt;script&gt;/);
+});
+
+test('positioning the actual native body portal clamps all viewport edges without changing its source', () => {
+  const popup = { style: {}, getBoundingClientRect: () => ({ left: -30, top: 740, width: 290, height: 80 }) };
+  const child = { closest: selector => { assert.equal(selector, '.tree-hover'); return popup; } };
+  positionTimelineTooltip(child, { innerWidth: 320, innerHeight: 768 });
+  assert.deepEqual(popup.style, { maxWidth: '304px', maxHeight: '752px', left: '8px', top: '680px' });
+  popup.getBoundingClientRect = () => ({ left: 1100, top: -40, width: 300, height: 80 });
+  positionTimelineTooltip(child, { innerWidth: 1197, innerHeight: 800 });
+  assert.deepEqual(popup.style, { maxWidth: '320px', maxHeight: '784px', left: '889px', top: '8px' });
+  const css = fs.readFileSync(path.join(root, 'history.css'), 'utf8');
+  assert.match(css, /\.tree-hover:has\(\.sim-timeline-tooltip\)/);
+  assert.match(css, /overflow-wrap: anywhere/); assert.match(css, /calc\(100vw - 16px\)/);
+});
+
+test('actual full recorded head supports intermediate focus with Next and End still available', { skip: !process.env.SIM_BATCH_HISTORY_MAP_JSON }, () => {
+  const data = JSON.parse(fs.readFileSync(process.env.SIM_BATCH_HISTORY_MAP_JSON, 'utf8')).history;
+  const html = renderToStaticMarkup(React.createElement(TimelineReview, { evidence: { ...data, timelines: data.histories, producerEngineRevision: data.engineRevision, focusStep: 67 }, choosePoint() {}, register() {} }));
+  assert.match(html, /Selected step 67 of 73/);
+  assert.match(html, /<button>Next<\/button>/); assert.match(html, /<button>End<\/button>/);
+});
+
+
+test('an open native portal responds to resize without hover rerender and removes its listener', () => {
+  const listeners = new Map();
+  const viewport = { innerWidth: 1197, innerHeight: 800,
+    addEventListener: (name, callback) => listeners.set(name, callback),
+    removeEventListener: (name, callback) => { assert.equal(listeners.get(name), callback); listeners.delete(name); } };
+  const popup = { style: {}, getBoundingClientRect: () => ({ left: 1000, top: 700, width: 200, height: 80 }) };
+  const child = { ownerDocument: { documentElement: { clientWidth: 1000, clientHeight: 780 } }, closest: () => popup };
+  const cleanup = observeTimelineTooltip(child, viewport);
+  assert.equal(popup.style.left, '792px'); assert.equal(popup.style.top, '692px');
+  viewport.innerWidth = 320; viewport.innerHeight = 500;
+  listeners.get('resize')();
+  assert.equal(popup.style.left, '112px'); assert.equal(popup.style.top, '412px');
+  assert.equal(popup.style.maxWidth, '304px');
+  cleanup(); assert.equal(listeners.size, 0);
 });

@@ -134,3 +134,46 @@ test('malformed history and explicit input point mismatch cannot degrade into a 
  assert.equal(context.runResultSelection({isError:true,structuredContent:data}),null);
  assert.equal(context.runResultSelection({structuredContent:data}).point,point);
 });
+
+
+function enclosingFixture({ unrelated = false, denied = false, wrongSnapshot = false } = {}) {
+  const { context, navigations } = fixture();
+  vm.runInContext(block('result-context') + block('interactive-timeline'), context);
+  context.fullReview = null;
+  const point = 'run-' + 'a'.repeat(32) + ':2', head = 'run-' + 'b'.repeat(32) + ':3';
+  const value = { report: 'authorized-report', document: { outputs: { semanticSnapshot: { artifact: 'snapshot', sha256: 'digest' } }, physical: { mission: { point: { run: 'run-' + 'b'.repeat(32), step: 3 } } } } };
+  const exact = { report: value.report, snapshot: 'snapshot', snapshotSha256: 'digest', point, recordedPoint: head, ancestors: ['root:0', 'root:1', point], document: { frames: [1, 2] } };
+  const complete = { ...exact, point: head, snapshot: wrongSnapshot ? 'another-snapshot' : 'snapshot', ancestors: ['root:0', 'root:1', unrelated ? 'other:2' : point, head], document: { frames: [1, 2, 3] } };
+  const reads = [];
+  context.missionFor = () => value.document.physical.mission;
+  context.tool = async (_name, args) => { reads.push(args.point); if (args.point === null) { if (denied) throw Error('synthetic denied head'); return complete; } return exact; };
+  return { context, value, point, head, exact, complete, reads, navigations };
+}
+
+test('App reads the known complete head and preserves the exact intermediate ancestor as focus', async () => {
+  const app = enclosingFixture();
+  const data = await app.context.interactiveTimeline(app.value, { trial: null }, app.point, null);
+  assert.equal(data, app.complete); assert.deepEqual(app.reads, [null]);
+  assert.equal(data.ancestors.indexOf(app.point), 2); assert.equal(data.document.frames.length, 3);
+  const reused = await app.context.interactiveTimeline(app.value, { trial: null, data }, app.point, null);
+  assert.equal(reused, data); assert.deepEqual(app.reads, [null]);
+});
+
+test('unrelated, denied or mismatched enclosing heads preserve exact-point inspection without false ancestry', async () => {
+  for (const options of [{ unrelated: true }, { denied: true }, { wrongSnapshot: true }]) {
+    const app = enclosingFixture(options);
+    assert.equal(await app.context.interactiveTimeline(app.value, { trial: null }, app.point, null), app.exact);
+    assert.deepEqual(app.reads, [null, app.point]);
+    assert.equal(app.exact.document.frames.length, 2);
+  }
+});
+
+test('own-origin interactive head focuses an actual ancestor, while a semantic-only branch keeps native navigation', async () => {
+  const point = 'run-' + 'a'.repeat(32) + ':2', head = 'run-' + 'b'.repeat(32) + ':3';
+  const app = fixture({ focusNativeStep: 2, history: { point: head, recordedPoint: head, ancestors: ['root:0', 'root:1', point, head], document: { frames: [1, 2, 3] } } });
+  assert.equal((await app.context.tool('inspect_timeline', { report: 'authorized-report', point })).focusStep, 2);
+  assert.deepEqual(app.navigations, []);
+  app.fullReview.semanticOnly = true;
+  await assert.rejects(app.context.tool('inspect_timeline', { report: 'authorized-report', point }), /Opening the selected native point/);
+  assert.equal(app.navigations.length, 1);
+});
