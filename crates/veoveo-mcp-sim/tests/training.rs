@@ -20,6 +20,7 @@ fn setup_weight(wheel: Option<f64>) -> TrainingMission {
         Store::memory().unwrap(),
         InvocationId(uuid::Uuid::new_v4()),
         TrainingSpec {
+            native_task: "Fixture-Installed-v0".into(),
             input_root: "/private/job/inputs".into(),
             robot_asset_path: if wheel.is_some() {
                 "/private/job/inputs/library/robots/unitree/go2w_description/urdf/go2w_description.urdf".into()

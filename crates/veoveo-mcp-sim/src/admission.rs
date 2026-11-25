@@ -512,6 +512,8 @@ struct WorldScenario {
     scene: String,
     mission_package: String,
     robot_asset: String,
+    native_task: String,
+    controller_contract: String,
     robot_prim: String,
     spawn_position_m: [f64; 3],
     spawn_orientation_wxyz: [f64; 4],
@@ -542,6 +544,8 @@ struct PairScenario {
 struct SourceParticipant {
     team: String,
     robot_asset: String,
+    native_task: String,
+    controller_contract: String,
     robot_prim: String,
     spawn_prim: String,
 }
@@ -558,6 +562,7 @@ pub struct PairPhysical {
 struct TrainingScenario {
     mission_package: String,
     robot_asset: String,
+    native_task: String,
     seed: u64,
     training: TrainingBudget,
 }
@@ -593,6 +598,58 @@ pub struct Materialized {
     pub mission_package: PathBuf,
     pub max_physics_steps_per_request: u64,
 }
+fn read_controller_contract(
+    root: &Path,
+    files: &[InputFile],
+    path: &str,
+    checkpoint: &Digest,
+    native_task: &str,
+) -> Result<ControllerContract> {
+    safe_relative(path)?;
+    ensure!(
+        path.ends_with(".rhai"),
+        "controller contract must be pinned Rhai source"
+    );
+    let selected = selected_file(root, files, path)?;
+    let file = files
+        .iter()
+        .find(|file| file.logical_path == path)
+        .ok_or(UnadmittedInput)?;
+    ensure!(
+        file.size <= crate::definition::MAX_BYTES as u64,
+        "controller contract exceeds source bound"
+    );
+    use std::io::Read as _;
+    ensure!(
+        std::fs::symlink_metadata(&selected)?.is_file()
+            && selected.canonicalize()?.starts_with(root.canonicalize()?),
+        "controller contract is outside its private input root"
+    );
+    let mut bytes = Vec::new();
+    std::fs::File::open(selected)?
+        .take(crate::definition::MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == file.size && digest(&bytes) == file.sha256,
+        "controller contract bytes differ from admitted source"
+    );
+    let value = crate::definition::evaluate(&bytes)?;
+    let contract: ControllerContract = axionomy_authoring::program::decode(&value)?;
+    ensure!(
+        contract.native_task == native_task,
+        "controller contract names a different native task"
+    );
+    ensure!(
+        &contract.checkpoint_sha256 == checkpoint,
+        "controller contract differs from selected checkpoint"
+    );
+    ensure!(
+        (1..=4096).contains(&contract.observation_count) && contract.interface.is_object(),
+        "controller interface must contain bounded native policy semantics"
+    );
+    Ok(contract)
+}
+
 fn parse_scenario(bytes: &[u8]) -> Result<Scenario> {
     let value = crate::definition::evaluate(bytes)?;
     let mut map = value
@@ -606,13 +663,43 @@ fn parse_scenario(bytes: &[u8]) -> Result<Scenario> {
         .context("scenario control must be text")?;
     let body = rhai::Dynamic::from_map(map);
     use axionomy_authoring::program::decode;
-    match mode.as_str() {
+    let scenario: Result<Scenario> = match mode.as_str() {
         "waypoint_navigation" => Ok(Scenario::WaypointNavigation(decode(&body)?)),
         "body_velocity" => Ok(Scenario::BodyVelocity(decode(&body)?)),
         "train_velocity" => Ok(Scenario::TrainVelocity(decode(&body)?)),
         "virtual_tag" => Ok(Scenario::VirtualTag(decode(&body)?)),
         _ => anyhow::bail!("unsupported ordinary simulation control capability"),
+    };
+    let scenario: Scenario = scenario?;
+    let tasks: Vec<(&str, Option<&str>)> = match &scenario {
+        Scenario::WaypointNavigation(s) | Scenario::BodyVelocity(s) => {
+            vec![(&s.native_task, Some(&s.controller_contract))]
+        }
+        Scenario::TrainVelocity(s) => vec![(&s.native_task, None)],
+        Scenario::VirtualTag(s) => s
+            .participants
+            .iter()
+            .map(|p| (p.native_task.as_str(), Some(p.controller_contract.as_str())))
+            .collect(),
+    };
+    for (task, contract) in tasks {
+        ensure!(
+            !task.is_empty()
+                && task.len() <= 169
+                && task
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+            "an installed Robot Lab Gym task identifier is required"
+        );
+        if let Some(path) = contract {
+            safe_relative(path)?;
+            ensure!(
+                path.ends_with(".rhai"),
+                "controller contract must be pinned Rhai source"
+            );
+        }
     }
+    Ok(scenario)
 }
 
 fn admit_training_features(
@@ -1329,7 +1416,39 @@ impl Reader {
         }
         stages.sort();
         stages.dedup();
-        let selected = browse_closure(wanted, path, mission, &packages, &stages)?;
+        let contracts: Vec<&str> = match &scenario {
+            Scenario::WaypointNavigation(s) | Scenario::BodyVelocity(s) => {
+                vec![&s.controller_contract]
+            }
+            Scenario::VirtualTag(s) => s
+                .participants
+                .iter()
+                .map(|p| p.controller_contract.as_str())
+                .collect(),
+            Scenario::TrainVelocity(_) => Vec::new(),
+        };
+        let mut extra = Vec::new();
+        for contract in contracts {
+            safe_relative(contract)?;
+            ensure!(
+                contract.ends_with(".rhai"),
+                "controller contract must be Rhai source"
+            );
+            extra.push(
+                wanted
+                    .iter()
+                    .find(|(logical, _, _)| logical == contract)
+                    .ok_or(UnadmittedInput)?
+                    .clone(),
+            );
+        }
+        let mut selected = browse_closure(wanted, path, mission, &packages, &stages)?;
+        for file in extra {
+            if !selected.iter().any(|entry| entry.0 == file.0) {
+                selected.push(file);
+            }
+        }
+        selected.sort_by(|left, right| left.0.cmp(&right.0));
         let selected = selected
             .into_iter()
             .filter(|wanted| wanted.0 != path)
@@ -1557,6 +1676,18 @@ impl Reader {
                     |source: &SourceParticipant, checkpoint| -> Result<PairParticipantSpec> {
                         Ok(PairParticipantSpec {
                             robot_asset_path: selected_file(root, &files, &source.robot_asset)?,
+                            native_task: source.native_task.clone(),
+                            controller_contract: read_controller_contract(
+                                root,
+                                &files,
+                                &source.controller_contract,
+                                if source.team == "red" {
+                                    &requested.red.controller_sha256
+                                } else {
+                                    &requested.blue.controller_sha256
+                                },
+                                &source.native_task,
+                            )?,
                             controller_checkpoint_path: checkpoint,
                             robot_prim: source.robot_prim.clone(),
                             spawn_prim: source.spawn_prim.clone(),
@@ -1620,6 +1751,7 @@ impl Reader {
                 (
                     PhysicalSpec::Training(TrainingSpec {
                         robot_asset_path: asset,
+                        native_task: scenario.native_task,
                         input_root: root.to_owned(),
                         seed: scenario.seed,
                         num_envs: scenario.training.num_envs,
@@ -1686,6 +1818,14 @@ impl Reader {
                         stage_path: selected_file(root, &files, &scenario.scene)?,
                         robot_prim: scenario.robot_prim,
                         robot_asset_path: selected_file(root, &files, &scenario.robot_asset)?,
+                        native_task: scenario.native_task.clone(),
+                        controller_contract: read_controller_contract(
+                            root,
+                            &files,
+                            &scenario.controller_contract,
+                            sha,
+                            &scenario.native_task,
+                        )?,
                         spawn_position_m: scenario.spawn_position_m,
                         spawn_orientation_wxyz: scenario.spawn_orientation_wxyz,
                         waypoints: scenario.waypoints,
@@ -2055,13 +2195,101 @@ mod tests {
                 _ => value.to_string(),
             }
         }
-        expr(value).into_bytes()
+        let mut value = value.clone();
+        if let Some(source) = value.as_object_mut() {
+            let training =
+                source.get("control").and_then(|value| value.as_str()) == Some("train_velocity");
+            if source.contains_key("robot_asset") {
+                source.insert("native_task".into(), "Fixture-Installed-v0".into());
+                if !training {
+                    source.insert(
+                        "controller_contract".into(),
+                        "controllers/fixture.rhai".into(),
+                    );
+                }
+            }
+            if let Some(serde_json::Value::Array(participants)) = source.get_mut("participants") {
+                for participant in participants {
+                    let member = participant.as_object_mut().unwrap();
+                    member.insert("native_task".into(), "Fixture-Installed-v0".into());
+                    member.insert(
+                        "controller_contract".into(),
+                        "controllers/fixture.rhai".into(),
+                    );
+                }
+            }
+        }
+        expr(&value).into_bytes()
+    }
+
+    #[test]
+    fn controller_contract_uses_exact_admitted_rhai_bytes_and_checkpoint_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let path = "controller.rhai";
+        let expected: Digest = "ab".repeat(32).try_into().unwrap();
+        let body = format!(
+            r#"let joint = "left_joint"; #{{
+            native_task: "Team-Installed-v0", checkpoint_sha256: "{}", observation_count: 9,
+            interface: #{{policy: [#{{name: "joint_pos", config: #{{joint_names: [joint]}}}}]}}
+        }}"#,
+            expected.as_str()
+        );
+        std::fs::write(root.join(path), &body).unwrap();
+        let files = vec![InputFile {
+            logical_path: path.into(),
+            source: stage_test_source("ab", "cd", "/"),
+            source_path: path.into(),
+            address: "native-pinned-file".into(),
+            sha256: digest(body.as_bytes()),
+            size: body.len() as u64,
+        }];
+        let contract =
+            read_controller_contract(root, &files, path, &expected, "Team-Installed-v0").unwrap();
+        assert_eq!(
+            contract.interface["policy"][0]["config"]["joint_names"][0],
+            "left_joint"
+        );
+        assert_eq!(contract.observation_count, 9);
+        assert!(
+            read_controller_contract(root, &files, path, &expected, "Other-Installed-v0").is_err()
+        );
+        let other: Digest = "cd".repeat(32).try_into().unwrap();
+        assert!(read_controller_contract(root, &files, path, &other, "Team-Installed-v0").is_err());
+        assert!(read_controller_contract(root, &[], path, &expected, "Team-Installed-v0").is_err());
+        std::fs::write(root.join(path), body.replace("left_joint", "other_joint")).unwrap();
+        assert!(
+            read_controller_contract(root, &files, path, &expected, "Team-Installed-v0").is_err()
+        );
+    }
+
+    #[test]
+    fn controller_contract_source_is_confined_and_native_task_is_data_not_an_import() {
+        let source = br#"#{control:"train_velocity", mission_package:"missions/training",
+            native_task:"Team-Installed-v0", robot_asset:"library/model/urdf/model.urdf",
+            seed:17, training:#{num_envs:1,max_iterations:2}}"#;
+        assert!(parse_scenario(source).is_ok());
+        for task in [
+            "project.python:Environment",
+            "../native",
+            "https://native.invalid",
+        ] {
+            let changed = std::str::from_utf8(source)
+                .unwrap()
+                .replace("Team-Installed-v0", task);
+            assert!(parse_scenario(changed.as_bytes()).is_err());
+        }
+        let missing = std::str::from_utf8(source)
+            .unwrap()
+            .replace("native_task:\"Team-Installed-v0\",", "");
+        assert!(parse_scenario(missing.as_bytes()).is_err());
+        assert!(crate::definition::evaluate(br#"import "../producer" as source; #{}"#).is_err());
     }
 
     #[test]
     fn unsupported_wheel_source_is_inspectable_but_refused_before_task_materialization() {
         let source = br#"#{control:"train_velocity", mission_package:"missions/training",
-            robot_asset:"library/robots/unitree/go2w_description/urdf/go2w_description.urdf",
+            robot_asset:"library/robots/unitree/go2w_description/urdf/go2w_description.urdf", native_task:"Fixture-Installed-v0",
             seed:17, training:#{num_envs:4096,max_iterations:2,rel_standing_envs:0.20,
                 wheel_vel_penalty_weight:-0.01}}"#;
         let mut worker: crate::facts::WorkerIdentity = serde_json::from_value(serde_json::json!({
@@ -2105,7 +2333,7 @@ mod tests {
             let width = 2048 * 2;
             let updates = 25 * 200;
             #{ control: "train_velocity", mission_package: "missions/training",
-               robot_asset: "library/robots/unitree/go2w_description/urdf/go2w_description.urdf",
+               robot_asset: "library/robots/unitree/go2w_description/urdf/go2w_description.urdf", native_task:"Fixture-Installed-v0",
                seed: 17, training: #{num_envs: width, max_iterations: updates,
                    rel_standing_envs: 1.0 / 5.0, wheel_vel_penalty_weight: -1.0 / 100.0} }
         "#;
@@ -2154,7 +2382,7 @@ mod tests {
     #[test]
     fn authored_training_probability_remains_in_the_ordinary_selected_scenario() {
         let bytes = authored_fixture(&serde_json::json!({"control":"train_velocity",
-            "mission_package":"missions/training","robot_asset":"library/robots/unitree/a1_description/urdf/a1.urdf",
+            "mission_package":"missions/training","robot_asset":"library/robots/unitree/a1_description/urdf/a1.urdf", "native_task":"Fixture-Installed-v0",
             "seed":17,"training":{"num_envs":4096,"max_iterations":5000,"rel_standing_envs":0.20}}));
         let Scenario::TrainVelocity(selected) = parse_scenario(&bytes).unwrap() else {
             panic!("ordinary native training expected")
@@ -2173,7 +2401,7 @@ mod tests {
 
     #[test]
     fn ordinary_wheel_penalty_source_keeps_native_budget_and_rejects_a_reward_map() {
-        let source = serde_json::json!({"control":"train_velocity","mission_package":"missions/training","robot_asset":"library/robots/unitree/go2w_description/urdf/go2w_description.urdf","seed":17,"training":{"num_envs":4096,"max_iterations":5000,"rel_standing_envs":0.20,"wheel_vel_penalty_weight":-0.01}});
+        let source = serde_json::json!({"control":"train_velocity","mission_package":"missions/training","robot_asset":"library/robots/unitree/go2w_description/urdf/go2w_description.urdf", "native_task":"Fixture-Installed-v0","seed":17,"training":{"num_envs":4096,"max_iterations":5000,"rel_standing_envs":0.20,"wheel_vel_penalty_weight":-0.01}});
         let Scenario::TrainVelocity(selected) = parse_scenario(&authored_fixture(&source)).unwrap()
         else {
             panic!("ordinary native training expected")
@@ -2853,7 +3081,7 @@ mod tests {
                 )
             })
             .collect();
-        let Scenario::TrainVelocity(training)=parse_scenario(br#"#{"control": "train_velocity", "robot_asset": "library/robots/unitree/go2w_description/urdf/go2w.urdf", "mission_package": "missions/training", "seed": 17, "training": #{"num_envs": 256, "max_iterations": 25}}"#).unwrap() else {panic!("training fixture")};
+        let Scenario::TrainVelocity(training)=parse_scenario(br#"#{"control": "train_velocity", "robot_asset": "library/robots/unitree/go2w_description/urdf/go2w.urdf", "native_task":"Fixture-Installed-v0", "mission_package": "missions/training", "seed": 17, "training": #{"num_envs": 256, "max_iterations": 25}}"#).unwrap() else {panic!("training fixture")};
         (wanted, training)
     }
 
@@ -3070,7 +3298,7 @@ mod tests {
             make_file("library/robots/vendor/a1/meshes/base.dae"),
             make_file("library/robots/vendor/go2/urdf/go2.urdf"),
         ];
-        let scenario = parse_scenario(br#"#{"control": "train_velocity", "robot_asset": "library/robots/vendor/a1/urdf/a1.urdf", "mission_package": "missions/training", "seed": 17, "training": #{"num_envs": 256, "max_iterations": 25}}"#).unwrap();
+        let scenario = parse_scenario(br#"#{"control": "train_velocity", "robot_asset": "library/robots/vendor/a1/urdf/a1.urdf", "native_task":"Fixture-Installed-v0", "mission_package": "missions/training", "seed": 17, "training": #{"num_envs": 256, "max_iterations": 25}}"#).unwrap();
         let selected = selected_inputs(root.path(), &files, "scenarios/train-a1.rhai", &scenario)
             .await
             .unwrap();
@@ -3179,7 +3407,7 @@ mod tests {
 
     #[test]
     fn native_training_definition_has_no_fabricated_scene_or_controller_fields() {
-        let bytes=br#"#{"control": "train_velocity", "mission_package": "missions/training", "robot_asset": "library/robots/unitree/a1_description/urdf/a1.urdf", "seed": 17, "training": #{"num_envs": 256, "max_iterations": 25}}"#;
+        let bytes=br#"#{"control": "train_velocity", "mission_package": "missions/training", "robot_asset": "library/robots/unitree/a1_description/urdf/a1.urdf", "native_task":"Fixture-Installed-v0", "seed": 17, "training": #{"num_envs": 256, "max_iterations": 25}}"#;
         let super::Scenario::TrainVelocity(definition) = super::parse_scenario(bytes).unwrap()
         else {
             panic!("wrong capability")

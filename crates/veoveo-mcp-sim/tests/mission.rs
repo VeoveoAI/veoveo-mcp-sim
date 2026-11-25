@@ -15,6 +15,13 @@ fn files() -> native_source::SourceFiles {
 
 fn world() -> WorldSpec {
     WorldSpec {
+        native_task: "Fixture-Installed-v0".into(),
+        controller_contract: ControllerContract {
+            native_task: "Fixture-Installed-v0".into(),
+            checkpoint_sha256: "ab".repeat(32).try_into().unwrap(),
+            interface: serde_json::json!({"synthetic":true}),
+            observation_count: 45,
+        },
         control_mode: ControlMode::WaypointNavigation,
         stage_path: PathBuf::from("/private/run/scene.usda"),
         robot_prim: "/World/Robot".into(),

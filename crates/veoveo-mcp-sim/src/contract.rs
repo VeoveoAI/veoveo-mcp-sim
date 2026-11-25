@@ -135,6 +135,7 @@ pub struct WorldSpec {
     pub robot_prim: String,
     /// Frozen caller-authorized robot model and its dependency closure, not a wheel default.
     pub robot_asset_path: PathBuf,
+    pub native_task: String,
     pub spawn_position_m: [f64; 3],
     pub spawn_orientation_wxyz: [f64; 4],
     pub waypoints: std::collections::BTreeMap<Waypoint, WaypointSpec>,
@@ -143,7 +144,18 @@ pub struct WorldSpec {
     pub seed: u64,
     /// Admitted private local file; its digest/contract belongs in the run input record.
     pub controller_checkpoint_path: PathBuf,
+    pub controller_contract: ControllerContract,
     pub acceptance: Acceptance,
+}
+
+/// Independent policy semantics from an admitted Rhai companion to the weights.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControllerContract {
+    pub native_task: String,
+    pub checkpoint_sha256: crate::api::Digest,
+    pub interface: serde_json::Value,
+    pub observation_count: u32,
 }
 
 /// A finite from-scratch learner using a trusted registered Flat task.
@@ -151,6 +163,7 @@ pub struct WorldSpec {
 #[serde(deny_unknown_fields)]
 pub struct TrainingSpec {
     pub robot_asset_path: PathBuf,
+    pub native_task: String,
     pub input_root: PathBuf,
     pub seed: u64,
     pub num_envs: u32,
@@ -214,7 +227,9 @@ pub struct PairParticipants<T> {
 #[serde(deny_unknown_fields)]
 pub struct PairParticipantSpec {
     pub robot_asset_path: PathBuf,
+    pub native_task: String,
     pub controller_checkpoint_path: PathBuf,
+    pub controller_contract: ControllerContract,
     pub robot_prim: String,
     pub spawn_prim: String,
 }
@@ -871,7 +886,7 @@ mod tests {
         };
         assert_eq!(observation.position_m, [0.2, 0.1, 0.32]);
         assert_eq!(observation.linear_velocity_mps, [0.2, -0.001, 0.0]);
-        let initialize = r#"{"protocol_version":2,"invocation_id":"019a5b30-0000-7000-8000-000000000001","command":{"world":{"stage_path":"/private/run/scene.usda","robot_prim":"/World/Robot","robot_asset_path":"/private/run/robot.urdf","spawn_position_m":[0.0,0.0,0.42],"spawn_orientation_wxyz":[1.0,0.0,0.0,0.0],"waypoints":{"a":{"prim":"/World/Waypoints/A"},"b":{"prim":"/World/Waypoints/B"},"dock":{"prim":"/World/Waypoints/Dock"}},"physics_dt_ns":5000000,"policy_decimation":4,"seed":17,"controller_checkpoint_path":"/private/run/controller.pt","acceptance":{"arrival_radius_m":0.3,"stopped_speed_mps":0.1,"dwell_physics_steps":200,"minimum_body_up_z":0.7}},"type":"initialize"}}"#;
+        let initialize = r#"{"protocol_version":2,"invocation_id":"019a5b30-0000-7000-8000-000000000001","command":{"world":{"stage_path":"/private/run/scene.usda","robot_prim":"/World/Robot","robot_asset_path":"/private/run/robot.urdf","native_task":"Fixture-Installed-v0","controller_contract":{"native_task":"Fixture-Installed-v0","checkpoint_sha256":"abababababababababababababababababababababababababababababababab","interface":{"synthetic":true},"observation_count":45},"spawn_position_m":[0.0,0.0,0.42],"spawn_orientation_wxyz":[1.0,0.0,0.0,0.0],"waypoints":{"a":{"prim":"/World/Waypoints/A"},"b":{"prim":"/World/Waypoints/B"},"dock":{"prim":"/World/Waypoints/Dock"}},"physics_dt_ns":5000000,"policy_decimation":4,"seed":17,"controller_checkpoint_path":"/private/run/controller.pt","acceptance":{"arrival_radius_m":0.3,"stopped_speed_mps":0.1,"dwell_physics_steps":200,"minimum_body_up_z":0.7}},"type":"initialize"}}"#;
         let decoded: WorkerInput = serde_json::from_str(initialize).unwrap();
         let WorkerCommand::Initialize { world } = decoded.command else {
             panic!("not initialization")

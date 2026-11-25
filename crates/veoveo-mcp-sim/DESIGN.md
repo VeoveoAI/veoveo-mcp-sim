@@ -1587,3 +1587,20 @@ event is present. An unresolved point or a positively unrecorded semantic branch
 keeps its existing inspection surface without a recorded-event shortcut. Media access
 remains independent: a readable native exchange may be inspected without a film,
 and unavailable frame mapping retains its existing honest explanation.
+
+
+## Native controller contracts
+
+An authored Rhai definition selects an installed Robot Lab Gym `native_task`.
+Inference additionally references one `controller_contract` Rhai file beside its
+pinned controller package. The server reads/evaluates those exact authorized bytes
+with the existing restricted Program, binds the expected interface to the selected
+checkpoint digest and passes data to the private worker. A paired participant has
+its own reference. No model catalog or project Python resolves the task.
+
+Training selects the native task without an incoming checkpoint and retains its
+actual observation/action interface at export. Evaluation uses independently
+recorded producer/publisher expectations tied to those weights. The worker checks
+required admitted URDF joints before constructing an automatically resetting
+environment, then checks the installed native managers and policy clock. Source
+availability, capability and measured controller fitness remain separate facts.

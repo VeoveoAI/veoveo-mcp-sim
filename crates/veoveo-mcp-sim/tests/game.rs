@@ -321,6 +321,13 @@ fn four_trial_refs_in_one_native_store_export_independent_actual_points() {
 fn batch_fixture() -> (GameBatch, PairWorldSpec) {
     let root = std::path::PathBuf::from("/private/synthetic-paired-fixture");
     let spec = |name: &str| PairParticipantSpec {
+        native_task: "Fixture-Installed-v0".into(),
+        controller_contract: ControllerContract {
+            native_task: "Fixture-Installed-v0".into(),
+            checkpoint_sha256: "ab".repeat(32).try_into().unwrap(),
+            interface: serde_json::json!({"synthetic":true}),
+            observation_count: 45,
+        },
         robot_asset_path: root.join("library/go2.urdf"),
         controller_checkpoint_path: root.join(format!("{name}.pt")),
         robot_prim: format!(
