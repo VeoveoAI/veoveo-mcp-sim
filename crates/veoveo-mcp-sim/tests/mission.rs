@@ -126,6 +126,40 @@ fn project_names_navigation_requests_observations_and_lifecycle_exchanges() {
     assert_eq!(mission.report().unwrap().status, MissionStatus::Cancelled);
 }
 
+#[test]
+fn project_observation_cannot_replace_the_validated_worker_step_count() {
+    let incorrect = files()
+        .into_iter()
+        .map(|(path, text)| {
+            (
+                path,
+                text.replace(
+                    "quantity(measurement.completed_physics_steps)",
+                    "quantity(measurement.completed_physics_steps + 1)",
+                ),
+            )
+        })
+        .collect();
+    let mut mission = Mission::create(
+        &incorrect,
+        Store::memory().unwrap(),
+        InvocationId(Uuid::new_v4()),
+        world(),
+    )
+    .unwrap();
+    mission
+        .ready(ready(&mission, resolved_waypoints()))
+        .unwrap();
+    let command = mission.request(12_000).unwrap();
+    let requested = mission.point().unwrap();
+    assert!(matches!(
+        mission.accept(observed(&command, ObservedOutcome::Arrived)),
+        Err(MissionError::InvalidObservation(_))
+    ));
+    assert_eq!(mission.point().unwrap(), requested);
+    assert!(mission.report().unwrap().observations.is_empty());
+}
+
 fn resolved_waypoints() -> ResolvedWaypoints {
     ResolvedWaypoints {
         a: [2.0, 0.0, 0.0],
