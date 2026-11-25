@@ -847,7 +847,7 @@ fn project_catalog(bytes: &[u8]) -> Result<Vec<crate::api::ProjectRepository>> {
     let mut repositories = Vec::new();
     for entry in native.repositories {
         ensure!(
-            matched(&entry.matched_metadata) && ids.insert(entry.id.clone()),
+            matched(&entry.matched_metadata) && ids.insert(entry.id.as_str().to_owned()),
             "native repository did not explicitly match project metadata"
         );
         ensure!(
