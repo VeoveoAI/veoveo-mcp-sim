@@ -1569,25 +1569,29 @@ log arbitrary errors, source/report identities, URLs or grant values. Media rout
 authorization and Range behavior are unchanged; reload performs ordinary current
 caller checks and does not retry a Task or choose another trial.
 
-## Opening a trial’s recorded tag exchange
+## Opening an authored event from a retained run
 
-A paired trial’s outcome offers **Review first score** when its retained scoring
-observation maps to an actual point in the already-loaded native history. A
-trial with both recorded scores zero instead offers **Review first missed tag**
-for its first retained miss. The shortcut uses the existing native exchange
-selection and verified film mapping in single-trial, comparison and grid views.
-It makes no additional source, report, history or media request and never selects
-a point automatically. A reviewer’s explicit point remains selected until they
-choose the action.
+The full-page reviewer and the embedded App use the selected run’s frozen
+participant and scene references. A participant link identifies that participant’s
+own source package. The scene link opens the selected composed stage at its
+recorded revision. The current caller’s grants govern each link and original film.
 
-The report’s ordered Red/Blue observations identify the event; the loaded native
-trajectory supplies its exact ancestor point. Round numbers, clocks, seeds or
-score totals never synthesize a point. Missing, partial or older histories offer the shortcut only when that exact
-event is present. An unresolved point or a positively unrecorded semantic branch
-keeps its existing inspection surface without a recorded-event shortcut. Media access
-remains independent: a readable native exchange may be inspected without a film,
-and unavailable frame mapping retains its existing honest explanation.
+A project’s Rhai package names the native exchanges for measured observations.
+The adapter passes measured state and bounded, project-selected decision names
+to the package. The project owns decision vocabulary, scoring and event names.
+In paired execution each slot retains its own accepted exchange and native point
+at the shared physical boundary. The physical adapter owns the time and motion
+limits, ordered atomic commit and cancellation. A project that exposes a score
+supplies its value for the requested participant through the same Rhai program.
 
+The shared event control displays the retained project label or literal exchange
+name. Selecting it opens that exact point in the loaded native ancestry and seeks
+the trial’s original film to the first captured frame at or after the measured
+boundary. The same join drives single, comparison and grid review. Repeated
+literals retain their own occurrence and point. An exchange with no recorded
+boundary remains inspectable in native history. For historical evidence the
+reviewer uses available retained associations and presents missing media or
+unresolved points explicitly.
 
 ## Native controller contracts
 
