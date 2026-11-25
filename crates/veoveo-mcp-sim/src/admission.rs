@@ -578,7 +578,7 @@ struct TrainingBudget {
 }
 #[derive(Debug, Clone)]
 pub enum PhysicalSpec {
-    World(WorldSpec),
+    World(Box<WorldSpec>),
     Training(TrainingSpec),
     Pair(Box<PairPhysical>),
 }
@@ -1813,7 +1813,7 @@ impl Reader {
                 let mission = selected_package(root, &files, &scenario.mission_package)?;
                 let max_steps = scenario.max_physics_steps_per_request;
                 (
-                    PhysicalSpec::World(WorldSpec {
+                    PhysicalSpec::World(Box::new(WorldSpec {
                         control_mode,
                         stage_path: selected_file(root, &files, &scenario.scene)?,
                         robot_prim: scenario.robot_prim,
@@ -1834,7 +1834,7 @@ impl Reader {
                         seed: scenario.seed,
                         controller_checkpoint_path: checkpoint_path,
                         acceptance: scenario.acceptance,
-                    }),
+                    })),
                     mission,
                     max_steps,
                     Some(checkpoint),

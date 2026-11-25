@@ -100,13 +100,13 @@ impl ActiveMission {
                     files,
                     store,
                     invocation,
-                    world.clone(),
+                    world.as_ref().clone(),
                 )?)),
                 ControlMode::BodyVelocity => Ok(Self::Motion(MotionMission::create(
                     files,
                     store,
                     invocation,
-                    world.clone(),
+                    world.as_ref().clone(),
                 )?)),
             },
             PhysicalSpec::Training(spec) => {
