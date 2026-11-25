@@ -22,93 +22,102 @@ function comparisonTrialDocument(projection){
  return {...report,outputs:report.outputs?.trials?.find(row=>row.trialId===trial.trialId)||{},
   physical:{...report.physical,mission:trial,recording:report.physical.recording?.trials?.find(row=>row.trialId===trial.trialId)}};
 }
-function pairedObservationStep(mission, data, round, team) {
- const source = data?.document?.source?.key;
- const frames = data?.document?.frames;
- if (typeof source !== 'string' || !Array.isArray(frames)) return null;
+function observationEvents(mission, history) {
+ const frames = history?.document?.frames, source = history?.document?.source?.key;
+ if (!Array.isArray(frames) || typeof source !== 'string') return [];
  const prefix = source + '/rate/';
+ const literal = index => {
+  const key = frames[index]?.exchange?.rate?.key;
+  return typeof key === 'string' && key.startsWith(prefix) ? key.slice(prefix.length) : null;
+ };
+ const events = [];
  let cursor = 0;
  for (const observation of mission?.observations || []) {
-  for (const participant of ['red', 'blue']) {
-   const expected = observation[participant + 'SemanticRate'];
-   if (typeof expected !== 'string') return null;
-   while (cursor < frames.length) {
-    const key = frames[cursor].exchange?.rate?.key;
-    const literal = typeof key === 'string' && key.startsWith(prefix)
-     ? key.slice(prefix.length) : null;
-    const step = ++cursor;
-    if (literal !== expected) continue;
-    if (observation.physical?.round === round && participant === team) return step;
-    break;
+  const roles = mission.trialId ? ['red', 'blue'] : [null];
+  for (const team of roles) {
+   const rate = team ? observation[team + 'SemanticRate'] : observation.semanticRate;
+   const recorded = team ? observation[team + 'Point'] : observation.acceptedPoint;
+   let expected = typeof rate === 'string' ? rate : null;
+   const measuredSteps = observation.completedPhysicsSteps;
+   const physicalParameter = index => {
+    const parameters = frames[index]?.exchange?.parameters?.filter(value => value.name === 'physics-steps') || [];
+    if (parameters.length !== 1 || !/^(0|[1-9][0-9]*)$/.test(String(parameters[0].value))) return null;
+    return Number(parameters[0].value);
+   };
+   if (!expected && !Number.isSafeInteger(measuredSteps)) continue;
+   let step = null;
+   if (typeof recorded === 'string') {
+    const found = history.ancestors?.indexOf(recorded);
+    if (found > 0 && (expected ? literal(found - 1) === expected : physicalParameter(found - 1) === measuredSteps)) step = found;
+   } else {
+    while (cursor < frames.length) {
+     const current = cursor++;
+     if (expected ? literal(current) === expected : physicalParameter(current) !== null) {
+      if (expected || physicalParameter(current) === measuredSteps) step = current + 1;
+      break;
+     }
+    }
    }
+   if (step !== null && literal(step - 1) === null) step = null;
+   if (step !== null) { cursor = Math.max(cursor, step); expected ||= literal(step - 1); }
+   events.push({observation, team, rate: expected, step,
+    point: step === null ? null : history.ancestors?.[step] || null,
+    label: observation.eventLabel || expected});
   }
  }
- return null;
+ return events;
 }
-function firstTrialTag(mission, data) {
- if (!mission?.trialId || !Array.isArray(mission.observations)) return null;
- const candidates = [];
- for (const observation of mission.observations) {
-  const round = observation.physical?.round;
-  if (!Number.isSafeInteger(round) || round < 0) continue;
-  for (const team of ['red', 'blue']) {
-   const rate = observation[team + 'SemanticRate'];
-   if (rate === `observe/${team}/tag/tagged` || rate === `observe/${team}/tag/missed`) {
-    candidates.push({round, team, rate});
+function pairedObservationStep(mission, data, round, team) {
+ return observationEvents(mission, data).find(event => event.observation.physical?.round === round && event.team === team)?.step ?? null;
+}
+function authoredEventControl(mission, history, choose) {
+ const events = observationEvents(mission, history).filter(event => event.step !== null && event.point);
+ if (!events.length) return null;
+ const label = node('label', 'Recorded mission event '), picker = node('select');
+ picker.setAttribute('aria-label', 'Recorded mission event');
+ const prompt = node('option', 'Choose an event'); prompt.value = ''; picker.append(prompt);
+ for (const [index, event] of events.entries()) {
+  const option = node('option', event.label + (event.team ? ' · ' + (mission[event.team + 'Label'] || human(event.team)) : ''));
+  option.value = String(index); picker.append(option);
+ }
+ picker.onchange = () => {
+  const event = picker.value === '' ? null : events[Number(picker.value)];
+  if (event && history.ancestors?.[event.step] === event.point) choose(event);
+ };
+ label.append(picker);
+ return label;
+}
+function comparisonEvents(projection) {
+ const document = projection?.history?.document, mission = comparisonMission(projection) || {};
+ if (!document) return [];
+ const observations = mission.observations || [], cues = projection.media?.cues || [], source = document.source?.key;
+ const namespace = [...new Set([projection.history.package?.name, source].filter(value => typeof value === 'string' && value.length))].join(' / ') || 'unknown ontology';
+ const observed = observationEvents(mission, projection.history);
+ const events = [], occurrences = new Map();
+ for (let index = 0; index < (document.frames || []).length; index++) {
+  const qualified = document.frames[index].exchange?.rate?.key;
+  if (typeof qualified !== 'string' || !qualified.startsWith(source + '/rate/')) continue;
+  const rate = qualified.slice((source + '/rate/').length), step = index + 1;
+  const accepted = observed.find(event => event.step === step);
+  let cue = null, measuredEvent = !!accepted;
+  if (accepted) {
+   const row = accepted.observation, physical = row.physical || row;
+   cue = cues.find(value => value.sequence === physical.sequence && (!mission.trialId || value.round === physical.round)) || null;
+  } else {
+   const request = observations.find(row => (row.requestPoints || [row.requestPoint]).some(point => typeof point === 'string' && projection.history.ancestors?.[step] === point));
+   if (request) {
+    measuredEvent = true;
+    const physical = request.physical || request;
+    const interval = cues.find(value => value.sequence === physical.sequence && (!mission.trialId || value.round === physical.round));
+    cue = interval?.startFrame || null;
+
    }
   }
- }
- const scored = candidates.find(event => event.rate.endsWith('/tagged'));
- const zero = value => value === 0 || value === '0';
- const scoreless = zero(mission.redScore) && zero(mission.blueScore);
- const event = scored || (scoreless ? candidates.find(event => event.rate.endsWith('/missed')) : null);
- if (!event) return null;
- const step = pairedObservationStep(mission, data, event.round, event.team);
- const point = nativePointId(data?.ancestors?.[step]);
- if (step === null || !point || Number(point.split(':')[1]) !== step) return null;
- return {...event, step, point, label: scored ? 'Review first score' : 'Review first missed tag'};
-}
-function pairedComparisonCue(rate,observation,cue){
- if(!observation?.physical)return undefined;
- const valid=cue&&cue.sequence===observation.physical.sequence&&cue.round===observation.physical.round;
- for(const team of ['red','blue']){
-  const observed=observation[team+'SemanticRate'];
-  if(typeof observed!=='string')continue;
-  if(rate===observed)return valid&&cue.observedPhysicsStep===observation.physical.endPhysicsStep?cue:null;
-  const parts=observed.split('/');
-  if(parts.length===4&&parts[0]==='observe'&&parts[1]===team&&rate===`choose/${team}/${parts[2]}`)
-   return valid&&cue.startFrame?.observedPhysicsStep===observation.physical.startPhysicsStep?cue.startFrame:null;
- }
- return undefined;
-}
-function comparisonEvents(projection){
- const document=projection?.history?.document,mission=comparisonMission(projection)||{};
- if(!document)return [];
- const observations=mission.observations||[],cues=projection.media?.cues||[],source=document.source?.key;
- const namespace=[...new Set([projection.history.package?.name,source].filter(value=>typeof value==='string'&&value.length))].join(' / ')||'unknown ontology';
- const events=[],occurrences=new Map(),pairedOccurrences=new Map();let observationIndex=0,previous=projection.media?.initialFrame||null;
- for(let index=0;index<(document.frames||[]).length;index++){
-  const qualified=document.frames[index].exchange?.rate?.key;if(typeof qualified!=='string')continue;
-  const rate=qualified.replace(source+'/rate/',''),parts=rate.split('/'),observed=observations[observationIndex];
-  let cue=null,measuredEvent=false;
-  if(mission.trialId){
-   const mapped=[];
-   for(const observation of observations){
-    const interval=cues.find(cue=>cue.sequence===observation.physical?.sequence&&cue.round===observation.physical?.round);
-    const candidate=pairedComparisonCue(rate,observation,interval);
-    if(candidate!==undefined)mapped.push(candidate);
-   }
-   const occurrence=pairedOccurrences.get(rate)||0;
-   measuredEvent=mapped.length>occurrence;cue=mapped[occurrence]||null;pairedOccurrences.set(rate,occurrence+1);
-  }
-  const measured=!mission.trialId&&observed&&(observed.semanticRate?observed.semanticRate===rate:
-   parts[0]==='observe'&&parts[1]===observed.waypoint&&parts.at(-1)===observed.outcome?.replaceAll('_','-'));
-  if(measured){measuredEvent=true;cue=cues.find(value=>value.sequence===observed.sequence)||null;previous=cue;observationIndex++}
-  else if(!mission.trialId&&parts[0]==='request'&&parts.slice(1).join('/')===(observed?.waypoint||observed?.action)){measuredEvent=true;cue=previous;}
-  const occurrence=(occurrences.get(rate)||0)+1;occurrences.set(rate,occurrence);
-  const mapping=cue?(Number.isFinite(cue.videoTimeSeconds)?'recorded':'outside-recording'):projection.semanticOnly?'semantic-only':(!projection.media||measuredEvent)?'unavailable':'semantic-only';
-  events.push({id:rate+'#'+occurrence,namespace,rate,occurrence,step:index+1,cue,mapping,
-   seekable:!!cue&&Number.isFinite(cue.videoTimeSeconds)&&Number.isFinite(cue.capturedPhysicsStep)});
+  const occurrence = (occurrences.get(rate) || 0) + 1; occurrences.set(rate, occurrence);
+  const mapping = cue ? (Number.isFinite(cue.videoTimeSeconds) ? 'recorded' : 'outside-recording') : projection.semanticOnly ? 'semantic-only' : (!projection.media || measuredEvent) ? 'unavailable' : 'semantic-only';
+  events.push({id: rate + '#' + occurrence, namespace, rate, occurrence, step,
+   point: projection.history.ancestors?.[step] || null, cue, mapping,
+   seekable: !!cue && Number.isFinite(cue.videoTimeSeconds) && Number.isFinite(cue.capturedPhysicsStep)});
  }
  return events;
 }
@@ -334,24 +343,16 @@ function renderComparison(){
   const published=node('time',comparisonCreatedAt(projection),'comparison-published');
   if(typeof report.createdAt==='string'&&Number.isFinite(new Date(report.createdAt).getTime()))published.dateTime=report.createdAt;
   heading.append(published);if(selection?.projectName)heading.append(node('div',selection.projectName,'comparison-source-name'));header.append(heading,link('Open this run ↗','/apps/sim/runs?report='+encodeURIComponent(report.report)+(projection.trial?'&trial='+encodeURIComponent(projection.trial):'')));section.append(header);
-  if(m?.trialId){if(!gridReview)section.append(comparisonTrialPicker(projection,index));section.append(node('p',`${m.trialId} · seed ${m.seed} · Red score ${m.redScore} · Blue score ${m.blueScore}`,'comparison-source-name'))}
-  const firstTag = projection.semanticOnly || projection.pointUnavailable
-   ? null : firstTrialTag(m, projection.history);
-  if (firstTag) {
-   const reviewTag = node('button', firstTag.label, 'link');
-   reviewTag.onclick = () => {
-    if (pane.historyMounted) {
-     window.SimNativeHistory.choose(pane.history, firstTag.step);
-    } else {
-     pane.pendingStep = firstTag.step;
-     chosen(pane, firstTag);
-    }
-   };
-   section.append(reviewTag);
-  }
+  if(m?.trialId){if(!gridReview)section.append(comparisonTrialPicker(projection,index));section.append(node('p',`${m.trialId} · seed ${m.seed} · ${m.redLabel||"Red"} score ${m.redScore} · ${m.blueLabel||"Blue"} score ${m.blueScore}`,'comparison-source-name'))}
+  const authored = projection.semanticOnly || projection.pointUnavailable ? null
+   : authoredEventControl(m, projection.history, event => {
+    if (pane.historyMounted) window.SimNativeHistory.choose(pane.history, event.step);
+    else { pane.pendingStep = event.step; chosen(pane, event); }
+   });
+  if (authored) section.append(authored);
   const identity=node('div',undefined,'comparison-identity');
   if(selection?.thumbnailDataUri){const thumbnail=node('img');thumbnail.src=selection.thumbnailDataUri;thumbnail.alt=selection.robot.name+' static source-model preview';identity.append(thumbnail)}
-  if(m?.trialId){for(const team of ['red','blue']){const participant=node('div');participant.append(node('span',human(team)+': '+(projection.assets?.participants?.[team]?.robot?.name||r.selection?.participants?.[team]?.name||'Selected model not verified')));const walking=relatedRun(team,projection.assets?.relatedRuns||{});if(walking)participant.append(walking);identity.append(participant)}}else identity.append(node('span',selection?.robot?.name||'Selected robot not verified'));
+  if(m?.trialId){for(const team of ['red','blue']){const participant=node('div'),model=projection.assets?.participants?.[team];participant.append(node('span',(m[team+'Label']||human(team))+': '+(model?.robot?.name||r.selection?.participants?.[team]?.name||'Selected model not verified')));if(model?.robot?.viewUri)participant.append(link('Pinned model source ↗',model.robot.viewUri));const walking=relatedRun(team,projection.assets?.relatedRuns||{});if(walking)participant.append(walking);identity.append(participant)}}else{identity.append(node('span',selection?.robot?.name||'Selected robot not verified'));if(selection?.robot?.viewUri)identity.append(link('Pinned model source ↗',selection.robot.viewUri));}
   if(selection?.scene)identity.append(link(selection.scene.name+' environment ↗',selection.scene.viewUri));section.append(identity);
 
   pane.clock=node('p','Independent media clock.','comparison-clock');

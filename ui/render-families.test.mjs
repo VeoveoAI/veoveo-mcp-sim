@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false } = {}) {
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
     : { status: 'completed', physicsDtNs: 5000000, completedPhysicsSteps: '3000', observations: ['stand','forward','turn','stop'].map((action,index) => ({ sequence:index+1, action, outcome:'completed', completedPhysicsSteps:750, positionM:[index*.2,0,.32], semanticRate:`observe/${action}/pass`, displacementAlongStartM:index*.2 })) };
@@ -78,7 +78,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     assets.selection={...assets.selection,missionName:'Project proximity case',robot:{name:'Source red model',viewUri:'/source/red'},scene:{name:'Pillars',viewUri:'/source/arena'}};
     assets.participants={red:assets.selection,blue:{...assets.selection,robot:{name:'Source blue model',viewUri:'/source/blue'}}};assets.trial=trial;assets.reviewUri=`https://sim.example/review/fixture-report?trial=${trial}`;
     history.point=`native-${trial}:4`;history.recordedPoint=history.point;history.document={source:{key:'tag'},frames:[{exchange:{rate:{key:'tag/rate/observe/red/tag/tagged'}}},{exchange:{rate:{key:'tag/rate/observe/blue/tag/missed'}}}]};
-    bootstrap.trial=trial;bootstrap.media={video:`/review/fixture-report/video?trial=${trial}`,cues:[{sequence:1,observedPhysicsStep:400,observedTimeSeconds:2,capturedPhysicsStep:400,capturedTimeSeconds:2,videoTimeSeconds:2}]};
+    bootstrap.trial=trial;bootstrap.media={video:`/review/fixture-report/video?trial=${trial}`,cues:[{sequence:1,round:0,observedPhysicsStep:400,observedTimeSeconds:2,capturedPhysicsStep:400,capturedTimeSeconds:2,videoTimeSeconds:2}]};
   }
   if(nativeHeads&&family==='game'){
    for(let index=0;index<4;index++)mission.trials[index].point={run:'run-'+String(index+1).padStart(32,'0'),step:4};
@@ -89,6 +89,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
    history.histories={segments:[]};history.package={name:'tag'};history.snapshot='fixture-snapshot';history.snapshotSha256='ab'.repeat(32);
    report.document.outputs.semanticSnapshot={artifact:history.snapshot,sha256:history.snapshotSha256};
    history.document.frames=[{exchange:{rate:{key:'tag/rate/choose/red/'+(mappedChoices?'tag':'advance')}}},{exchange:{rate:{key:'tag/rate/choose/blue/'+(mappedChoices?'tag':'hold')}}},...history.document.frames];
+   for(const row of mission.trials)row.observations[0].requestPoints=history.ancestors.slice(1,3);
   }
   if (scorelessTag && family === 'game') {
    for (const row of mission.trials) {
@@ -113,10 +114,25 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
    other.media={...other.media,video:'/review/'+other.report.report+'/video?trial=trial-0001'};
    other.history={...other.history,point:'native-trial-0001:4',recordedPoint:'native-trial-0001:4'};
   }
+  if(authoredMotion&&family==='motion'){
+   history.document.source.key='survey';
+   history.ancestors=Array.from({length:9},(_,step)=>'run-'+'e'.repeat(32)+':'+step);
+   history.point=history.ancestors[8];history.recordedPoint=history.point;
+   history.document.frames=[];
+   for(const [index,row] of mission.observations.entries()){
+    row.semanticRate=row.action==='forward'?'survey/passage-recorded':'mission/'+row.action+'-recorded';
+    row.acceptedPoint=history.ancestors[index*2+2];row.requestPoint=history.ancestors[index*2+1];
+    history.document.frames.push({exchange:{rate:{key:'survey/rate/mission/'+row.action+'-chosen'}}},{exchange:{rate:{key:'survey/rate/'+row.semanticRate}}});
+   }
+   bootstrap.media.cues=mission.observations.map((row,index)=>({sequence:row.sequence,
+    observedPhysicsStep:(index+1)*750,observedTimeSeconds:(index+1)*3.75,
+    capturedPhysicsStep:(index+1)*750,capturedTimeSeconds:(index+1)*3.75,videoTimeSeconds:(index+1)*3.75,
+    startFrame:{observedPhysicsStep:index*750,capturedPhysicsStep:index*750,videoTimeSeconds:index*3.75}}));
+  }
   if(grid&&family==='game'){
    const movie=index=>`/review/fixture-report/video?trial=trial-000${index}`;
    bootstrap.trialsGrid=mission.trials.map((trial,index)=>({...bootstrap,comparison:undefined,trialsGrid:undefined,trial:trial.trialId,
-    assets:{...assets,trial:trial.trialId},history:{...history,point:`native-${trial.trialId}:2`,recordedPoint:`native-${trial.trialId}:2`,ancestors:[`native-${trial.trialId}:0`,`native-${trial.trialId}:1`,`native-${trial.trialId}:2`]},
+    assets:{...assets,trial:trial.trialId},history:{...history,point:`native-${trial.trialId}:2`,recordedPoint:`native-${trial.trialId}:2`,ancestors:nativeHeads?[...history.ancestors.slice(0,4),trial.point.run+':'+trial.point.step]:[`native-${trial.trialId}:0`,`native-${trial.trialId}:1`,`native-${trial.trialId}:2`]},
     media:{...bootstrap.media,video:movie(index),frames:[[0,0],[400,2]],cues:[{sequence:1,round:0,observedPhysicsStep:400,observedTimeSeconds:2,capturedPhysicsStep:400,capturedTimeSeconds:2,videoTimeSeconds:2,startFrame:{observedPhysicsStep:0,observedTimeSeconds:0,capturedPhysicsStep:0,capturedTimeSeconds:0,videoTimeSeconds:0}}]},focusNativeStep:index===2?1:0}));
   }
   if(withoutTrialHistory!==null&&bootstrap.trialsGrid)bootstrap.trialsGrid[withoutTrialHistory].history=null;
@@ -1438,15 +1454,15 @@ test('an older startup run page cannot override a newer literal Projects entry',
 });
 
 
-test('selected paired outcome opens its first native score only after explicit choice', async () => {
+test('selected paired outcome opens its authored observation only after explicit choice', async () => {
  const app = fixture('game', {nativeHeads: true, mappedChoices: true, locationPoint: 'run-' + ('b'.repeat(32)) + ':1'});
  await settle();
  const root = app.ids.get('inspection');
- const button = root.querySelectorAll('button').find(button => button.textContent === 'Review first score');
- assert.ok(button);
+ const picker = root.querySelector('.authored-event-review').querySelector('select');
+ assert.ok(picker);
  assert.equal(app.nativeChoices.length, 0);
  const before = app.readRequests.length;
- button.onclick();
+ picker.value = '0'; picker.onchange();
  assert.equal(app.nativeChoices.at(-1).step, 3);
  assert.equal(app.readRequests.length, before);
  app.chooseNative(0, {step: 3, point: app.historyData.ancestors[3]});
@@ -1454,24 +1470,36 @@ test('selected paired outcome opens its first native score only after explicit c
  assert.match(root.textContent, /Observed at 2\.000 simulated seconds \(step 400\)/);
 });
 
-test('scoreless history-only trial offers its first missed tag with the same native selector', async () => {
+test('history-only trial exposes authored observations with the same native selector', async () => {
  const app = fixture('game', {ownOrigin: false, nativeHeads: true, scorelessTag: true, deniedAssets: true});
  await settle();
  const root = app.ids.get('inspection');
- const button = root.querySelectorAll('button').find(button => button.textContent === 'Review first missed tag');
- assert.ok(button);
+ const picker = root.querySelector('.authored-event-review').querySelector('select');
+ assert.ok(picker);
  assert.ok(!root.querySelector('video'));
  const before = app.readRequests.length;
- button.onclick();
+ picker.value = '0'; picker.onchange();
  assert.equal(app.nativeChoices.at(-1).step, 3);
  assert.equal(app.readRequests.length, before);
 });
 
-test('missing native history or a positively semantic-only branch never fabricates a tag shortcut', async () => {
+test('missing native history or a positively semantic-only branch offers no recorded event picker', async () => {
  for (const options of [{missingHistory: true}, {semanticOnlyStandalone: true}]) {
   const app = fixture('game', {nativeHeads: true, ...options});
   await settle();
-  assert.ok(!app.ids.get('inspection').querySelectorAll('button')
-   .some(button => /^Review first (score|missed tag)$/.test(button.textContent)));
+  assert.equal(app.ids.get('inspection').querySelector('.authored-event-review')?.querySelector('select') ?? null, null);
  }
+});
+
+
+test('a single authored survey event opens its exact committed point and original media time',async()=>{
+ const app=fixture('motion',{authoredMotion:true});await settle();
+ const root=app.ids.get('inspection'),picker=root.querySelector('.authored-event-review').querySelector('select');
+ assert.ok(picker.children.some(option=>option.textContent==='survey/passage-recorded'));
+ assert.equal(app.nativeChoices.length,0);
+ picker.value='1';picker.onchange();
+ assert.equal(app.nativeChoices.at(-1).step,4);
+ app.chooseNative(0,{step:4,point:app.historyData.ancestors[4]});
+ assert.equal(root.querySelector('video').currentTime,7.5);
+ assert.match(root.textContent,/step 1500/);
 });

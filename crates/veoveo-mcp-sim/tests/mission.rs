@@ -73,6 +73,59 @@ fn unready_mission() -> Mission {
     .unwrap()
 }
 
+#[test]
+fn project_names_navigation_requests_observations_and_lifecycle_exchanges() {
+    let renamed = files()
+        .into_iter()
+        .map(|(path, text)| {
+            (
+                path,
+                text.replace("request/", "dispatch/")
+                    .replace("observe/", "inspection-observation/")
+                    .replace("${operation}/", "inspection-${operation}/")
+                    .replace("\"cancel/", "\"inspection-cancel/")
+                    .replace("\"interrupt/", "\"inspection-interrupt/"),
+            )
+        })
+        .collect();
+    let mut mission = Mission::create(
+        &renamed,
+        Store::memory().unwrap(),
+        InvocationId(Uuid::new_v4()),
+        world(),
+    )
+    .unwrap();
+    mission
+        .ready(ready(&mission, resolved_waypoints()))
+        .unwrap();
+    let command = mission.request(12_000).unwrap();
+    assert!(matches!(
+        &command.command,
+        WorkerCommand::Navigate {
+            waypoint: Waypoint::A,
+            ..
+        }
+    ));
+    let point = mission
+        .accept(observed(&command, ObservedOutcome::Arrived))
+        .unwrap();
+    let report = mission.report().unwrap();
+    assert_eq!(
+        report.observations[0].semantic_rate.as_deref(),
+        Some("inspection-observation/a/arrived")
+    );
+    assert_eq!(
+        report.observations[0].accepted_point.as_deref(),
+        Some(
+            axionomy_studio_api::PointId::from(point)
+                .to_string()
+                .as_str()
+        )
+    );
+    mission.cancelled().unwrap();
+    assert_eq!(mission.report().unwrap().status, MissionStatus::Cancelled);
+}
+
 fn resolved_waypoints() -> ResolvedWaypoints {
     ResolvedWaypoints {
         a: [2.0, 0.0, 0.0],

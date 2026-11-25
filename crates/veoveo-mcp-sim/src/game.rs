@@ -6,17 +6,10 @@ use axionomy_store::{Point, Store};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Choice {
-    Advance,
-    Tag,
-    Hold,
-}
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParticipantCommand {
-    pub choice: Choice,
+    pub choice: String,
     pub forward_mps: f64,
     pub yaw_radps: f64,
 }
@@ -39,6 +32,7 @@ pub struct PairCommand {
     pub max_physics_steps: u64,
     pub red: ParticipantCommand,
     pub blue: ParticipantCommand,
+    pub request_points: Vec<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -84,6 +78,9 @@ pub struct PairReportObservation {
     pub blue_semantic_rate: String,
     pub separation_m: f64,
     pub accepted_point: Point,
+    pub red_point: String,
+    pub blue_point: String,
+    pub request_points: Vec<String>,
     pub red_scored: bool,
     pub blue_scored: bool,
 }
@@ -99,6 +96,8 @@ pub struct GameReport {
     pub status: MissionStatus,
     pub red_score: Quantity,
     pub blue_score: Quantity,
+    pub red_label: String,
+    pub blue_label: String,
     pub played_rounds: Quantity,
     pub completed_physics_steps: Quantity,
     pub observations: Vec<PairReportObservation>,
@@ -156,12 +155,14 @@ impl GameMission {
         if self.pending.is_some() {
             return Err(MissionError::Pending);
         }
-        // begin-round, Red choice, Blue choice; a previous round may also need end-round.
+        let mut request_points = Vec::new();
+        // The project's bounded setup/choice exchanges share this physical boundary.
         for _ in 0..8 {
             match self.program.status()? {
                 MissionStatus::Ready => {
                     let point = self.program.point()?;
-                    self.program.commit(point, self.program.proposal()?)?;
+                    let committed = self.program.commit(point, self.program.proposal()?)?;
+                    request_points.push(axionomy_studio_api::PointId::from(committed).to_string());
                 }
                 MissionStatus::Pending => {
                     let Commands {
@@ -172,8 +173,11 @@ impl GameMission {
                     if steps == 0
                         || steps > max_steps
                         || steps > 12000
-                        || [red, blue].iter().any(|command| {
-                            !command.forward_mps.is_finite()
+                        || [&red, &blue].iter().any(|command| {
+                            command.choice.is_empty()
+                                || command.choice.len() > 64
+                                || command.choice.chars().any(char::is_control)
+                                || !command.forward_mps.is_finite()
                                 || command.forward_mps.abs() > 1.
                                 || !command.yaw_radps.is_finite()
                                 || command.yaw_radps.abs() > 1.
@@ -200,6 +204,7 @@ impl GameMission {
                         max_physics_steps: steps,
                         red,
                         blue,
+                        request_points,
                     };
                     self.pending = Some(Pending {
                         command: command.clone(),
@@ -269,7 +274,7 @@ impl GameMission {
             + (observation.red.position_m[1] - observation.blue.position_m[1]).powi(2))
         .sqrt();
         let red = measurement(
-            c.red.choice,
+            &c.red.choice,
             &observation.red,
             &observation.blue,
             elapsed,
@@ -278,7 +283,7 @@ impl GameMission {
             separation_m,
         );
         let blue = measurement(
-            c.blue.choice,
+            &c.blue.choice,
             &observation.blue,
             &observation.red,
             elapsed,
@@ -298,21 +303,31 @@ impl GameMission {
         let blue_exchange = self.program.observation("blue", &blue)?;
         let red_semantic_rate = red_exchange.rate().as_str().to_owned();
         let blue_semantic_rate = blue_exchange.rate().as_str().to_owned();
-        let red_before = self.program.quantity("red_score")?;
-        let blue_before = self.program.quantity("blue_score")?;
+        let red_before = self.program.participant_result("red")?.score;
+        let blue_before = self.program.participant_result("blue")?.score;
         // One native atomic ordered application prevents a half-accepted physical pair.
         let point = self
             .program
             .commit_ordered(pending.point, &[red_exchange, blue_exchange])?;
         let lifecycle = observation.outcome;
-        let red_scored = self.program.quantity("red_score")? > red_before;
-        let blue_scored = self.program.quantity("blue_score")? > blue_before;
+        let red_scored = self.program.participant_result("red")?.score > red_before;
+        let blue_scored = self.program.participant_result("blue")?.score > blue_before;
+        let red_point = self.program.ancestor(
+            point,
+            point
+                .step
+                .checked_sub(1)
+                .ok_or(MissionError::SemanticFence)?,
+        )?;
         self.observations.push(PairReportObservation {
             physical: observation,
             red_semantic_rate,
             blue_semantic_rate,
             separation_m,
             accepted_point: point,
+            red_point: axionomy_studio_api::PointId::from(red_point).to_string(),
+            blue_point: axionomy_studio_api::PointId::from(point).to_string(),
+            request_points: c.request_points.clone(),
             red_scored,
             blue_scored,
         });
@@ -347,9 +362,9 @@ impl GameMission {
     }
     pub fn report(&self) -> Result<GameReport, MissionError> {
         let steps = Quantity::new(self.measured_steps());
-        if self.program.quantity("red_steps")? != steps
-            || self.program.quantity("blue_steps")? != steps
-        {
+        let red = self.program.participant_result("red")?;
+        let blue = self.program.participant_result("blue")?;
+        if red.physics_steps != steps || blue.physics_steps != steps {
             return Err(MissionError::InvalidObservation(
                 "native participant clocks differ from accepted shared work",
             ));
@@ -362,8 +377,10 @@ impl GameMission {
             physics_dt_ns: self.physics_dt_ns,
             point: self.program.point()?,
             status: self.program.status()?,
-            red_score: self.program.quantity("red_score")?,
-            blue_score: self.program.quantity("blue_score")?,
+            red_score: red.score,
+            blue_score: blue.score,
+            red_label: red.label,
+            blue_label: blue.label,
             played_rounds: self.program.quantity("played")?,
             completed_physics_steps: steps,
             observations: self.observations.clone(),
@@ -384,7 +401,7 @@ impl GameMission {
 }
 #[derive(Serialize)]
 struct Measurement {
-    choice: Choice,
+    choice: String,
     outcome: &'static str,
     elapsed_steps: u64,
     displacement_along_start_m: f64,
@@ -399,7 +416,7 @@ struct Measurement {
     opponent_out_of_bounds: bool,
 }
 fn measurement(
-    choice: Choice,
+    choice: &str,
     own: &ParticipantObservation,
     other: &ParticipantObservation,
     elapsed: u64,
@@ -421,7 +438,7 @@ fn measurement(
         "completed"
     };
     Measurement {
-        choice,
+        choice: choice.to_owned(),
         outcome,
         elapsed_steps: elapsed,
         displacement_along_start_m: (own.position_m[0] - own.start_position_m[0]) * yaw.cos()

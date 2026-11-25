@@ -15,6 +15,12 @@ pub(crate) struct Program {
     seed: u64,
 }
 
+pub(crate) struct ParticipantResult {
+    pub label: String,
+    pub score: Quantity,
+    pub physics_steps: Quantity,
+}
+
 impl Program {
     pub fn create(
         files: &source::SourceFiles,
@@ -149,6 +155,47 @@ impl Program {
 
     pub fn quantity(&self, function: &str) -> Result<Quantity, MissionError> {
         Ok(self.engine.call(&self.script, function, (self.state()?,))?)
+    }
+
+    pub fn participant_result(&self, participant: &str) -> Result<ParticipantResult, MissionError> {
+        let mut result: rhai::Map = self.engine.call(
+            &self.script,
+            "participant_result",
+            (self.state()?, participant.to_owned()),
+        )?;
+        let invalid = || {
+            MissionError::InvalidWorld(
+                "native participant result requires a label, score and physics_steps",
+            )
+        };
+        if result.len() != 3 {
+            return Err(invalid());
+        }
+        let label = result
+            .remove("label")
+            .ok_or_else(invalid)?
+            .into_string()
+            .map_err(|_| invalid())?;
+        if label.is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        let score = result
+            .remove("score")
+            .and_then(|value| value.try_cast::<Quantity>())
+            .ok_or_else(invalid)?;
+        let physics_steps = result
+            .remove("physics_steps")
+            .and_then(|value| value.try_cast::<Quantity>())
+            .ok_or_else(invalid)?;
+        Ok(ParticipantResult {
+            label,
+            score,
+            physics_steps,
+        })
+    }
+
+    pub fn ancestor(&self, point: Point, step: u64) -> Result<Point, MissionError> {
+        Ok(self.engine.ancestor(point, step)?)
     }
 
     pub fn commit(
