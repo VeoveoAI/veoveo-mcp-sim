@@ -424,6 +424,96 @@ fn browse_closure(
     Ok(selected)
 }
 
+/// Join only the current four exact reads; no spawned tasks outlive this group.
+async fn joined_input_reads<F, Fut, T>(
+    wanted: [Option<WantedFile>; 4],
+    read: &F,
+) -> Result<[Option<T>; 4]>
+where
+    F: Fn(WantedFile) -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    let one = |wanted: Option<WantedFile>| async move {
+        match wanted {
+            Some(wanted) => read(wanted).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    let [first, second, third, fourth] = wanted;
+    let (first, second, third, fourth) =
+        tokio::try_join!(one(first), one(second), one(third), one(fourth))?;
+    Ok([first, second, third, fourth])
+}
+
+/// Account the entire bounded group before writing any of its private inputs.
+async fn stage_input_batch(
+    root: &Path,
+    previous_size: usize,
+    bodies: [Option<(InputFile, Vec<u8>)>; 4],
+) -> Result<(Vec<InputFile>, usize)> {
+    let mut size = previous_size;
+    ensure!(size <= MAX_INPUT_BYTES, "composed input bytes exceed bound");
+    for (file, bytes) in bodies.iter().flatten() {
+        ensure!(
+            bytes.len() <= MAX_FILE_BYTES && file.size == bytes.len() as u64,
+            "source file exceeds bound or disagrees with verified size"
+        );
+        size = size
+            .checked_add(bytes.len())
+            .context("input size overflow")?;
+        ensure!(size <= MAX_INPUT_BYTES, "composed input bytes exceed bound");
+    }
+    let mut files = Vec::new();
+    for (file, bytes) in bodies.into_iter().flatten() {
+        let destination = root.join(&file.logical_path);
+        tokio::fs::create_dir_all(destination.parent().context("input has no parent")?).await?;
+        tokio::fs::write(&destination, &bytes).await?;
+        files.push(file);
+    }
+    Ok((files, size))
+}
+
+/// Stage the same closure in either admission phase, retaining only four bodies.
+async fn materialize_input_closure<F, Fut>(
+    wanted: Vec<WantedFile>,
+    cached_scenario: (InputFile, Vec<u8>),
+    root: &Path,
+    read: F,
+) -> Result<(Vec<InputFile>, usize)>
+where
+    F: Fn(WantedFile) -> Fut,
+    Fut: Future<Output = Result<(InputFile, Vec<u8>)>>,
+{
+    ensure!(
+        wanted.len() <= MAX_FILES,
+        "composed input closure exceeds file bound"
+    );
+    let scenario_path = cached_scenario.0.logical_path.clone();
+    ensure!(
+        wanted
+            .iter()
+            .filter(|entry| entry.0 == scenario_path)
+            .count()
+            == 1,
+        "selected scenario missing or appeared twice"
+    );
+    let (mut files, mut size) =
+        stage_input_batch(root, 0, [Some(cached_scenario), None, None, None]).await?;
+    let mut wanted = wanted.into_iter().filter(|entry| entry.0 != scenario_path);
+    while let Some(first) = wanted.next() {
+        let bodies = joined_input_reads(
+            [Some(first), wanted.next(), wanted.next(), wanted.next()],
+            &read,
+        )
+        .await?;
+        let (batch, total) = stage_input_batch(root, size, bodies).await?;
+        files.extend(batch);
+        size = total;
+    }
+    files.sort_by(|a, b| a.logical_path.cmp(&b.logical_path));
+    Ok((files, size))
+}
+
 /// Read only this definition's existing selected closure. Joined futures are
 /// cancelled with the caller, and completed bodies do not accumulate in memory.
 async fn read_scenario_closure<F, Fut>(
@@ -443,25 +533,12 @@ where
     let mut size = initial_size;
     let mut files = Vec::new();
     while let Some(first) = wanted.next() {
-        let one = |wanted: Option<WantedFile>| {
-            let read = &read;
-            async move {
-                match wanted {
-                    Some(wanted) => read(wanted).await.map(Some),
-                    None => Ok(None),
-                }
-            }
-        };
-        let results = tokio::try_join!(
-            one(Some(first)),
-            one(wanted.next()),
-            one(wanted.next()),
-            one(wanted.next())
-        )?;
-        for (file, bytes) in [results.0, results.1, results.2, results.3]
-            .into_iter()
-            .flatten()
-        {
+        let results = joined_input_reads(
+            [Some(first), wanted.next(), wanted.next(), wanted.next()],
+            &read,
+        )
+        .await?;
+        for (file, bytes) in results.into_iter().flatten() {
             ensure!(
                 bytes <= MAX_FILE_BYTES && file.size == bytes as u64,
                 "source projection file exceeds existing byte bound"
@@ -1547,29 +1624,13 @@ impl Reader {
             wanted.len() <= MAX_FILES,
             "composed input closure exceeds file bound"
         );
-        let mut cached_scenario = Some((scenario_file, scenario_bytes));
-        let mut files = Vec::new();
-        let mut total = 0usize;
-        for entry in wanted {
-            let (file, bytes) = if entry.0 == request.scenario_path() {
-                cached_scenario
-                    .take()
-                    .context("selected scenario appeared twice")?
-            } else {
-                self.input_bytes(&entry).await?
-            };
-            total = total
-                .checked_add(bytes.len())
-                .context("input size overflow")?;
-            ensure!(
-                total <= MAX_INPUT_BYTES,
-                "composed input bytes exceed bound"
-            );
-            let destination = root.join(&file.logical_path);
-            tokio::fs::create_dir_all(destination.parent().context("input has no parent")?).await?;
-            tokio::fs::write(&destination, &bytes).await?;
-            files.push(file);
-        }
+        let (files, total) = materialize_input_closure(
+            wanted,
+            (scenario_file, scenario_bytes),
+            root,
+            |entry| async move { self.input_bytes(&entry).await },
+        )
+        .await?;
         if matches!(&scenario, Scenario::TrainVelocity(_)) {
             tracing::info!(
                 phase = "selected-training-inputs",
@@ -2509,6 +2570,175 @@ mod tests {
         fn drop(&mut self) {
             self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    fn materialization_test_body(wanted: WantedFile) -> (InputFile, Vec<u8>) {
+        let bytes = wanted.0.as_bytes().to_vec();
+        let mut file = projected_test_file(wanted, bytes.len());
+        file.sha256 = digest(&bytes);
+        (file, bytes)
+    }
+
+    fn materialization_test_source(count: usize) -> (Vec<WantedFile>, (InputFile, Vec<u8>)) {
+        let path = "scenarios/fixture.rhai";
+        let scenario = (
+            path.to_owned(),
+            stage_test_source("ab", "cd", "/"),
+            stage_test_entry(path),
+        );
+        let mut wanted = projected_test_files(count);
+        wanted.push(scenario.clone());
+        (wanted, materialization_test_body(scenario))
+    }
+
+    #[tokio::test]
+    async fn materialization_joins_four_reads_and_stages_the_exact_sorted_closure_once() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let (wanted, scenario) = materialization_test_source(8);
+        let mut expected = wanted
+            .iter()
+            .cloned()
+            .map(materialization_test_body)
+            .collect::<Vec<_>>();
+        expected.sort_by(|a, b| a.0.logical_path.cmp(&b.0.logical_path));
+        let root = tempfile::tempdir().unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = AtomicUsize::new(0);
+        let barrier = tokio::sync::Barrier::new(4);
+        let reads = AtomicUsize::new(0);
+        let materialization =
+            materialize_input_closure(wanted.clone(), scenario.clone(), root.path(), |wanted| {
+                let active = Arc::clone(&active);
+                let peak = &peak;
+                let barrier = &barrier;
+                let reads = &reads;
+                async move {
+                    assert_ne!(
+                        wanted.0, "scenarios/fixture.rhai",
+                        "cached scenario was refetched"
+                    );
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    let _live = ActiveProjectionRead(active);
+                    peak.fetch_max(count, Ordering::SeqCst);
+                    barrier.wait().await;
+                    tokio::task::yield_now().await;
+                    Ok(materialization_test_body(wanted))
+                }
+            });
+        let (files, bytes) = tokio::time::timeout(Duration::from_secs(5), materialization)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(peak.load(Ordering::SeqCst), 4);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(reads.load(Ordering::SeqCst), 8);
+        assert_eq!(
+            files,
+            expected
+                .iter()
+                .map(|(file, _)| file.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            bytes,
+            expected.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()
+        );
+        for (file, bytes) in expected {
+            let staged = tokio::fs::read(root.path().join(&file.logical_path))
+                .await
+                .unwrap();
+            assert_eq!(staged, bytes);
+            assert_eq!(digest(&staged), file.sha256);
+        }
+        // Another admission phase must perform its own reads and honor a current
+        // caller refusal rather than reusing the first phase's materialization.
+        let second = tempfile::tempdir().unwrap();
+        let refused_reads = AtomicUsize::new(0);
+        let refusal = materialize_input_closure(wanted, scenario, second.path(), |_wanted| {
+            refused_reads.fetch_add(1, Ordering::SeqCst);
+            async { Err(SourceUnavailable.into()) }
+        })
+        .await
+        .unwrap_err();
+        assert!(refusal.downcast_ref::<SourceUnavailable>().is_some());
+        assert!(refused_reads.load(Ordering::SeqCst) > 0);
+        assert!(!second.path().join("models").exists());
+    }
+
+    #[tokio::test]
+    async fn materialization_checks_the_whole_batch_budget_before_any_disk_write() {
+        let root = tempfile::tempdir().unwrap();
+        let wanted = projected_test_files(2);
+        let first = materialization_test_body(wanted[0].clone());
+        let second = materialization_test_body(wanted[1].clone());
+        let previous = MAX_INPUT_BYTES - first.1.len();
+        let refused = stage_input_batch(
+            root.path(),
+            previous,
+            [Some(first), Some(second), None, None],
+        )
+        .await;
+        assert!(refused.is_err());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        let mut wrong_size = materialization_test_body(wanted[0].clone());
+        wrong_size.0.size += 1;
+        assert!(
+            stage_input_batch(root.path(), 0, [Some(wrong_size), None, None, None])
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn materialization_cancellation_drops_all_reads_and_leaves_staging_with_its_owner() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let (wanted, scenario) = materialization_test_source(8);
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().to_owned();
+        let active = Arc::new(AtomicUsize::new(0));
+        let started = AtomicUsize::new(0);
+        let all_started = tokio::sync::Notify::new();
+        let mut materialization = Box::pin(materialize_input_closure(
+            wanted,
+            scenario,
+            root.path(),
+            |_wanted| {
+                let active = Arc::clone(&active);
+                let started = &started;
+                let all_started = &all_started;
+                async move {
+                    active.fetch_add(1, Ordering::SeqCst);
+                    let _live = ActiveProjectionRead(active);
+                    if started.fetch_add(1, Ordering::SeqCst) + 1 == 4 {
+                        all_started.notify_one();
+                    }
+                    std::future::pending::<Result<(InputFile, Vec<u8>)>>().await
+                }
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::select! {
+                result = &mut materialization => panic!("pending source read ended: {result:?}"),
+                () = all_started.notified() => {},
+            }
+        })
+        .await
+        .unwrap();
+        drop(materialization);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(started.load(Ordering::SeqCst), 4);
+        assert!(root.path().join("scenarios/fixture.rhai").is_file());
+        assert!(!root.path().join("models").exists());
+        drop(root);
+        assert!(!root_path.exists());
     }
 
     #[tokio::test]

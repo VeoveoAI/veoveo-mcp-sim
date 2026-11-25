@@ -1313,6 +1313,36 @@ current caller credentials through the same native reader and existing narrow
 source dependency. Optional model/scene/governing projections retain their own
 current-caller verification and existing budgets.
 
+## Bounded exact reads during source materialization
+
+Both initial run admission and the Task's independent current-caller
+materialization read their unchanged exact file closure in joined groups of at
+most four requests, using the same bounded-read primitive as definition review.
+The selected scenario is fetched, verified and evaluated once in each phase. Its
+cached bytes are counted and staged once before the remaining file reads; it is
+never fetched again within that phase. All final input metadata is sorted by
+logical path, so read completion order cannot change the admitted identity or the
+Task's exact comparison with the original admission.
+
+Only network reads are joined. Each read retains current caller authentication,
+exact source revision and tree-address checks, SHA-256 computation and the 64 MiB
+file limit. At most four completed/in-flight bounded bodies are held at once.
+The entire returned group's actual byte counts are validated against the 512 MiB
+aggregate limit, including all previously staged bytes and the cached scenario,
+before any member of that group is written. Existing 4096-file checks remain in
+force. Files are then staged sequentially using the existing awaited local I/O
+and the caller-owned per-invocation temporary directory. No write task is spawned,
+no body collection grows with the whole closure, and no rejected group's bytes
+are allocated on disk. Already staged private inputs remain owned by the original
+invocation's cleanup; no new staging directory or lifetime is introduced.
+
+A failed/denied read drops its joined siblings and prevents later groups from
+starting. Dropping the materialization future drops all live read futures. There
+is no bearer reuse across phases, authorization lifetime extension, new retry,
+background source work, protocol or closure-selection change. A source failure
+still prevents initial Task creation, or prevents physics after the Task's fresh
+reauthorization, at the same boundaries as before.
+
 ## Implicit review selects a currently readable recording
 
 Run discovery retains the first validated paired trial whose video and frame-map
