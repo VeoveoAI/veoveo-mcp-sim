@@ -17,7 +17,7 @@ fn world() -> WorldSpec {
         native_task: "Fixture-Installed-v0".into(),
         controller_contract: ControllerContract {
             native_task: "Fixture-Installed-v0".into(),
-            checkpoint_sha256: "ab".repeat(32).try_into().unwrap(),
+            checkpoint_sha256: "ab".repeat(32),
             interface: serde_json::json!({"synthetic":true}),
             observation_count: 45,
         },
