@@ -640,7 +640,8 @@ fn dependent_policies(
                 Ok(crate::admission::SourceEpisodePolicy {
                     field: policy.field.clone(),
                     artifact: policy.artifact.parse()?,
-                    sha256: policy.sha256.parse()?,
+                    sha256: crate::api::Digest::try_from(policy.sha256.clone())
+                        .map_err(anyhow::Error::msg)?,
                     format: policy.format.clone(),
                 })
             })

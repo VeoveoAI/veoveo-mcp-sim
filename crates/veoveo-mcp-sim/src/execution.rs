@@ -461,7 +461,8 @@ async fn verify_inputs(
                     &materialized.input_root,
                     &policy.path,
                     policy.size,
-                    &policy.sha256.parse()?,
+                    &crate::api::Digest::try_from(policy.sha256.clone())
+                        .map_err(anyhow::Error::msg)?,
                 )
                 .await?;
             }

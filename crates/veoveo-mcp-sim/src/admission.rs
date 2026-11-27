@@ -753,7 +753,7 @@ fn read_controller_value(root: &Path, files: &[InputFile], path: &str) -> Result
         bytes.len() as u64 == file.size && digest(&bytes) == file.sha256,
         "controller contract bytes differ from admitted source"
     );
-    crate::definition::evaluate(&bytes)
+    Ok(crate::definition::evaluate(&bytes)?)
 }
 fn read_controller_contract(
     root: &Path,
