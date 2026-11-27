@@ -46,7 +46,9 @@ pub(crate) struct ExecutionUnavailable;
 pub struct Admitted {
     pub request: RunRequest,
     pub inputs: Inputs,
-    pub selection: SelectedInputs,
+    pub selection: Option<SelectedInputs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_plan: Option<crate::admission::EpisodePlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participant_evidence: Option<crate::PairParticipants<crate::prerequisite::MotionEvidence>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,7 +70,7 @@ pub struct Work {
 impl Work {
     pub async fn admit(
         &self,
-        request: RunRequest,
+        mut request: RunRequest,
         caller: HubClient,
         profile: HubProfileId,
     ) -> Result<Admitted> {
@@ -82,9 +84,29 @@ impl Work {
         )
         .await?;
         let root = tempfile::tempdir_in(&self.root)?;
-        let materialized = Reader::new(self.hub.clone(), self.http.clone(), caller, profile)
-            .materialize(&request, root.path(), None, &self.facts)
+        let source = Reader::new(self.hub.clone(), self.http.clone(), caller, profile)
+            .prepare_admission(&request, root.path(), &self.facts)
             .await?;
+        let materialized = match source {
+            crate::admission::AdmissionSource::Materialized(value) => *value,
+            crate::admission::AdmissionSource::Planned(plan) => {
+                request.revision = format!("@{}", plan.project.revision.as_str());
+                return Ok(Admitted {
+                    request,
+                    inputs: Inputs {
+                        project: plan.project.clone(),
+                        library: plan.library.clone(),
+                        files: plan.verified_sources.clone(),
+                        controller_size: plan.controller_size,
+                    },
+                    selection: None,
+                    participant_evidence: None,
+                    parent_report,
+                    dependent_policies: plan.dependent_policies.clone(),
+                    episode_plan: Some(*plan),
+                });
+            }
+        };
         let files = crate::source::read(&materialized.mission_package)?;
         axionomy_engine::source::build(&files)?;
         let participant_evidence =
@@ -106,7 +128,8 @@ impl Work {
         Ok(Admitted {
             request,
             inputs: materialized.inputs,
-            selection: materialized.selection,
+            selection: Some(materialized.selection),
+            episode_plan: None,
             participant_evidence,
             parent_report,
             dependent_policies: dependent_policies(&materialized.physical)?,
@@ -169,21 +192,29 @@ impl Work {
                 }
             })
         };
+        let mut worker_dispatch_attempted = false;
+        let mut report_inputs = admitted.inputs.clone();
+        let mut report_selection = admitted.selection.clone();
+        let mut full_source_verified = admitted.episode_plan.is_none();
         let physical = async {
             crate::relationships::reauthorize(
                 admitted.parent_report.as_ref(),
                 &ArtifactClient::new(caller.clone(), self.http.clone()),
             )
             .await?;
-            let materialized =
-                Reader::new(self.hub.clone(), self.http.clone(), caller.clone(), profile)
-                    .materialize(
-                        &admitted.request,
-                        &source_root,
-                        Some(&admitted.inputs),
-                        &self.facts,
-                    )
-                    .await?;
+            let reader=Reader::new(self.hub.clone(),self.http.clone(),caller.clone(),profile);
+            let materialized=if let Some(plan)=&admitted.episode_plan {
+                tokio::select! {
+                    value=reader.materialize_planned(&admitted.request,&source_root,plan,&self.facts)=>value?,
+                    ()=stop.cancellation.cancelled()=>return Err(TaskStop::Cancelled.into()),
+                    ()=stop.interruption.cancelled()=>anyhow::bail!("source verification interrupted before physics"),
+                }
+            } else {
+                reader.materialize(&admitted.request,&source_root,Some(&admitted.inputs),&self.facts).await?
+            };
+            report_inputs=materialized.inputs.clone();
+            report_selection=Some(materialized.selection.clone());
+            full_source_verified=true;
             let current_evidence = match &materialized.physical {
                 crate::admission::PhysicalSpec::Pair(pair) => Some(&pair.evidence),
                 _ => None,
@@ -197,6 +228,7 @@ impl Work {
                 "dependent policy selection changed after admission"
             );
             ctx.checkpoint().await?;
+            worker_dispatch_attempted=true;
             execution::execute(
                 &self.program,
                 invocation,
@@ -218,8 +250,18 @@ impl Work {
 
         let mut incomplete_outputs = Vec::new();
         let mut published = Map::new();
+        let pre_physics_cancelled = admitted.episode_plan.is_some()
+            && !worker_dispatch_attempted
+            && stop.cancellation.is_cancelled()
+            && !stop.interruption.is_cancelled();
         let infrastructure_error = physical.as_ref().map_or_else(
-            |error| Some(error.to_string()),
+            |error| {
+                if pre_physics_cancelled {
+                    None
+                } else {
+                    Some(error.to_string())
+                }
+            },
             |executed| executed.infrastructure_error.clone(),
         );
         if let Ok(executed) = &physical {
@@ -288,7 +330,11 @@ impl Work {
             .map(|(artifact, sha256)| json!({"artifact":artifact,"sha256":sha256}));
         let report = json!({
             "format":"https://veoveo.ai/formats/simulation-run", "taskId":task, "invocationId":invocation,
-            "inputs":admitted.inputs, "selection":admitted.selection, "controller":controller,
+            "inputs":report_inputs, "selection":report_selection, "controller":controller,
+            "sourcePlan":admitted.episode_plan,
+            "inputVerification":{"fullSourceClosureVerified":full_source_verified},
+            "workerDispatchAttempted":worker_dispatch_attempted,
+            "prePhysicsOutcome":if pre_physics_cancelled {Some("cancelled")}else{None},
             "participants":admitted.request.participants, "participantEvidence":admitted.participant_evidence,
             "parentReport":admitted.parent_report, "dependentPolicies":admitted.dependent_policies,
             "executables":*self.facts, "physical":physical.as_ref().ok(), "infrastructureError":infrastructure_error,

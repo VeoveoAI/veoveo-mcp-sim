@@ -1738,3 +1738,11 @@ test('a pending Timeline read has one early heading and preserves that position 
   assertPrimaryTimeline(app);
   assert.equal(app.selectedHistories.length, 1);
 });
+
+test('a cancelled source-preparation Task has no invented physical mission or recording',async()=>{
+ const document={physical:null,sourcePlan:{project:'synthetic'},workerDispatchAttempted:false,prePhysicsOutcome:'cancelled',infrastructureError:null,executionGateClosed:false,outputs:{},incompleteOutputs:[]};
+ const app=fixture('motion',{failedProjection:document});await settle();const root=app.ids.get('inspection');
+ assert.equal(root.querySelector('.outcome').textContent,'cancelled');assert.match(root.textContent,/cancelled before physics started/);
+ assert.match(root.textContent,/No recording was produced/);assert.equal(root.querySelectorAll('video').length,0);
+ assert.doesNotMatch(root.textContent,/simulation failed|0\.0 simulated seconds|historical run/);
+});

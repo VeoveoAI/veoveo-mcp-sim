@@ -66,3 +66,9 @@ test('standalone projection is authoritative over independently readable asset m
  assert.match(evidence(report,{video:{}},{media:null,pointUnavailable:true}).text,/requested native point could not be opened/);
  assert.equal(evidence(report,{video:{}}).text,'The recording is available.');
 });
+
+test('cancelled source verification is not an infrastructure failure or historical missing movie',()=>{
+ const report={physical:null,sourcePlan:{project:'synthetic'},workerDispatchAttempted:false,prePhysicsOutcome:'cancelled',outputs:{}};
+ assert.equal(evidence(report,{}).text,'Cancelled before physics. No recording was produced.');
+ assert.notEqual(evidence({...report,workerDispatchAttempted:true},{}).text,'Cancelled before physics. No recording was produced.');
+});

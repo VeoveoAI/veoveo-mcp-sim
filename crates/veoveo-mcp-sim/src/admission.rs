@@ -716,6 +716,86 @@ impl PhysicalSpec {
         }
     }
 }
+/// Native addresses are frozen plans, never substitutes for unread file SHA256s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlannedFile {
+    pub logical_path: String,
+    pub source: SourceIdentity,
+    pub source_path: String,
+    pub address: String,
+    pub size: u64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EpisodePlan {
+    pub project: SourceIdentity,
+    pub library: SourceIdentity,
+    pub files: Vec<PlannedFile>,
+    /// Only these small Rhai bodies have already passed SHA256 verification.
+    pub verified_sources: Vec<InputFile>,
+    pub controller: veoveo_mcp_artifact::contract::ArtifactId,
+    pub controller_sha256: Digest,
+    pub controller_size: u64,
+    pub dependent_policies: Vec<SourceEpisodePolicy>,
+}
+pub enum AdmissionSource {
+    Materialized(Box<Materialized>),
+    Planned(Box<EpisodePlan>),
+}
+fn planned_files(wanted: &[WantedFile]) -> Result<Vec<PlannedFile>> {
+    let mut total = 0u64;
+    let files = wanted
+        .iter()
+        .map(|(logical, source, entry)| {
+            let size = entry.size.context("native file size missing")?;
+            total = total
+                .checked_add(size)
+                .context("native input plan size overflow")?;
+            ensure!(
+                size <= MAX_FILE_BYTES as u64 && total <= MAX_INPUT_BYTES as u64,
+                "native input plan exceeds byte bounds"
+            );
+            Ok(PlannedFile {
+                logical_path: logical.clone(),
+                source: source.clone(),
+                source_path: entry.path.clone(),
+                address: entry
+                    .address
+                    .as_deref()
+                    .context("native file content address missing")?
+                    .trim_matches('"')
+                    .to_owned(),
+                size,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        files.len() <= MAX_FILES,
+        "native input plan exceeds file bounds"
+    );
+    Ok(files)
+}
+fn verify_episode_plan(
+    plan: &EpisodePlan,
+    project: &SourceIdentity,
+    library: &SourceIdentity,
+    wanted: &[WantedFile],
+    scenario: &InputFile,
+) -> Result<()> {
+    ensure!(
+        &plan.project == project
+            && &plan.library == library
+            && plan.files == planned_files(wanted)?,
+        "native source catalog differs from admitted plan"
+    );
+    ensure!(
+        plan.verified_sources.iter().any(|file| file == scenario),
+        "scenario bytes differ from admitted plan"
+    );
+    Ok(())
+}
+
 pub struct Materialized {
     pub inputs: Inputs,
     pub selection: SelectedInputs,
@@ -1010,6 +1090,104 @@ pub(crate) fn review_scenario(bytes: &[u8]) -> Result<(crate::assets::Scenario, 
     let context = crate::assets::definition_context(&value)?;
     let compatible = parse_scenario_value(value).is_ok();
     Ok((context, compatible))
+}
+
+#[cfg(test)]
+mod episode_plan_tests {
+    use super::*;
+    fn fixture() -> (EpisodePlan, Vec<WantedFile>, InputFile) {
+        let project = SourceIdentity {
+            repository: "a".repeat(32).try_into().unwrap(),
+            revision: "b".repeat(64).try_into().unwrap(),
+            path: "/".into(),
+        };
+        let library = SourceIdentity {
+            repository: "c".repeat(32).try_into().unwrap(),
+            revision: "d".repeat(64).try_into().unwrap(),
+            path: "/".into(),
+        };
+        let wanted = vec![
+            (
+                "scenarios/course.rhai".into(),
+                project.clone(),
+                Entry {
+                    path: "scenarios/course.rhai".into(),
+                    kind: Kind::File,
+                    size: Some(3),
+                    address: Some("\"native-address\"".into()),
+                },
+            ),
+            (
+                "library/model.usd".into(),
+                library.clone(),
+                Entry {
+                    path: "model.usd".into(),
+                    kind: Kind::File,
+                    size: Some(123),
+                    address: Some("native-model-address".into()),
+                },
+            ),
+        ];
+        let scenario = InputFile {
+            logical_path: "scenarios/course.rhai".into(),
+            source: project.clone(),
+            source_path: "scenarios/course.rhai".into(),
+            address: "native-address".into(),
+            sha256: digest(b"#{}"),
+            size: 3,
+        };
+        let plan = EpisodePlan {
+            project,
+            library,
+            files: planned_files(&wanted).unwrap(),
+            verified_sources: vec![scenario.clone()],
+            controller: veoveo_mcp_artifact::contract::ArtifactId::new(),
+            controller_sha256: digest(b"unread policy fixture"),
+            controller_size: 44,
+            dependent_policies: Vec::new(),
+        };
+        (plan, wanted, scenario)
+    }
+    #[test]
+    fn unread_native_addresses_are_not_claimed_as_sha_verified_bytes() {
+        let (plan, mut wanted, scenario) = fixture();
+        let json = serde_json::to_value(&plan).unwrap();
+        assert!(json["files"][1].get("sha256").is_none());
+        assert_eq!(json["verifiedSources"].as_array().unwrap().len(), 1);
+        wanted[0].2.address = Some("native-address".into());
+        verify_episode_plan(&plan, &plan.project, &plan.library, &wanted, &scenario).unwrap();
+        assert_eq!(plan.files[0].address, "native-address");
+    }
+    #[test]
+    fn task_cannot_change_immutable_catalog_pins_or_verified_source() {
+        let (plan, wanted, scenario) = fixture();
+        for change in 0..5 {
+            let mut changed = wanted.clone();
+            let mut library = plan.library.clone();
+            let mut source = scenario.clone();
+            match change {
+                0 => changed[1].2.address = Some("different".into()),
+                1 => changed[1].2.size = Some(124),
+                2 => changed[1].1.revision = "e".repeat(64).try_into().unwrap(),
+                3 => library.revision = "f".repeat(64).try_into().unwrap(),
+                _ => source.sha256 = digest(b"changed Rhai"),
+            }
+            assert!(
+                verify_episode_plan(&plan, &plan.project, &library, &changed, &source).is_err()
+            );
+        }
+    }
+    #[test]
+    fn catalog_byte_bounds_apply_before_a_task_is_created() {
+        let (_, mut wanted, _) = fixture();
+        wanted[1].2.size = Some(MAX_FILE_BYTES as u64 + 1);
+        assert!(planned_files(&wanted).is_err());
+        wanted[1].2.size = None;
+        assert!(planned_files(&wanted).is_err());
+        wanted[1].2.size = Some(123);
+        wanted[1].2.address = None;
+        assert!(planned_files(&wanted).is_err());
+    }
 }
 
 #[cfg(test)]
@@ -1942,6 +2120,169 @@ impl Reader {
         Ok(link.target)
     }
 
+    async fn plan_episode(
+        &self,
+        request: &RunRequest,
+        episode: &EpisodeScenario,
+        project: SourceIdentity,
+        library: SourceIdentity,
+        wanted: &[WantedFile],
+        scenario: InputFile,
+    ) -> Result<EpisodePlan> {
+        use veoveo_mcp_artifact::contract::{ArtifactState, ReadArtifact};
+        ensure!(
+            request.participants.is_none(),
+            "native policy episode has one selected robot"
+        );
+        let controller = request
+            .controller
+            .context("native episode primary controller missing")?;
+        let sha = request
+            .controller_sha256
+            .as_ref()
+            .context("native episode primary digest missing")?;
+        let entry = wanted
+            .iter()
+            .find(|(path, _, _)| path == &episode.controller_contract)
+            .ok_or(UnadmittedInput)?;
+        ensure!(
+            entry
+                .2
+                .size
+                .is_some_and(|size| size <= crate::definition::MAX_BYTES as u64),
+            "controller companion exceeds source bound"
+        );
+        let (contract_file, bytes) = self.input_bytes(entry).await?;
+        let contract: EpisodeControllerContract =
+            axionomy_authoring::program::decode(&crate::definition::evaluate(&bytes)?)?;
+        let policies = episode
+            .policies
+            .iter()
+            .map(|policy| EpisodePolicyContract {
+                field: policy.field.clone(),
+                sha256: policy.sha256.as_str().into(),
+                format: policy.format.clone(),
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            contract.native_task == episode.native_task
+                && contract.checkpoint_sha256 == sha.as_str()
+                && contract.presets == episode.presets
+                && contract.interface.is_object()
+                && contract.policies == policies,
+            "native episode companion differs from declared policy inputs"
+        );
+        // Authenticated metadata establishes current read authority and real size;
+        // it does not claim those unread bytes match the authored digest yet.
+        let primary = self
+            .caller
+            .read(ReadArtifact {
+                artifact: controller,
+            })
+            .await?;
+        ensure!(
+            primary.artifact.artifact_id == controller
+                && primary.artifact.state == ArtifactState::Available,
+            "primary controller unavailable"
+        );
+        let controller_size = primary
+            .artifact
+            .size
+            .context("primary controller size unknown")?
+            .bytes();
+        ensure!(
+            controller_size > 0 && controller_size <= MAX_CHECKPOINT_BYTES,
+            "primary controller exceeds byte bound"
+        );
+        let mut policy_size = controller_size;
+        for policy in &episode.policies {
+            let record = self
+                .caller
+                .read(ReadArtifact {
+                    artifact: policy.artifact,
+                })
+                .await?;
+            ensure!(
+                record.artifact.artifact_id == policy.artifact
+                    && record.artifact.state == ArtifactState::Available,
+                "dependent controller unavailable"
+            );
+            let size = record
+                .artifact
+                .size
+                .context("dependent controller size unknown")?
+                .bytes();
+            ensure!(
+                size > 0 && size <= MAX_CHECKPOINT_BYTES,
+                "dependent controller exceeds byte bound"
+            );
+            policy_size = policy_size
+                .checked_add(size)
+                .context("policy input size overflow")?;
+        }
+        let files = planned_files(wanted)?;
+        ensure!(
+            files.iter().map(|f| f.size).sum::<u64>() + policy_size <= MAX_INPUT_BYTES as u64,
+            "source and policy plan exceed byte bound"
+        );
+        for required in [
+            &episode.scene,
+            &episode.robot_asset,
+            &format!("{}/package.rhai", episode.mission_package),
+        ] {
+            ensure!(
+                files.iter().any(|file| &file.logical_path == required),
+                UnadmittedInput
+            );
+        }
+        for binding in &episode.native_bindings {
+            let path = binding
+                .path
+                .to_str()
+                .context("native binding path is not UTF8")?;
+            ensure!(
+                files.iter().any(|file| file.logical_path == path),
+                UnadmittedInput
+            );
+        }
+        Ok(EpisodePlan {
+            project,
+            library,
+            files,
+            verified_sources: vec![scenario, contract_file],
+            controller,
+            controller_sha256: sha.clone(),
+            controller_size,
+            dependent_policies: episode.policies.clone(),
+        })
+    }
+
+    pub async fn prepare_admission(
+        &self,
+        request: &RunRequest,
+        root: &Path,
+        runtime: &crate::facts::RuntimeFacts,
+    ) -> Result<AdmissionSource> {
+        self.materialize_inner(request, root, None, None, runtime, true)
+            .await
+    }
+    pub async fn materialize_planned(
+        &self,
+        request: &RunRequest,
+        root: &Path,
+        plan: &EpisodePlan,
+        runtime: &crate::facts::RuntimeFacts,
+    ) -> Result<Materialized> {
+        match self
+            .materialize_inner(request, root, None, Some(plan), runtime, false)
+            .await?
+        {
+            AdmissionSource::Materialized(value) => Ok(*value),
+            AdmissionSource::Planned(_) => {
+                unreachable!("execution never returns an unverified plan")
+            }
+        }
+    }
     /// Resolve aliases only here. All subsequent reads use exact revisions.
     pub async fn materialize(
         &self,
@@ -1950,16 +2291,39 @@ impl Reader {
         expected: Option<&Inputs>,
         runtime: &crate::facts::RuntimeFacts,
     ) -> Result<Materialized> {
+        match self
+            .materialize_inner(request, root, expected, None, runtime, false)
+            .await?
+        {
+            AdmissionSource::Materialized(value) => Ok(*value),
+            AdmissionSource::Planned(_) => {
+                unreachable!("execution never returns an unverified plan")
+            }
+        }
+    }
+    async fn materialize_inner(
+        &self,
+        request: &RunRequest,
+        root: &Path,
+        expected: Option<&Inputs>,
+        plan: Option<&EpisodePlan>,
+        runtime: &crate::facts::RuntimeFacts,
+        defer_episode: bool,
+    ) -> Result<AdmissionSource> {
         selector_pin(&request.revision)?;
         ensure!(
             crate::definition::authored_path(request.scenario_path()),
             "an ordinary authored definition must be a scenarios/*.rhai source"
         );
 
-        let selected = expected.map_or_else(
-            || request.revision.clone(),
-            |inputs| format!("@{}", inputs.project.revision.as_str()),
-        );
+        let selected = plan
+            .map(|plan| format!("@{}", plan.project.revision.as_str()))
+            .unwrap_or_else(|| {
+                expected.map_or_else(
+                    || request.revision.clone(),
+                    |inputs| format!("@{}", inputs.project.revision.as_str()),
+                )
+            });
         let Catalog {
             project,
             library,
@@ -1976,6 +2340,33 @@ impl Reader {
         let (scenario_file, scenario_bytes) = self.input_bytes(scenario_entry).await?;
         let scenario = parse_scenario(&scenario_bytes)?;
         admit_training_features(&scenario, &runtime.worker)?;
+        if let Scenario::NativePolicyEpisode(episode) = &scenario {
+            let mut resolved = std::collections::BTreeMap::new();
+            for binding in &episode.native_bindings {
+                let path = binding
+                    .path
+                    .to_str()
+                    .context("native binding path is not UTF8")?;
+                if !wanted.iter().any(|(logical, _, _)| logical == path) {
+                    let file = self
+                        .linked_stage_file(&project, &mounts, path, &mut resolved)
+                        .await?;
+                    merge_stage_inputs(&mut wanted, vec![file])?;
+                }
+            }
+        }
+        if let Some(plan) = plan {
+            verify_episode_plan(plan, &project, &library, &wanted, &scenario_file)?;
+        }
+        if defer_episode && let Scenario::NativePolicyEpisode(episode) = &scenario {
+            let plan = tokio::time::timeout(
+                Duration::from_secs(30),
+                self.plan_episode(request, episode, project, library, &wanted, scenario_file),
+            )
+            .await
+            .context("bounded native episode source planning deadline")??;
+            return Ok(AdmissionSource::Planned(Box::new(plan)));
+        }
         if let Scenario::TrainVelocity(training) = &scenario {
             wanted = training_closure(wanted, request.scenario_path(), training)?;
         } else {
@@ -2421,14 +2812,41 @@ impl Reader {
                 _ => unreachable!("primary checkpoint belongs to single inference"),
             }
         }
-        Ok(Materialized {
+        if let Some(plan) = plan {
+            ensure!(
+                plan.verified_sources
+                    .iter()
+                    .all(|expected| inputs.files.contains(expected)),
+                "verified Rhai source differs from admitted plan"
+            );
+            let PhysicalSpec::Episode(spec) = &physical else {
+                anyhow::bail!("planned native episode changed capability")
+            };
+            ensure!(
+                request.controller == Some(plan.controller)
+                    && request.controller_sha256.as_ref() == Some(&plan.controller_sha256)
+                    && inputs.controller_size == plan.controller_size
+                    && spec.policies.len() == plan.dependent_policies.len(),
+                "planned controller identity differs"
+            );
+            for (actual, expected) in spec.policies.iter().zip(&plan.dependent_policies) {
+                ensure!(
+                    actual.field == expected.field
+                        && actual.artifact == expected.artifact.to_string()
+                        && actual.sha256 == expected.sha256.as_str()
+                        && actual.format == expected.format,
+                    "planned dependent policy identity differs"
+                );
+            }
+        }
+        Ok(AdmissionSource::Materialized(Box::new(Materialized {
             inputs,
             selection,
             physical,
             input_root: root.to_owned(),
             mission_package,
             max_physics_steps_per_request: max_steps,
-        })
+        })))
     }
 }
 

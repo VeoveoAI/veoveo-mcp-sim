@@ -397,6 +397,20 @@ pub async fn list(
     })
 }
 
+/// A pre-worker cancellation records the actual Task stop, never an invented mission.
+pub(crate) fn retained_outcome(report: &Value) -> Option<&str> {
+    report
+        .pointer("/physical/mission/status")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            (report["physical"].is_null()
+                && report["sourcePlan"].is_object()
+                && report["workerDispatchAttempted"] == false
+                && report["prePhysicsOutcome"] == "cancelled")
+                .then_some("cancelled")
+        })
+}
+
 fn enrich_candidate(report: &mut RunCandidate, inspection: &RunInspection, retained_title: bool) {
     report.source = recorded_scenario_path(&inspection.document).and_then(|scenario| {
         serde_json::from_value(inspection.document["inputs"]["project"]["revision"].clone())
@@ -407,12 +421,11 @@ fn enrich_candidate(report: &mut RunCandidate, inspection: &RunInspection, retai
                 scenario: scenario.to_owned(),
             })
     });
-    report.outcome = inspection
-        .document
-        .pointer("/physical/mission/status")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| Some("infrastructure_failed".to_owned()));
+    report.outcome = Some(
+        retained_outcome(&inspection.document)
+            .unwrap_or("infrastructure_failed")
+            .to_owned(),
+    );
     if let Some(path) = inspection
         .document
         .pointer("/replay/arguments/scenario")

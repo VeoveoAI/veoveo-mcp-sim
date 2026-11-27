@@ -1783,11 +1783,38 @@ one real terminal endpoint when off cadence; other capabilities retain their exi
 camera contract. The server independently checks decision/tick equality, XY distance
 and accepted endpoint pose against the same-invocation camera map.
 
-Dependent policy Artifacts are reauthorized and rehashed alongside the primary
-checkpoint at admission and execution, verified after worker reaping, retained as
+Dependent policy Artifact authority and declared digest bindings are checked alongside
+the primary checkpoint during bounded admission. Their full bytes are downloaded and
+hashed under renewable Task authority before execution and verified after worker
+reaping, retained as
 explicit `dependentPolicies` inputs and included in native Artifact derivation.
 Worker readiness diagnostics retain logical source paths rather than job paths.
 USD models and each bound USD source use the existing caller-bound native USD stage
 inspection and dependency closure; inspection does not infer a URDF package directory
 or promise a URDF-only portrait/glTF preview. Independently readable pinned roots
 remain reviewable when an optional source composition preview cannot complete.
+
+### Native episode admission and renewable Task authority
+
+A native policy episode creates the ordinary durable Task after bounded caller-bound
+source planning, before full asset/weight transfer. Admission freezes the immutable
+project and library identities, complete native catalog paths/content addresses and
+sizes, the verified scenario/companion bytes and their declared primary/dependent
+Artifact identities. Small source and Artifact metadata authorization still uses the
+current caller; planning never labels an unread model/texture/checkpoint SHA-verified.
+Other capabilities retain their existing complete pre-Task admission behavior.
+
+The Task's normal renewable caller client reauthorizes those same immutable inputs,
+composes the native stages, downloads and hashes the complete existing closure and
+policies, evaluates the native mission and validates the controller/worker interface
+before launching a worker. Changed catalogs, source pins, declared policies or bytes
+refuse. Existing byte/file/IPC/physics bounds and post-reap verification stay intact.
+No request bearer is persisted or extended and no permission is widened.
+
+A source/authorization failure or cancellation before physics is a real terminal
+Task, with the frozen plan and only actually verified source evidence retained;
+physical output is absent and no recording or measured steps are invented. A fully
+verified run retains the same normal complete Inputs/selection/provenance and Run
+again uses the original immutable source, with fresh authority. Cancellation remains
+cooperative, the original Task handle is durable and execution recovery stays
+InterruptedIndeterminate; source staging never silently redispatches physics.

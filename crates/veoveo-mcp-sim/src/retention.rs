@@ -169,10 +169,7 @@ fn output_metadata(access: &Access, kind: &str, bytes: &[u8]) -> Result<Artifact
             .unwrap_or(&fallback_name);
         metadata.insert("scenario".into(), json!(scenario));
         metadata.insert("scenarioName".into(), json!(name));
-        let outcome = report
-            .pointer("/physical/mission/status")
-            .and_then(Value::as_str)
-            .unwrap_or("infrastructure_failed");
+        let outcome = crate::runs::retained_outcome(&report).unwrap_or("infrastructure_failed");
         metadata.insert("outcome".into(), json!(outcome));
         if let Some(participant) = crate::runs::participant(&report) {
             metadata.insert("participant".into(), json!(participant));
@@ -229,6 +226,12 @@ pub(crate) async fn ready(parent: &Path, task: TaskId) -> Result<Option<Value>> 
 }
 
 pub(crate) fn stopped(report: &Value) -> bool {
+    if report["physical"].is_null()
+        && crate::runs::retained_outcome(report) == Some("cancelled")
+        && report["executionGateClosed"] == false
+    {
+        return true;
+    }
     matches!(
         report
             .pointer("/physical/workerCleanup")
@@ -697,9 +700,7 @@ fn completed(id: ArtifactId, report: &Value) -> Result<Published> {
             report: id,
             report_uri: ArtifactResource::artifact(id).to_uri()?,
             members,
-            mission_outcome: report
-                .pointer("/physical/mission/status")
-                .and_then(Value::as_str)
+            mission_outcome: crate::runs::retained_outcome(&report)
                 .unwrap_or("unavailable")
                 .to_owned(),
         },
@@ -848,6 +849,19 @@ mod tests {
     }
     fn deadline() -> tokio::time::Instant {
         tokio::time::Instant::now() + Duration::from_secs(5)
+    }
+
+    #[test]
+    fn cancelled_source_verification_has_no_fabricated_worker_or_mission() {
+        let mut report = json!({"physical":null,"sourcePlan":{"project":"synthetic"},"workerDispatchAttempted":false,"prePhysicsOutcome":"cancelled","executionGateClosed":false});
+        assert!(stopped(&report));
+        assert_eq!(crate::runs::retained_outcome(&report), Some("cancelled"));
+        report["workerDispatchAttempted"] = json!(true);
+        assert!(!stopped(&report));
+        assert_eq!(crate::runs::retained_outcome(&report), None);
+        report["workerDispatchAttempted"] = json!(false);
+        report["sourcePlan"] = Value::Null;
+        assert!(!stopped(&report));
     }
 
     #[tokio::test]
