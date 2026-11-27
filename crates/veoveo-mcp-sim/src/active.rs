@@ -14,6 +14,7 @@ use std::path::Path;
 pub(crate) enum ActiveMission {
     Navigation(Mission),
     Motion(MotionMission),
+    Episode(crate::episode::EpisodeMission),
     Training(TrainingMission),
     Game(Box<crate::game::GameBatch>),
 }
@@ -22,6 +23,7 @@ pub(crate) enum ActiveMission {
 pub enum MissionEvidence {
     Navigation(Box<MissionReport>),
     Motion(MotionReport),
+    Episode(crate::episode::EpisodeReport),
     Training(TrainingReport),
     Game(Box<crate::game::GameBatchReport>),
 }
@@ -30,6 +32,7 @@ impl MissionEvidence {
         match self {
             Self::Navigation(r) => r.status,
             Self::Motion(r) => r.status,
+            Self::Episode(r) => r.status,
             Self::Training(r) => r.status,
             Self::Game(r) => r.status,
         }
@@ -37,6 +40,13 @@ impl MissionEvidence {
     pub fn recording(&self) -> (u64, Vec<(u64, [f64; 3])>) {
         match self {
             Self::Navigation(r) => (
+                r.physics_dt_ns,
+                r.observations
+                    .iter()
+                    .map(|o| (o.completed_physics_steps, o.position_m))
+                    .collect(),
+            ),
+            Self::Episode(r) => (
                 r.physics_dt_ns,
                 r.observations
                     .iter()
@@ -109,6 +119,26 @@ impl ActiveMission {
                     world.as_ref().clone(),
                 )?)),
             },
+            PhysicalSpec::Episode(spec) => {
+                let relative = spec
+                    .robot_asset
+                    .strip_prefix(&spec.input_root)
+                    .map_err(|_| MissionError::InvalidWorld("episode model escaped inputs"))?;
+                let file = inputs
+                    .files
+                    .iter()
+                    .find(|file| Path::new(&file.logical_path) == relative)
+                    .ok_or(MissionError::InvalidWorld(
+                        "episode model missing from admitted identities",
+                    ))?;
+                Ok(Self::Episode(crate::episode::EpisodeMission::create(
+                    files,
+                    store,
+                    invocation,
+                    spec.as_ref().clone(),
+                    file.sha256.as_str().to_owned(),
+                )?))
+            }
             PhysicalSpec::Training(spec) => {
                 let relative = spec
                     .robot_asset_path
@@ -138,6 +168,7 @@ impl ActiveMission {
         match self {
             Self::Navigation(m) => m.initialize(),
             Self::Motion(m) => m.initialize(),
+            Self::Episode(m) => m.initialize(),
             Self::Training(m) => m.initialize(),
             Self::Game(m) => m.initialize(),
         }
@@ -146,6 +177,7 @@ impl ActiveMission {
         match self {
             Self::Navigation(m) => m.ready(reply),
             Self::Motion(m) => m.ready(reply),
+            Self::Episode(m) => m.ready(reply),
             Self::Training(m) => m.ready(reply),
             Self::Game(m) => m.ready(reply),
         }
@@ -154,6 +186,7 @@ impl ActiveMission {
         match self {
             Self::Navigation(m) => m.request(max).map(Some),
             Self::Motion(m) => m.request(max).map(Some),
+            Self::Episode(m) => m.request(max).map(Some),
             Self::Training(m) => m.request(max).map(Some),
             Self::Game(m) => m.request(max),
         }
@@ -162,6 +195,7 @@ impl ActiveMission {
         match self {
             Self::Navigation(m) => m.accept(reply),
             Self::Motion(m) => m.accept(reply),
+            Self::Episode(m) => m.accept(reply),
             Self::Training(m) => m.accept(reply),
             Self::Game(m) => m.accept(reply),
         }
@@ -170,6 +204,7 @@ impl ActiveMission {
         match self {
             Self::Navigation(m) => m.cancel_command(),
             Self::Motion(m) => m.cancel_command(),
+            Self::Episode(m) => m.cancel_command(),
             Self::Training(m) => m.cancel_command(),
             Self::Game(m) => m.cancel_command(),
         }
@@ -184,6 +219,7 @@ impl ActiveMission {
         match self {
             Self::Navigation(m) => m.cancelled(),
             Self::Motion(m) => m.cancelled(),
+            Self::Episode(m) => m.cancelled(),
             Self::Training(m) => m.cancelled(),
             Self::Game(m) => m.halt("cancelled"),
         }
@@ -192,6 +228,7 @@ impl ActiveMission {
         match self {
             Self::Navigation(m) => m.interrupted(),
             Self::Motion(m) => m.interrupted(),
+            Self::Episode(m) => m.interrupted(),
             Self::Training(m) => m.interrupted(),
             Self::Game(m) => m.halt("interrupted"),
         }
@@ -200,6 +237,7 @@ impl ActiveMission {
         match self {
             Self::Navigation(m) => Ok(MissionEvidence::Navigation(Box::new(m.report()?))),
             Self::Motion(m) => Ok(MissionEvidence::Motion(m.report()?)),
+            Self::Episode(m) => Ok(MissionEvidence::Episode(m.report()?)),
             Self::Training(m) => Ok(MissionEvidence::Training(m.report()?)),
             Self::Game(m) => Ok(MissionEvidence::Game(Box::new(m.report()?))),
         }
@@ -208,6 +246,7 @@ impl ActiveMission {
         match self {
             Self::Navigation(m) => m.export_semantic_snapshot(path),
             Self::Motion(m) => m.export(path),
+            Self::Episode(m) => m.export(path),
             Self::Training(m) => m.export(path),
             Self::Game(m) => m.export(path),
         }

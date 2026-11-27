@@ -101,3 +101,11 @@ test('a failed forward check reports measured command travel without inventing t
  assert.equal(text,'Unitree Lite3 did not meet the forward criterion after 8.0 simulated seconds. It moved 0.047 m along its starting heading during 3.0 simulated seconds of that command.');
  assert.doesNotMatch(text,/0\.60|fell/);
 });
+
+// Synthetic retained episode readout, not a navigation-policy qualification.
+test('native episode arrival names measured goal clock and distance without inventing waypoints',()=>{
+ const episode={status:'completed',physicsDtNs:5000000,completedPhysicsSteps:'2884',observations:[{sequence:1,action:'navigate',outcome:'arrived',goalReached:true,goalDistanceM:.195,policyDecisions:721}]};
+ assert.equal(describe(episode,{robot:{name:'Fixture biped'}}),'Fixture biped reached the goal in 14.42 simulated seconds. Distance from the goal center: 0.195 m.');
+ assert.equal(describe({...episode,status:'failed',observations:[{...episode.observations[0],outcome:'timeout',goalReached:false}]},{robot:{name:'Fixture biped'}}),'Fixture biped exhausted the physics-step budget for navigate after 14.4 simulated seconds.');
+ assert.doesNotMatch(describe({...episode,status:'failed'}),/reached the goal/);
+});

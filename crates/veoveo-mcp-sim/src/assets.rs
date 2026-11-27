@@ -258,6 +258,8 @@ pub(crate) struct Scenario {
     #[serde(default)]
     pub(crate) scene: Option<String>,
     #[serde(default)]
+    pub(crate) native_bindings: Vec<crate::contract::EpisodeBinding>,
+    #[serde(default)]
     pub(crate) control: Option<String>,
     #[serde(default)]
     seed: Option<u64>,
@@ -613,6 +615,7 @@ pub(crate) fn definition_context(value: &rhai::Dynamic) -> Result<Scenario> {
         value,
         &[
             "scene",
+            "native_bindings",
             "control",
             "seed",
             "training",
@@ -661,6 +664,18 @@ pub(crate) fn definition_context(value: &rhai::Dynamic) -> Result<Scenario> {
     if let Some(scene) = &scenario.scene {
         safe_relative(scene)?;
     }
+    ensure!(
+        scenario.native_bindings.len() <= 32,
+        "native source binding count outside bound"
+    );
+    for binding in &scenario.native_bindings {
+        safe_relative(
+            binding
+                .path
+                .to_str()
+                .context("native binding is not UTF8")?,
+        )?;
+    }
     let control = scenario.control.as_deref().unwrap_or("waypoint_navigation");
     match control {
         "virtual_tag" => {
@@ -678,7 +693,7 @@ pub(crate) fn definition_context(value: &rhai::Dynamic) -> Result<Scenario> {
                 safe_relative(&participant.robot_asset)?;
             }
         }
-        "waypoint_navigation" | "body_velocity" | "train_velocity" => {
+        "waypoint_navigation" | "body_velocity" | "train_velocity" | "native_policy_episode" => {
             ensure!(
                 scenario.participants.is_empty(),
                 "ordinary source has no paired participants"
@@ -773,6 +788,7 @@ fn recorded_context(report: &Value, files: &[InputFile], path: &str) -> Result<S
         .transpose()?;
     Ok(Scenario {
         scene: selected.scene.map(|file| file.logical_path),
+        native_bindings: Vec::new(),
         control: if !participants.is_empty() {
             Some("virtual_tag".into())
         } else {
@@ -1022,6 +1038,11 @@ async fn robot_preview(
     role: &str,
 ) -> RobotPreview {
     let mut output = RobotPreview::default();
+    // The URDF package's optional picture/glTF manifest is not a USD contract.
+    // The exact caller-authorized model file remains the primary source link.
+    if !robot.logical_path.to_ascii_lowercase().ends_with(".urdf") {
+        return output;
+    }
     let result = bounded_source(optional_deadline(deadline), role, "robot-preview", async {
         let (presentation, revision) = presentation(reader, artifacts, robot, files).await?;
         output.name = Some(presentation.display_name);

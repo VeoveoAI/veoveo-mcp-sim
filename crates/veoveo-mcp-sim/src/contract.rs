@@ -127,6 +127,104 @@ pub struct Acceptance {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct EpisodeBinding {
+    pub kind: String,
+    pub field: String,
+    pub path: PathBuf,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodePolicyContract {
+    pub field: String,
+    pub sha256: String,
+    pub format: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodePolicy {
+    pub field: String,
+    pub path: PathBuf,
+    pub artifact: String,
+    pub sha256: String,
+    pub size: u64,
+    pub format: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodeSetting {
+    pub term: String,
+    pub parameter: String,
+    pub value: f64,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodeGoal {
+    pub command: String,
+    pub reached: String,
+    pub position: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodeCamera {
+    pub eye_offset_m: [f64; 3],
+    pub target_offset_m: [f64; 3],
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodeBuffers {
+    pub max_triangle_pairs: u64,
+    pub rigid_contact_max: u64,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodeControllerContract {
+    pub native_task: String,
+    pub checkpoint_sha256: String,
+    pub presets: Vec<String>,
+    pub interface: serde_json::Value,
+    pub policies: Vec<EpisodePolicyContract>,
+    pub producer: serde_json::Value,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodeSpec {
+    pub input_root: PathBuf,
+    pub scene: PathBuf,
+    pub robot_asset: PathBuf,
+    pub native_task: String,
+    pub presets: Vec<String>,
+    pub controller_checkpoint_path: PathBuf,
+    pub controller_contract: EpisodeControllerContract,
+    pub native_bindings: Vec<EpisodeBinding>,
+    pub policies: Vec<EpisodePolicy>,
+    pub command_settings: Vec<EpisodeSetting>,
+    pub goal: EpisodeGoal,
+    pub robot: String,
+    pub physics_dt_ns: u64,
+    pub policy_decimation: u32,
+    pub seed: u64,
+    pub collision_buffers: EpisodeBuffers,
+    pub camera: EpisodeCamera,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpisodeObservation {
+    pub sequence: Sequence,
+    pub action: String,
+    pub outcome: ObservedOutcome,
+    pub completed_physics_steps: u64,
+    pub policy_decisions: u64,
+    pub goal_reached: bool,
+    pub position_m: [f64; 3],
+    pub orientation_wxyz: [f64; 4],
+    pub linear_velocity_mps: [f64; 3],
+    pub goal_position_m: [f64; 3],
+    pub goal_distance_m: f64,
+    pub terminal_terms: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorldSpec {
     #[serde(default)]
     pub control_mode: ControlMode,
@@ -373,6 +471,14 @@ pub struct WorkerInput {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerCommand {
+    InitializeEpisode {
+        episode: Box<EpisodeSpec>,
+    },
+    NavigateEpisode {
+        sequence: Sequence,
+        action: String,
+        max_physics_steps: u64,
+    },
     InitializePairs {
         pair: Box<PairWorldSpec>,
     },
@@ -490,6 +596,12 @@ pub struct WorkerOutput {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerEvent {
+    EpisodeReady {
+        inputs: serde_json::Value,
+    },
+    EpisodeObserved {
+        observation: EpisodeObservation,
+    },
     PairsReady {
         inputs: serde_json::Value,
     },
@@ -538,6 +650,8 @@ impl<'de> Deserialize<'de> for WorkerCommand {
         #[derive(Deserialize)]
         #[serde(rename_all = "snake_case")]
         enum Kind {
+            InitializeEpisode,
+            NavigateEpisode,
             InitializePairs,
             AdvancePairs,
             PresentPairs,
@@ -556,6 +670,8 @@ impl<'de> Deserialize<'de> for WorkerCommand {
             kind: Kind,
             #[serde(default)]
             world: Presence<Box<WorldSpec>>,
+            #[serde(default)]
+            episode: Presence<Box<EpisodeSpec>>,
             #[serde(default)]
             pair: Presence<Box<PairWorldSpec>>,
             #[serde(default)]
@@ -578,6 +694,39 @@ impl<'de> Deserialize<'de> for WorkerCommand {
         use Presence::{Absent, Present};
         match Wire::deserialize(deserializer)? {
             Wire {
+                kind: Kind::InitializeEpisode,
+                episode: Present(episode),
+                presentation: Absent,
+                pair: Absent,
+                interval: Absent,
+                world: Absent,
+                training: Absent,
+                sequence: Absent,
+                waypoint: Absent,
+                max_physics_steps: Absent,
+                action: Absent,
+                velocity_mps_radps: Absent,
+            } => Ok(Self::InitializeEpisode { episode }),
+            Wire {
+                kind: Kind::NavigateEpisode,
+                episode: Absent,
+                presentation: Absent,
+                pair: Absent,
+                interval: Absent,
+                world: Absent,
+                training: Absent,
+                sequence: Present(sequence),
+                waypoint: Absent,
+                max_physics_steps: Present(max_physics_steps),
+                action: Present(action),
+                velocity_mps_radps: Absent,
+            } => Ok(Self::NavigateEpisode {
+                sequence,
+                action,
+                max_physics_steps,
+            }),
+            Wire {
+                episode: Absent,
                 kind: Kind::PresentPairs,
                 presentation: Present(presentation),
                 pair: Absent,
@@ -592,6 +741,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
             } => Ok(Self::PresentPairs { presentation }),
 
             Wire {
+                episode: Absent,
                 presentation: Absent,
                 kind: Kind::InitializePairs,
                 pair: Present(pair),
@@ -605,6 +755,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::InitializePairs { pair }),
             Wire {
+                episode: Absent,
                 presentation: Absent,
                 kind: Kind::AdvancePairs,
                 pair: Absent,
@@ -618,6 +769,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::AdvancePairs { sequence, interval }),
             Wire {
+                episode: Absent,
                 presentation: Absent,
                 kind: Kind::Initialize,
                 pair: Absent,
@@ -631,6 +783,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::Initialize { world }),
             Wire {
+                episode: Absent,
                 presentation: Absent,
                 kind: Kind::Navigate,
                 pair: Absent,
@@ -648,6 +801,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 max_physics_steps,
             }),
             Wire {
+                episode: Absent,
                 presentation: Absent,
                 kind: Kind::Control,
                 pair: Absent,
@@ -666,6 +820,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 max_physics_steps,
             }),
             Wire {
+                episode: Absent,
                 presentation: Absent,
                 kind: Kind::Cancel,
                 pair: Absent,
@@ -679,6 +834,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::Cancel { sequence }),
             Wire {
+                episode: Absent,
                 presentation: Absent,
                 kind: Kind::Shutdown,
                 pair: Absent,
@@ -692,6 +848,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::Shutdown),
             Wire {
+                episode: Absent,
                 presentation: Absent,
                 kind: Kind::InitializeTraining,
                 pair: Absent,
@@ -705,6 +862,7 @@ impl<'de> Deserialize<'de> for WorkerCommand {
                 velocity_mps_radps: Absent,
             } => Ok(Self::InitializeTraining { training }),
             Wire {
+                episode: Absent,
                 presentation: Absent,
                 kind: Kind::Train,
                 pair: Absent,
@@ -729,6 +887,8 @@ impl<'de> Deserialize<'de> for WorkerEvent {
         #[derive(Deserialize)]
         #[serde(rename_all = "snake_case")]
         enum Kind {
+            EpisodeReady,
+            EpisodeObserved,
             PairsReady,
             PairsObserved,
             PairsPresented,
@@ -754,6 +914,23 @@ impl<'de> Deserialize<'de> for WorkerEvent {
         }
         use Presence::{Absent, Present};
         match Wire::deserialize(deserializer)? {
+            Wire {
+                kind: Kind::EpisodeReady,
+                inputs: Present(inputs),
+                acknowledgement: Absent,
+                waypoints: Absent,
+                observation: Absent,
+            } => Ok(Self::EpisodeReady { inputs }),
+            Wire {
+                kind: Kind::EpisodeObserved,
+                inputs: Absent,
+                acknowledgement: Absent,
+                waypoints: Absent,
+                observation: Present(observation),
+            } => Ok(Self::EpisodeObserved {
+                observation: serde_json::from_value(observation)
+                    .map_err(serde::de::Error::custom)?,
+            }),
             Wire {
                 kind: Kind::PairsPresented,
                 acknowledgement: Present(acknowledgement),

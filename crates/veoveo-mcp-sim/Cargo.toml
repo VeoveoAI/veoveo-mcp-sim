@@ -79,3 +79,7 @@ required-features = ["mission-fixtures"]
 [[test]]
 name = "game"
 required-features = ["mission-fixtures"]
+
+[[test]]
+name = "episode"
+required-features = ["mission-fixtures"]

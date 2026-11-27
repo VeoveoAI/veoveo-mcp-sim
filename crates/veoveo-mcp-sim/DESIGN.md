@@ -1746,3 +1746,48 @@ authored labels and bound width/height, and the child clamps the native popup's
 actual rendered rectangle to the viewport. This applies on keyboard focus and
 pointer hover, including the native tree's own scrolling. Viewport resize updates
 the open portal without requiring another hover; unmount removes its listener.
+
+## Installed policy episode admission
+
+`native_policy_episode` is an ordinary finite `sim__run` capability. Its restricted
+Rhai definition selects an installed manager-based task, native presets, exact model
+and consumed scene assets, an independent policy companion and bounded data bindings.
+USD dependencies use the same caller-bound native source reads, verified file bytes
+and local closure as other scenarios. Primary and declared dependent policies use
+Artifact current-caller reads with exact digest/size checks; all bytes are prefetched
+before the confined worker starts. Closed binding kinds identify native USD/ground
+asset fields or dependent policy fields, never imports, method calls, arbitrary
+Python or a source-defined class. The generic service/runtime contain no robot ID,
+asset URL, policy digest, course or goal-specific switch.
+
+The native package requests an action through the existing `request`, `command`,
+`observe`, `status`, `steps` and `halt` interface. A command supplies a bounded
+`max_physics_steps`. Its accepted observation records the original request/accepted
+native points, actual interval steps, pre-reset pose/goal/termination sample and
+horizontal goal distance. The actual installed command boolean drives the reported
+arrival; authored Rhai still decides whether it satisfies the mission. A timeout,
+physical terminal, cancellation or missing reliable measurement remains explicit.
+No new Task store, semantic state, controller registry or execution service is added.
+Normal permission rechecks, immutable executable guard, GPU permit, worker cleanup,
+report/snapshot and original movie/frame-map Artifact publication remain authority.
+Read-only discovery and pinned source inspection project this current definition
+without implying runtime/controller availability or a completed physical run.
+
+The episode mission commits one authored request and its measured observation through
+that same Program and native store. The observation retains exact request/accepted
+points, completed physics ticks, policy decisions, pre-reset pose, native goal flag,
+XY distance and termination terms. The Rhai package decides whether that measurement
+satisfies its objective. A timeout does not become an arrival. Camera maps use two
+native decisions per frame (25 fps for 5 ms physics and decimation four), including
+one real terminal endpoint when off cadence; other capabilities retain their existing
+camera contract. The server independently checks decision/tick equality, XY distance
+and accepted endpoint pose against the same-invocation camera map.
+
+Dependent policy Artifacts are reauthorized and rehashed alongside the primary
+checkpoint at admission and execution, verified after worker reaping, retained as
+explicit `dependentPolicies` inputs and included in native Artifact derivation.
+Worker readiness diagnostics retain logical source paths rather than job paths.
+USD models and each bound USD source use the existing caller-bound native USD stage
+inspection and dependency closure; inspection does not infer a URDF package directory
+or promise a URDF-only portrait/glTF preview. Independently readable pinned roots
+remain reviewable when an optional source composition preview cannot complete.

@@ -448,6 +448,25 @@ async fn verify_inputs(
             )
             .await
         }
+        PhysicalSpec::Episode(spec) => {
+            admission::verify_files(
+                &materialized.input_root,
+                &materialized.inputs,
+                &spec.controller_checkpoint_path,
+                digest.context("controller digest missing for inference")?,
+            )
+            .await?;
+            for policy in &spec.policies {
+                admission::verify_checkpoint(
+                    &materialized.input_root,
+                    &policy.path,
+                    policy.size,
+                    &policy.sha256.parse()?,
+                )
+                .await?;
+            }
+            Ok(())
+        }
         PhysicalSpec::Training(_) => {
             admission::verify_sources(&materialized.input_root, &materialized.inputs).await
         }

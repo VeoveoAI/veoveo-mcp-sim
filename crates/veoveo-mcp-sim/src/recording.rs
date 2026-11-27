@@ -237,7 +237,28 @@ async fn freeze_inner(parent: &Path, mission: &MissionEvidence) -> Result<Value>
     let capture: Value = serde_json::from_slice(&metadata)?;
     let frames = read_worker_file(&root, "recording/frames.jsonl", FRAME_LIMIT).await?;
     let (physics_dt_ns, observations) = mission.recording();
-    validate_map(&capture, &frames, physics_dt_ns, &observations)?;
+    if let MissionEvidence::Episode(report) = mission {
+        let every = u64::from(report.policy_decimation)
+            .checked_mul(2)
+            .context("episode cadence overflow")?;
+        let frame_ns = physics_dt_ns
+            .checked_mul(every)
+            .context("episode frame clock overflow")?;
+        ensure!(
+            frame_ns > 0 && 1_000_000_000u64.is_multiple_of(frame_ns),
+            "nonintegral episode recording FPS"
+        );
+        validate_map_cadence(
+            &capture,
+            &frames,
+            physics_dt_ns,
+            &observations,
+            every,
+            1_000_000_000 / frame_ns,
+        )?;
+    } else {
+        validate_map(&capture, &frames, physics_dt_ns, &observations)?;
+    }
     let video = read_worker_file(&root, "recording/live-camera.mp4", VIDEO_LIMIT).await?;
     validate_container(&video)?;
     ensure!(
@@ -330,6 +351,21 @@ fn validate_map(
     physics_dt_ns: u64,
     observations: &[(u64, [f64; 3])],
 ) -> Result<()> {
+    validate_map_cadence(capture, bytes, physics_dt_ns, observations, EVERY, FPS)
+}
+
+fn validate_map_cadence(
+    capture: &Value,
+    bytes: &[u8],
+    physics_dt_ns: u64,
+    observations: &[(u64, [f64; 3])],
+    every: u64,
+    fps: u64,
+) -> Result<()> {
+    ensure!(
+        every > 0 && fps > 0 && fps <= 60,
+        "capture cadence outside bounds"
+    );
     ensure!(
         capture["kind"] == "same-invocation-native-camera"
             && capture["nativeLiveModelState"] == true
@@ -348,7 +384,7 @@ fn validate_map(
     ensure!(
         integer(capture, "width")? == 1280
             && integer(capture, "height")? == 720
-            && integer(capture, "fps")? == FPS
+            && integer(capture, "fps")? == fps
             && integer(capture, "physicsDtNs")? == physics_dt_ns
             && physics_dt_ns == 5_000_000,
         "native capture timing/dimensions differ"
@@ -361,7 +397,7 @@ fn validate_map(
     );
     let lines = std::str::from_utf8(bytes)?.lines().collect::<Vec<_>>();
     ensure!(
-        !lines.is_empty() && lines.len() <= (MAX_STEPS / EVERY + 2) as usize,
+        !lines.is_empty() && lines.len() <= (MAX_STEPS / every + 2) as usize,
         "capture frame count outside bound"
     );
     ensure!(
@@ -383,22 +419,22 @@ fn validate_map(
         if let Some(previous) = last_step {
             ensure!(
                 step > previous
-                    && (step == previous + EVERY
-                        || (index + 1 == lines.len() && step == actual && step < previous + EVERY)),
+                    && (step == previous + every
+                        || (index + 1 == lines.len() && step == actual && step < previous + every)),
                 "capture steps are not the native sampling cadence"
             );
         } else {
             ensure!(step == 0, "capture does not start at initial world");
         }
         ensure!(
-            row["terminalOffCadenceSample"] == (!step.is_multiple_of(EVERY)),
+            row["terminalOffCadenceSample"] == (!step.is_multiple_of(every)),
             "terminal sample flag differs"
         );
         ensure!(
             (number(&row, "simulationTimeSeconds")? - step as f64 * physics_dt_ns as f64 / 1e9)
                 .abs()
                 < 1e-8
-                && (number(&row, "videoTimeSeconds")? - index as f64 / FPS as f64).abs() < 1e-8,
+                && (number(&row, "videoTimeSeconds")? - index as f64 / fps as f64).abs() < 1e-8,
             "capture frame clock differs"
         );
         last_pose = vector::<3>(&row, "rootPositionM")?;
@@ -423,7 +459,7 @@ fn validate_map(
         ensure!(
             last_step == Some(actual)
                 && lines.len() as u64
-                    == actual / EVERY + 1 + u64::from(!actual.is_multiple_of(EVERY)),
+                    == actual / every + 1 + u64::from(!actual.is_multiple_of(every)),
             "finalized capture omits native terminal sample"
         );
     }
@@ -768,5 +804,30 @@ mod tests {
         validate_map(&capture, frames.as_bytes(), 5_000_000, &[]).unwrap();
         capture["encoder"]["frames"] = json!(4);
         assert!(validate_map(&capture, frames.as_bytes(), 5_000_000, &[]).is_err());
+    }
+    #[test]
+    fn native_episode_fused_decisions_keep_real_25fps_eight_tick_mapping() {
+        let capture = json!({"kind":"same-invocation-native-camera","nativeLiveModelState":true,"visualShapeLoading":true,
+            "renderer":"Newton ViewerGL headless EGL","geometryCudaInterop":"ALL","rawPixelHostTransfers":false,
+            "cpuVideoProcessing":false,"offlinePoseReanimation":false,"complete":true,"width":1280,"height":720,
+            "fps":25,"physicsDtNs":5000000,"actualPhysicsSteps":20,"lastCapturedPhysicsStep":20,"frames":4,"encoder":{"frames":4}});
+        let frames=[0_u64,8,16,20].iter().enumerate().map(|(i,step)|json!({"frame":i,"physicsStep":step,
+            "simulationTimeSeconds":*step as f64*0.005,"videoTimeSeconds":i as f64/25.,"terminalOffCadenceSample":!step.is_multiple_of(8),
+            "rootPositionM":[0,0,0.3],"rootOrientationWxyz":[1,0,0,0],"cameraPositionM":[1,-1,1],"cameraTargetM":[0,0,0.3],
+            "cameraAndEncodeApiWallSeconds":0.01}).to_string()).collect::<Vec<_>>().join("\n");
+        validate_map_cadence(
+            &capture,
+            frames.as_bytes(),
+            5000000,
+            &[(20, [0., 0., 0.3])],
+            8,
+            25,
+        )
+        .unwrap();
+        assert!(validate_map(&capture, frames.as_bytes(), 5000000, &[]).is_err());
+        let false_clock = frames.replace("0.04", "0.05");
+        assert!(
+            validate_map_cadence(&capture, false_clock.as_bytes(), 5000000, &[], 8, 25).is_err()
+        );
     }
 }

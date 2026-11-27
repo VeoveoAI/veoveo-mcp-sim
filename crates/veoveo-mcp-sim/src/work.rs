@@ -51,6 +51,8 @@ pub struct Admitted {
     pub participant_evidence: Option<crate::PairParticipants<crate::prerequisite::MotionEvidence>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_report: Option<crate::relationships::ParentRun>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependent_policies: Vec<crate::admission::SourceEpisodePolicy>,
 }
 
 pub struct Work {
@@ -107,6 +109,7 @@ impl Work {
             selection: materialized.selection,
             participant_evidence,
             parent_report,
+            dependent_policies: dependent_policies(&materialized.physical)?,
         })
     }
 
@@ -188,6 +191,10 @@ impl Work {
             ensure!(
                 current_evidence == admitted.participant_evidence.as_ref(),
                 "participant evidence changed after admission"
+            );
+            ensure!(
+                dependent_policies(&materialized.physical)? == admitted.dependent_policies,
+                "dependent policy selection changed after admission"
             );
             ctx.checkpoint().await?;
             execution::execute(
@@ -283,7 +290,7 @@ impl Work {
             "format":"https://veoveo.ai/formats/simulation-run", "taskId":task, "invocationId":invocation,
             "inputs":admitted.inputs, "selection":admitted.selection, "controller":controller,
             "participants":admitted.request.participants, "participantEvidence":admitted.participant_evidence,
-            "parentReport":admitted.parent_report,
+            "parentReport":admitted.parent_report, "dependentPolicies":admitted.dependent_policies,
             "executables":*self.facts, "physical":physical.as_ref().ok(), "infrastructureError":infrastructure_error,
             "executionGateClosed":execution_gate_closed,
             "outputs":published, "incompleteOutputs":incomplete_outputs,
@@ -619,5 +626,25 @@ mod tests {
             std::fs::read(external.path().join("keep")).unwrap(),
             b"untouched"
         );
+    }
+}
+
+fn dependent_policies(
+    spec: &crate::admission::PhysicalSpec,
+) -> Result<Vec<crate::admission::SourceEpisodePolicy>> {
+    match spec {
+        crate::admission::PhysicalSpec::Episode(spec) => spec
+            .policies
+            .iter()
+            .map(|policy| {
+                Ok(crate::admission::SourceEpisodePolicy {
+                    field: policy.field.clone(),
+                    artifact: policy.artifact.parse()?,
+                    sha256: policy.sha256.parse()?,
+                    format: policy.format.clone(),
+                })
+            })
+            .collect(),
+        _ => Ok(Vec::new()),
     }
 }

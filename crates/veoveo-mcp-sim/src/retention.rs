@@ -351,6 +351,9 @@ where
             .transpose()?
             .into_iter()
             .collect();
+        for policy in report["dependentPolicies"].as_array().into_iter().flatten() {
+            controller.insert(serde_json::from_value(policy["artifact"].clone())?);
+        }
         for team in ["red", "blue"] {
             for field in ["controller", "evidenceReport"] {
                 if let Some(id) = report.pointer(&format!("/participants/{team}/{field}")) {
@@ -611,6 +614,9 @@ where
     {
         derived.insert(serde_json::from_value(id.clone())?);
     }
+    for policy in report["dependentPolicies"].as_array().into_iter().flatten() {
+        derived.insert(serde_json::from_value(policy["artifact"].clone())?);
+    }
     for team in ["red", "blue"] {
         for field in ["controller", "evidenceReport"] {
             if let Some(id) = report.pointer(&format!("/participants/{team}/{field}")) {
@@ -842,6 +848,37 @@ mod tests {
     }
     fn deadline() -> tokio::time::Instant {
         tokio::time::Instant::now() + Duration::from_secs(5)
+    }
+
+    #[tokio::test]
+    async fn dependent_policy_is_retained_in_media_and_report_native_lineage() {
+        let (dir, access, controller) = fixture().await;
+        let walker = ArtifactId::new();
+        let mut report: Value =
+            serde_json::from_slice(&read(&dir.path().join(READY), REPORT_LIMIT).await.unwrap())
+                .unwrap();
+        report["dependentPolicies"] = json!([{"field":"actions.walker.policy_path","artifact":walker,"sha256":digest(b"synthetic walker"),"format":"torchscript"}]);
+        atomic(
+            &dir.path().join(READY),
+            &serde_json::to_vec(&report).unwrap(),
+        )
+        .await
+        .unwrap();
+        let provider = Arc::new(Provider::default());
+        let uploader = Fake::new(provider.clone(), "current-owner");
+        publish(
+            dir.path(),
+            &access,
+            &uploader,
+            || std::future::ready(Ok(access.clone())),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        let calls = provider.calls.lock().unwrap();
+        assert!(calls.first().unwrap().derived.contains(&walker));
+        assert!(calls.last().unwrap().derived.contains(&walker));
+        assert!(calls.last().unwrap().derived.contains(&controller));
     }
 
     #[tokio::test]

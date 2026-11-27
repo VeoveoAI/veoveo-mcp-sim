@@ -385,6 +385,16 @@ fn training_closure(
     }
     Ok(selected)
 }
+fn is_usd_model(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| {
+            ["usd", "usda", "usdc"]
+                .iter()
+                .any(|ext| s.eq_ignore_ascii_case(ext))
+        })
+}
 fn browse_closure(
     wanted: Vec<WantedFile>,
     scenario: &str,
@@ -407,8 +417,11 @@ fn browse_closure(
                         .iter()
                         .any(|wanted| extension.eq_ignore_ascii_case(wanted))
                 });
+            if stages.contains(path) {
+                return true;
+            }
             if stage {
-                return stages.contains(path);
+                return false;
             }
             path == scenario
                 || within(path, mission)
@@ -574,6 +587,8 @@ struct Link {
 #[derive(Debug, Serialize)]
 #[serde(tag = "control")]
 enum Scenario {
+    #[serde(rename = "native_policy_episode")]
+    NativePolicyEpisode(EpisodeScenario),
     #[serde(rename = "waypoint_navigation")]
     WaypointNavigation(WorldScenario),
     #[serde(rename = "body_velocity")]
@@ -636,6 +651,38 @@ pub struct PairPhysical {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct EpisodeScenario {
+    #[serde(default)]
+    display_name: Option<String>,
+    scene: String,
+    mission_package: String,
+    robot_asset: String,
+    native_task: String,
+    presets: Vec<String>,
+    controller_contract: String,
+    native_bindings: Vec<EpisodeBinding>,
+    policies: Vec<SourceEpisodePolicy>,
+    command_settings: Vec<EpisodeSetting>,
+    goal: EpisodeGoal,
+    robot: String,
+    physics_dt_ns: u64,
+    policy_decimation: u32,
+    seed: u64,
+    max_physics_steps_per_request: u64,
+    collision_buffers: EpisodeBuffers,
+    camera: EpisodeCamera,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceEpisodePolicy {
+    pub field: String,
+    pub artifact: veoveo_mcp_artifact::contract::ArtifactId,
+    pub sha256: Digest,
+    pub format: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TrainingScenario {
     mission_package: String,
     robot_asset: String,
@@ -655,6 +702,7 @@ struct TrainingBudget {
 }
 #[derive(Debug, Clone)]
 pub enum PhysicalSpec {
+    Episode(Box<EpisodeSpec>),
     World(Box<WorldSpec>),
     Training(TrainingSpec),
     Pair(Box<PairPhysical>),
@@ -663,6 +711,7 @@ impl PhysicalSpec {
     pub fn checkpoint(&self) -> Option<&Path> {
         match self {
             Self::World(w) => Some(&w.controller_checkpoint_path),
+            Self::Episode(e) => Some(&e.controller_checkpoint_path),
             Self::Training(_) | Self::Pair(_) => None,
         }
     }
@@ -675,13 +724,7 @@ pub struct Materialized {
     pub mission_package: PathBuf,
     pub max_physics_steps_per_request: u64,
 }
-fn read_controller_contract(
-    root: &Path,
-    files: &[InputFile],
-    path: &str,
-    checkpoint: &Digest,
-    native_task: &str,
-) -> Result<ControllerContract> {
+fn read_controller_value(root: &Path, files: &[InputFile], path: &str) -> Result<rhai::Dynamic> {
     safe_relative(path)?;
     ensure!(
         path.ends_with(".rhai"),
@@ -710,7 +753,16 @@ fn read_controller_contract(
         bytes.len() as u64 == file.size && digest(&bytes) == file.sha256,
         "controller contract bytes differ from admitted source"
     );
-    let value = crate::definition::evaluate(&bytes)?;
+    crate::definition::evaluate(&bytes)
+}
+fn read_controller_contract(
+    root: &Path,
+    files: &[InputFile],
+    path: &str,
+    checkpoint: &Digest,
+    native_task: &str,
+) -> Result<ControllerContract> {
+    let value = read_controller_value(root, files, path)?;
     let contract: ControllerContract = axionomy_authoring::program::decode(&value)?;
     ensure!(
         contract.native_task == native_task,
@@ -723,6 +775,24 @@ fn read_controller_contract(
     ensure!(
         (1..=4096).contains(&contract.observation_count) && contract.interface.is_object(),
         "controller interface must contain bounded native policy semantics"
+    );
+    Ok(contract)
+}
+
+fn read_episode_contract(
+    root: &Path,
+    files: &[InputFile],
+    path: &str,
+    sha: &Digest,
+    task: &str,
+) -> Result<EpisodeControllerContract> {
+    let value = read_controller_value(root, files, path)?;
+    let contract: EpisodeControllerContract = axionomy_authoring::program::decode(&value)?;
+    ensure!(
+        contract.native_task == task
+            && contract.checkpoint_sha256 == sha.as_str()
+            && contract.interface.is_object(),
+        "native episode controller contract differs from selected input"
     );
     Ok(contract)
 }
@@ -748,10 +818,15 @@ fn parse_scenario_value(value: rhai::Dynamic) -> Result<Scenario> {
         "body_velocity" => Ok(Scenario::BodyVelocity(decode(&body)?)),
         "train_velocity" => Ok(Scenario::TrainVelocity(decode(&body)?)),
         "virtual_tag" => Ok(Scenario::VirtualTag(decode(&body)?)),
+        "native_policy_episode" => Ok(Scenario::NativePolicyEpisode(decode(&body)?)),
         _ => anyhow::bail!("unsupported ordinary simulation control capability"),
     };
     let scenario: Scenario = scenario?;
     let tasks: Vec<(&str, Option<&str>)> = match &scenario {
+        Scenario::NativePolicyEpisode(s) => {
+            validate_episode_scenario(s)?;
+            vec![(&s.native_task, Some(&s.controller_contract))]
+        }
         Scenario::WaypointNavigation(s) | Scenario::BodyVelocity(s) => {
             vec![(&s.native_task, Some(&s.controller_contract))]
         }
@@ -782,10 +857,145 @@ fn parse_scenario_value(value: rhai::Dynamic) -> Result<Scenario> {
     Ok(scenario)
 }
 
+fn native_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.as_bytes()[0].is_ascii_alphabetic()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+fn native_field(field: &str, kind: &str) -> bool {
+    let parts: Vec<_> = field.split('.').collect();
+    parts.iter().all(|p| native_name(p))
+        && match kind {
+            "usd" => parts.len() == 4 && parts[0] == "scene" && parts[2..] == ["spawn", "usd_path"],
+            "ground_plane" => parts == ["scene", "terrain"],
+            "policy" => parts.len() == 3 && parts[0] == "actions" && parts[2] == "policy_path",
+            _ => false,
+        }
+}
+fn validate_episode_scenario(s: &EpisodeScenario) -> Result<()> {
+    safe_relative(&s.scene)?;
+    safe_relative(&s.robot_asset)?;
+    safe_relative(&s.mission_package)?;
+    ensure!(
+        s.robot_asset.ends_with(".usd")
+            || s.robot_asset.ends_with(".usda")
+            || s.robot_asset.ends_with(".usdc"),
+        "native policy episode requires an admitted USD model"
+    );
+    ensure!(
+        native_name(&s.robot)
+            && native_name(&s.goal.command)
+            && native_name(&s.goal.reached)
+            && native_name(&s.goal.position),
+        "invalid public native scene/goal identifiers"
+    );
+    ensure!(
+        s.presets.len() <= 8 && s.presets.iter().all(|p| native_name(p)),
+        "invalid installed native presets"
+    );
+    ensure!(
+        (100000..=20000000).contains(&s.physics_dt_ns)
+            && (1..=20).contains(&s.policy_decimation)
+            && s.seed <= i32::MAX as u64
+            && (1..=12000).contains(&s.max_physics_steps_per_request)
+            && s.max_physics_steps_per_request
+                .is_multiple_of(u64::from(s.policy_decimation)),
+        "native episode clock/budget outside bounds"
+    );
+    let frame_ns = s
+        .physics_dt_ns
+        .checked_mul(2 * u64::from(s.policy_decimation))
+        .context("episode frame clock overflow")?;
+    ensure!(
+        1_000_000_000u64.is_multiple_of(frame_ns) && (1..=60).contains(&(1_000_000_000 / frame_ns)),
+        "native decision cadence cannot supply bounded integral recording FPS"
+    );
+    ensure!(
+        (1..=32).contains(&s.native_bindings.len())
+            && s.policies.len() <= 8
+            && s.command_settings.len() <= 16,
+        "native episode binding count outside bounds"
+    );
+    let mut fields = std::collections::BTreeSet::new();
+    let mut grounds = 0;
+    let mut models = 0;
+    for binding in &s.native_bindings {
+        ensure!(
+            native_field(&binding.field, &binding.kind) && fields.insert(binding.field.clone()),
+            "unsupported or duplicate native field binding"
+        );
+        let path = binding
+            .path
+            .to_str()
+            .context("native binding path is not UTF8")?;
+        safe_relative(path)?;
+        if binding.kind == "ground_plane" {
+            ensure!(
+                path == s.scene,
+                "native scene must bind the consumed ground-plane source"
+            );
+            grounds += 1;
+        }
+        if binding.field == format!("scene.{}.spawn.usd_path", s.robot) {
+            ensure!(
+                path == s.robot_asset,
+                "native model binding differs from selected model"
+            );
+            models += 1;
+        }
+    }
+    ensure!(
+        grounds == 1 && models == 1,
+        "native episode requires exactly one consumed model and scene binding"
+    );
+    for p in &s.policies {
+        ensure!(
+            native_field(&p.field, "policy")
+                && p.format == "torchscript"
+                && fields.insert(p.field.clone()),
+            "unsupported or duplicate dependent native policy"
+        );
+    }
+    let mut settings = std::collections::BTreeSet::new();
+    for setting in &s.command_settings {
+        ensure!(
+            native_name(&setting.term)
+                && native_name(&setting.parameter)
+                && setting.value.is_finite()
+                && setting.value.abs() <= 10000.
+                && settings.insert((&setting.term, &setting.parameter)),
+            "invalid native command data setting"
+        );
+    }
+    ensure!(
+        (1..=5000000).contains(&s.collision_buffers.max_triangle_pairs)
+            && (1..=250000).contains(&s.collision_buffers.rigid_contact_max),
+        "native collision allocation outside bounds"
+    );
+    ensure!(
+        s.camera
+            .eye_offset_m
+            .iter()
+            .chain(&s.camera.target_offset_m)
+            .all(|v| v.is_finite() && v.abs() <= 10.),
+        "native camera offset outside bounds"
+    );
+    Ok(())
+}
+
 fn admit_training_features(
     scenario: &Scenario,
     worker: &crate::facts::WorkerIdentity,
 ) -> Result<()> {
+    if matches!(scenario, Scenario::NativePolicyEpisode(_)) {
+        ensure!(
+            worker
+                .worker_files_sha256
+                .contains_key("veoveo_runtime_sim/native_episode.py"),
+            "the installed worker does not support native policy episodes"
+        );
+    }
     if let Scenario::TrainVelocity(training) = scenario
         && training.training.wheel_vel_penalty_weight.is_some()
         && !worker.wheel_penalty_training()
@@ -800,6 +1010,77 @@ pub(crate) fn review_scenario(bytes: &[u8]) -> Result<(crate::assets::Scenario, 
     let context = crate::assets::definition_context(&value)?;
     let compatible = parse_scenario_value(value).is_ok();
     Ok((context, compatible))
+}
+
+#[cfg(test)]
+mod episode_source_tests {
+    use super::*;
+    fn definition() -> serde_json::Value {
+        serde_json::json!({"control":"native_policy_episode","scene":"library/plane.usda","mission_package":"missions/course","robot_asset":"library/model.usdc","native_task":"Fixture-Installed-v0","presets":["backlash"],"controller_contract":"controllers/policy.rhai","native_bindings":[{"kind":"ground_plane","field":"scene.terrain","path":"library/plane.usda"},{"kind":"usd","field":"scene.robot.spawn.usd_path","path":"library/model.usdc"}],"policies":[],"command_settings":[],"goal":{"command":"goal","reached":"reached","position":"position_w"},"robot":"robot","physics_dt_ns":5000000,"policy_decimation":4,"seed":17,"max_physics_steps_per_request":4000,"collision_buffers":{"max_triangle_pairs":1250000,"rigid_contact_max":62500},"camera":{"eye_offset_m":[-0.55,-0.65,1.65],"target_offset_m":[0.15,0.,0.1]}})
+    }
+    fn program(value: &serde_json::Value) -> Vec<u8> {
+        fn literal(value: &serde_json::Value) -> String {
+            match value {
+                serde_json::Value::Object(m) => format!(
+                    "#{{{}}}",
+                    m.iter()
+                        .map(|(k, v)| format!(
+                            "{}:{}",
+                            serde_json::to_string(k).unwrap(),
+                            literal(v)
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                serde_json::Value::Array(a) => {
+                    format!("[{}]", a.iter().map(literal).collect::<Vec<_>>().join(","))
+                }
+                _ => value.to_string(),
+            }
+        }
+        format!(
+            "let cadence=2*2; let result={}; result.policy_decimation=cadence; result",
+            literal(value)
+        )
+        .into_bytes()
+    }
+    #[test]
+    fn native_episode_rhai_is_readable_and_strictly_admitted() {
+        let bytes = program(&definition());
+        let (context, compatible) = review_scenario(&bytes).unwrap();
+        assert!(compatible);
+        assert_eq!(context.robot_asset.as_deref(), Some("library/model.usdc"));
+        assert_eq!(context.native_bindings.len(), 2);
+        assert!(matches!(
+            parse_scenario(&bytes).unwrap(),
+            Scenario::NativePolicyEpisode(_)
+        ));
+        for (field, value) in [
+            (
+                "native_bindings",
+                serde_json::json!([{"kind":"usd","field":"scene.robot.__class__","path":"library/model.usdc"}]),
+            ),
+            ("max_physics_steps_per_request", serde_json::json!(4001)),
+            ("robot_asset", serde_json::json!("../escape.usd")),
+            ("python", serde_json::json!("untrusted")),
+        ] {
+            let mut bad = definition();
+            bad[field] = value;
+            assert!(parse_scenario(&program(&bad)).is_err(), "{field}");
+        }
+    }
+    #[test]
+    fn actual_authored_episode_project_when_supplied_uses_same_evaluation_path() {
+        let Some(path) = std::env::var_os("VEOVEO_SIM_EPISODE_SCENARIO") else {
+            return;
+        };
+        let bytes = std::fs::read(path).unwrap();
+        assert!(review_scenario(&bytes).unwrap().1);
+        assert!(matches!(
+            parse_scenario(&bytes).unwrap(),
+            Scenario::NativePolicyEpisode(_)
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -1552,29 +1833,54 @@ impl Reader {
             .iter()
             .map(|robot| {
                 safe_relative(robot)?;
-                robot
-                    .rsplit_once("/urdf/")
-                    .map(|(package, _)| package.to_owned())
-                    .context("selected model lacks package layout")
+                if is_usd_model(robot) {
+                    Ok(None)
+                } else {
+                    Ok(Some(
+                        robot
+                            .rsplit_once("/urdf/")
+                            .map(|(package, _)| package.to_owned())
+                            .context("selected model lacks package layout")?,
+                    ))
+                }
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         packages.sort();
         packages.dedup();
         let mut stages = Vec::new();
+        let mut roots = robots
+            .iter()
+            .filter(|path| is_usd_model(path))
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
         if let Some(scene) = scene {
-            safe_relative(scene)?;
+            roots.push(scene.to_owned());
+        }
+        roots.extend(
+            scenario
+                .native_bindings
+                .iter()
+                .map(|binding| binding.path.to_string_lossy().into_owned()),
+        );
+        roots.sort();
+        roots.dedup();
+        for path in roots {
+            safe_relative(&path)?;
             if let Ok(Ok(stage_files)) = tokio::time::timeout(
                 Duration::from_secs(8),
-                self.stage_inputs(&project, &mounts, &wanted, scene),
+                self.stage_inputs(&project, &mounts, &wanted, &path),
             )
             .await
             {
                 stages.extend(stage_files.iter().map(|(logical, _, _)| logical.clone()));
                 merge_stage_inputs(&mut wanted, stage_files)?;
-            } else if wanted.iter().any(|(logical, _, _)| logical == scene) {
-                // Optional discovery keeps the independently readable root usable
-                // without treating a failed composition as complete.
-                stages.push(scene.to_owned());
+            } else if wanted.iter().any(|(logical, _, _)| logical == &path) {
+                // Independently readable model/scene roots survive an optional
+                // composition failure; this does not certify an execution closure.
+                stages.push(path);
             }
         }
         stages.sort();
@@ -1676,10 +1982,24 @@ impl Reader {
             let scene = match &scenario {
                 Scenario::WaypointNavigation(s) | Scenario::BodyVelocity(s) => &s.scene,
                 Scenario::VirtualTag(s) => &s.scene,
+                Scenario::NativePolicyEpisode(s) => &s.scene,
                 Scenario::TrainVelocity(_) => unreachable!(),
             };
             let stage_files = self.stage_inputs(&project, &mounts, &wanted, scene).await?;
             merge_stage_inputs(&mut wanted, stage_files)?;
+            if let Scenario::NativePolicyEpisode(episode) = &scenario {
+                let mut roots = std::collections::BTreeSet::new();
+                for binding in &episode.native_bindings {
+                    let path = binding
+                        .path
+                        .to_str()
+                        .context("native binding path is not UTF8")?;
+                    if roots.insert(path.to_owned()) && path != scene {
+                        let files = self.stage_inputs(&project, &mounts, &wanted, path).await?;
+                        merge_stage_inputs(&mut wanted, files)?;
+                    }
+                }
+            }
         }
         ensure!(
             wanted.len() <= MAX_FILES,
@@ -1703,6 +2023,123 @@ impl Reader {
         }
         let selection = selected_inputs(root, &files, request.scenario_path(), &scenario).await?;
         let (physical, mission_package, max_steps, checkpoint) = match scenario {
+            Scenario::NativePolicyEpisode(scenario) => {
+                ensure!(
+                    request.participants.is_none(),
+                    "native policy episode has one selected robot"
+                );
+                let id = request
+                    .controller
+                    .context("native policy episode requires primary controller")?;
+                let sha = request
+                    .controller_sha256
+                    .as_ref()
+                    .context("primary controller digest required")?;
+                let checkpoint = self.download_checkpoint(id, sha).await?;
+                ensure!(
+                    total + checkpoint.len() <= MAX_INPUT_BYTES,
+                    "native episode inputs exceed byte bound"
+                );
+                let checkpoint_path = root.join(".runtime/controller.pt");
+                tokio::fs::create_dir_all(
+                    checkpoint_path
+                        .parent()
+                        .context("private controller parent missing")?,
+                )
+                .await?;
+                let contract = read_episode_contract(
+                    root,
+                    &files,
+                    &scenario.controller_contract,
+                    sha,
+                    &scenario.native_task,
+                )?;
+                ensure!(
+                    contract.presets == scenario.presets,
+                    "native policy preset differs from companion"
+                );
+                let mut policies = Vec::new();
+                let mut policy_bytes = 0usize;
+                for (index, policy) in scenario.policies.iter().enumerate() {
+                    let bytes = self
+                        .download_checkpoint(policy.artifact, &policy.sha256)
+                        .await?;
+                    policy_bytes = policy_bytes
+                        .checked_add(bytes.len())
+                        .context("dependent policy byte overflow")?;
+                    ensure!(
+                        total + checkpoint.len() + policy_bytes <= MAX_INPUT_BYTES,
+                        "native episode inputs exceed byte bound"
+                    );
+                    let path = root.join(format!(".runtime/dependent-policy-{index}.pt"));
+                    tokio::fs::create_dir_all(
+                        path.parent().context("private policy parent missing")?,
+                    )
+                    .await?;
+                    tokio::fs::write(&path, &bytes).await?;
+                    policies.push(EpisodePolicy {
+                        field: policy.field.clone(),
+                        path,
+                        artifact: policy.artifact.to_string(),
+                        sha256: policy.sha256.as_str().into(),
+                        size: bytes.len() as u64,
+                        format: policy.format.clone(),
+                    });
+                }
+                let expected: Vec<_> = policies
+                    .iter()
+                    .map(|p| EpisodePolicyContract {
+                        field: p.field.clone(),
+                        sha256: p.sha256.clone(),
+                        format: p.format.clone(),
+                    })
+                    .collect();
+                ensure!(
+                    expected == contract.policies,
+                    "dependent policies differ from independent companion"
+                );
+                let bindings = scenario
+                    .native_bindings
+                    .iter()
+                    .map(|binding| {
+                        let path = binding
+                            .path
+                            .to_str()
+                            .context("native binding path is not UTF8")?;
+                        Ok(EpisodeBinding {
+                            kind: binding.kind.clone(),
+                            field: binding.field.clone(),
+                            path: selected_file(root, &files, path)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let mission = selected_package(root, &files, &scenario.mission_package)?;
+                let max = scenario.max_physics_steps_per_request;
+                (
+                    PhysicalSpec::Episode(Box::new(EpisodeSpec {
+                        input_root: root.to_owned(),
+                        scene: selected_file(root, &files, &scenario.scene)?,
+                        robot_asset: selected_file(root, &files, &scenario.robot_asset)?,
+                        native_task: scenario.native_task,
+                        presets: scenario.presets,
+                        controller_checkpoint_path: checkpoint_path,
+                        controller_contract: contract,
+                        native_bindings: bindings,
+                        policies,
+                        command_settings: scenario.command_settings,
+                        goal: scenario.goal,
+                        robot: scenario.robot,
+                        physics_dt_ns: scenario.physics_dt_ns,
+                        policy_decimation: scenario.policy_decimation,
+                        seed: scenario.seed,
+                        collision_buffers: scenario.collision_buffers,
+                        camera: scenario.camera,
+                    })),
+                    mission,
+                    max,
+                    Some(checkpoint),
+                )
+            }
             Scenario::VirtualTag(scenario) => {
                 if !runtime
                     .worker
@@ -1973,8 +2410,16 @@ impl Reader {
             expected.is_none_or(|expected| expected == &inputs),
             "current authorized source closure differs from admitted inputs"
         );
-        if let (PhysicalSpec::World(world), Some(bytes)) = (&physical, checkpoint) {
-            tokio::fs::write(&world.controller_checkpoint_path, bytes).await?;
+        if let Some(bytes) = checkpoint {
+            match &physical {
+                PhysicalSpec::World(world) => {
+                    tokio::fs::write(&world.controller_checkpoint_path, bytes).await?;
+                }
+                PhysicalSpec::Episode(spec) => {
+                    tokio::fs::write(&spec.controller_checkpoint_path, bytes).await?;
+                }
+                _ => unreachable!("primary checkpoint belongs to single inference"),
+            }
         }
         Ok(Materialized {
             inputs,
@@ -2047,6 +2492,12 @@ async fn selected_inputs(
             .context("selected input missing")
     };
     let (robot, participants, mission, scene) = match scenario {
+        Scenario::NativePolicyEpisode(s) => (
+            Some(selected_robot(root, files, &s.robot_asset).await?),
+            Default::default(),
+            s.mission_package.as_str(),
+            Some(s.scene.as_str()),
+        ),
         Scenario::VirtualTag(s) => {
             ensure!(
                 s.participants.len() == 2,
@@ -2087,6 +2538,9 @@ async fn selected_inputs(
     Ok(SelectedInputs {
         scenario: recorded(scenario_path)?,
         mission_name: match scenario {
+            Scenario::NativePolicyEpisode(s) => s.display_name.clone().filter(|name| {
+                !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
+            }),
             Scenario::VirtualTag(s) => s.display_name.clone().filter(|name| {
                 !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
             }),
