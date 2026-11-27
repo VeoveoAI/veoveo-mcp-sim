@@ -14,7 +14,7 @@ use std::path::Path;
 pub(crate) enum ActiveMission {
     Navigation(Mission),
     Motion(MotionMission),
-    Episode(crate::episode::EpisodeMission),
+    Episode(Box<crate::episode::EpisodeMission>),
     Training(TrainingMission),
     Game(Box<crate::game::GameBatch>),
 }
@@ -131,13 +131,15 @@ impl ActiveMission {
                     .ok_or(MissionError::InvalidWorld(
                         "episode model missing from admitted identities",
                     ))?;
-                Ok(Self::Episode(crate::episode::EpisodeMission::create(
-                    files,
-                    store,
-                    invocation,
-                    spec.as_ref().clone(),
-                    file.sha256.as_str().to_owned(),
-                )?))
+                Ok(Self::Episode(Box::new(
+                    crate::episode::EpisodeMission::create(
+                        files,
+                        store,
+                        invocation,
+                        spec.as_ref().clone(),
+                        file.sha256.as_str().to_owned(),
+                    )?,
+                )))
             }
             PhysicalSpec::Training(spec) => {
                 let relative = spec

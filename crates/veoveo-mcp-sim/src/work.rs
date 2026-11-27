@@ -550,6 +550,27 @@ pub(crate) fn output_name(task: TaskId, kind: &str) -> Result<ArtifactName> {
     ))?)
 }
 
+fn dependent_policies(
+    spec: &crate::admission::PhysicalSpec,
+) -> Result<Vec<crate::admission::SourceEpisodePolicy>> {
+    match spec {
+        crate::admission::PhysicalSpec::Episode(spec) => spec
+            .policies
+            .iter()
+            .map(|policy| {
+                Ok(crate::admission::SourceEpisodePolicy {
+                    field: policy.field.clone(),
+                    artifact: policy.artifact.parse()?,
+                    sha256: crate::api::Digest::try_from(policy.sha256.clone())
+                        .map_err(anyhow::Error::msg)?,
+                    format: policy.format.clone(),
+                })
+            })
+            .collect(),
+        _ => Ok(Vec::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -626,26 +647,5 @@ mod tests {
             std::fs::read(external.path().join("keep")).unwrap(),
             b"untouched"
         );
-    }
-}
-
-fn dependent_policies(
-    spec: &crate::admission::PhysicalSpec,
-) -> Result<Vec<crate::admission::SourceEpisodePolicy>> {
-    match spec {
-        crate::admission::PhysicalSpec::Episode(spec) => spec
-            .policies
-            .iter()
-            .map(|policy| {
-                Ok(crate::admission::SourceEpisodePolicy {
-                    field: policy.field.clone(),
-                    artifact: policy.artifact.parse()?,
-                    sha256: crate::api::Digest::try_from(policy.sha256.clone())
-                        .map_err(anyhow::Error::msg)?,
-                    format: policy.format.clone(),
-                })
-            })
-            .collect(),
-        _ => Ok(Vec::new()),
     }
 }
