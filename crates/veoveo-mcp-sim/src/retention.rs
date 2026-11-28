@@ -700,7 +700,7 @@ fn completed(id: ArtifactId, report: &Value) -> Result<Published> {
             report: id,
             report_uri: ArtifactResource::artifact(id).to_uri()?,
             members,
-            mission_outcome: crate::runs::retained_outcome(&report)
+            mission_outcome: crate::runs::retained_outcome(report)
                 .unwrap_or("unavailable")
                 .to_owned(),
         },
