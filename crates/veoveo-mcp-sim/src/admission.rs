@@ -395,6 +395,14 @@ fn is_usd_model(path: &str) -> bool {
                 .any(|ext| s.eq_ignore_ascii_case(ext))
         })
 }
+
+pub(crate) fn review_model_byte_limit(path: &str) -> usize {
+    if is_usd_model(path) {
+        MAX_FILE_BYTES
+    } else {
+        2 * 1024 * 1024
+    }
+}
 fn browse_closure(
     wanted: Vec<WantedFile>,
     scenario: &str,
@@ -2045,8 +2053,23 @@ impl Reader {
         );
         roots.sort();
         roots.dedup();
+        let usd_model = robots.iter().any(|path| is_usd_model(path));
+        let mut resolved = std::collections::BTreeMap::new();
         for path in roots {
             safe_relative(&path)?;
+            if usd_model {
+                // Definition browsing needs the exact authored roots, not the
+                // composed render/texture closure. Optional native inspection
+                // has its own bounded path after a readable selection exists.
+                if !wanted.iter().any(|(logical, _, _)| logical == &path) {
+                    let root = self
+                        .linked_stage_file(&project, &mounts, &path, &mut resolved)
+                        .await?;
+                    merge_stage_inputs(&mut wanted, vec![root])?;
+                }
+                stages.push(path);
+                continue;
+            }
             if let Ok(Ok(stage_files)) = tokio::time::timeout(
                 Duration::from_secs(8),
                 self.stage_inputs(&project, &mounts, &wanted, &path),
@@ -3656,6 +3679,89 @@ mod tests {
             size: size as u64,
         }
     }
+
+    #[tokio::test]
+    async fn usd_definition_review_reads_roots_without_expensive_composed_dependencies() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let scenario = "scenarios/course.rhai";
+        let mission = "missions/course";
+        let model = "library/models/walker.usdc";
+        let scene = "library/scenes/course.usda";
+        let texture = "library/scenes/textures/large.png";
+        let layer = "library/scenes/geometry/large.usdc";
+        let model_bytes = 3 * 1024 * 1024;
+        let wanted = [
+            scenario,
+            "missions/course/package.rhai",
+            "missions/course/scripts/course.rhai",
+            model,
+            scene,
+            texture,
+            layer,
+        ]
+        .into_iter()
+        .map(|path| {
+            let mut entry = stage_test_entry(path);
+            entry.size = Some(if path == model {
+                model_bytes as u64
+            } else if path == texture || path == layer {
+                MAX_FILE_BYTES as u64
+            } else {
+                path.len() as u64
+            });
+            (path.to_owned(), stage_test_source("ab", "cd", "/"), entry)
+        })
+        .collect();
+        let roots = vec![model.to_owned(), scene.to_owned()];
+        let selected = browse_closure(wanted, scenario, mission, &[], &roots).unwrap();
+        assert_eq!(selected.len(), 5);
+        assert!(
+            selected
+                .iter()
+                .all(|(path, _, _)| path != texture && path != layer)
+        );
+
+        let reads = AtomicUsize::new(0);
+        let files = read_scenario_closure(selected, 0, |wanted| {
+            assert!(wanted.0 != texture && wanted.0 != layer);
+            reads.fetch_add(1, Ordering::SeqCst);
+            async move {
+                // Synthetic source bytes: the root is larger than the old URDF
+                // limit; omitted texture/layer reads would fail this fixture.
+                let bytes = if wanted.0 == model {
+                    vec![17; model_bytes]
+                } else {
+                    wanted.0.as_bytes().to_vec()
+                };
+                let mut file = projected_test_file(wanted, bytes.len());
+                file.sha256 = digest(&bytes);
+                Ok((file, bytes.len()))
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 5);
+        let model_file = files
+            .iter()
+            .find(|file| file.logical_path == model)
+            .unwrap();
+        assert_eq!(model_file.size, model_bytes as u64);
+        assert_eq!(model_file.sha256, digest(&vec![17; model_bytes]));
+        assert_ne!(model_file.sha256.as_str(), model_file.address);
+        assert!(model_bytes <= review_model_byte_limit(model));
+        assert!(model_bytes > review_model_byte_limit("library/models/robot/urdf/robot.urdf"));
+    }
+
+    #[test]
+    fn usd_review_roots_retain_native_file_bounds_and_urdf_keeps_its_existing_limit() {
+        for path in ["model.usd", "model.USDA", "model.usdc"] {
+            assert_eq!(review_model_byte_limit(path), MAX_FILE_BYTES);
+        }
+        for path in ["model.urdf", "model.urdf.usd.txt"] {
+            assert_eq!(review_model_byte_limit(path), 2 * 1024 * 1024);
+        }
+    }
+
     struct ActiveProjectionRead(std::sync::Arc<std::sync::atomic::AtomicUsize>);
     impl Drop for ActiveProjectionRead {
         fn drop(&mut self) {

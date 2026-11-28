@@ -913,7 +913,8 @@ async fn selected_source_inner(
     .await
     .context(SelectionPhase("robot"))?;
     ensure!(
-        !robot_bytes.is_empty() && robot_bytes.len() <= 2 * 1024 * 1024,
+        !robot_bytes.is_empty()
+            && robot_bytes.len() <= crate::admission::review_model_byte_limit(&robot.logical_path),
         "invalid selected robot source size"
     );
     let robot_asset = reference(robot)?;

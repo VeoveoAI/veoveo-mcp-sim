@@ -1210,6 +1210,17 @@ name only the role, coded source stage and closed failure class/numeric upstream
 code when available. Notices identify the affected authored role without provider
 text or private source identifiers.
 
+For a selected USD model, authored-definition browsing verifies the exact pinned
+USD roots, scenario and governing mission source without expanding their composed
+layers or downloading their textures. Native tree/link authorization still binds
+each root, and source SHA256 values come from the actual verified bodies, never
+from a presumed interpretation of a native content address. The separate optional
+stage preview/inspection owns composition work within its existing deadline; a
+missing preview does not remove a readable definition or model link. USD model
+roots use the existing 64 MiB native source-file bound; URDF retains its 2 MiB
+model-source bound and existing package review behavior. This read-only distinction
+does not alter full execution or Task-bound source-closure verification.
+
 Authored definition reads use the existing 35-second source budget from request
 entry, including optional ancestry, inside the unchanged 40-second outer fuse.
 A slow sibling cannot renew that budget or discard another completed role.
