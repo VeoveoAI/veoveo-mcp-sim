@@ -2636,6 +2636,7 @@ mod tests {
         let previews = current.preview.as_mut().unwrap();
         previews.thumbnail.as_mut().unwrap().sha256 = None;
         previews.thumbnail.as_mut().unwrap().git_blob = None;
+        let previews = current.preview.as_ref().unwrap();
         let model = previews.model.as_ref().unwrap();
         let image = previews.thumbnail.as_ref().unwrap();
         let source_report = ArtifactId::new();
