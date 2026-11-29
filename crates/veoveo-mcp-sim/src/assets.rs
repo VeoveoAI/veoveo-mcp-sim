@@ -2126,7 +2126,7 @@ mod tests {
         let texture = input("walker", "textures/body.png", "ef");
         root_only.missing = vec![texture.source_path.clone()];
         assert_eq!(
-            usd_model_layers(&root_only, &robot, &[texture.clone()]).unwrap(),
+            usd_model_layers(&root_only, &robot, std::slice::from_ref(&texture)).unwrap(),
             vec![&robot, &texture]
         );
         assert!(usd_model_layers(&root_only, &robot, &[]).is_err());
