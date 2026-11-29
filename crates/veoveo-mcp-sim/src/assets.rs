@@ -1039,9 +1039,15 @@ async fn robot_preview(
     role: &str,
 ) -> RobotPreview {
     let mut output = RobotPreview::default();
-    // The URDF package's optional picture/glTF manifest is not a USD contract.
-    // The exact caller-authorized model file remains the primary source link.
     if !robot.logical_path.to_ascii_lowercase().ends_with(".urdf") {
+        let result = bounded_source(optional_deadline(deadline), role, "robot-preview", async {
+            output.thumbnail = Some(usd_model_thumbnail(reader, artifacts, robot, files).await?);
+            Ok(())
+        })
+        .await;
+        if result.is_err() {
+            output.issues.push("The model preview is unavailable for this request. Verified source links remain usable.".into());
+        }
         return output;
     }
     let result = bounded_source(optional_deadline(deadline), role, "robot-preview", async {
@@ -1090,6 +1096,81 @@ async fn robot_preview(
         output.issues.push("The robot preview is unavailable for this request. Verified source links remain usable.".into());
     }
     output
+}
+
+fn usd_model_layers<'a>(
+    report: &veoveo_mcp_usd::contract::StageReport,
+    robot: &'a InputFile,
+    files: &'a [InputFile],
+) -> Result<Vec<&'a InputFile>> {
+    use veoveo_mcp_usd::contract::STAGE_FORMAT;
+    ensure!(
+        report.format == STAGE_FORMAT
+            && report.repository.as_str() == robot.source.repository.as_str()
+            && report.branch.as_str() == format!("@{}", robot.source.revision.as_str())
+            && report.path.as_str() == robot.source_path
+            && report.address == robot.address.trim_matches('"')
+            && !report.truncated
+            && report.missing.is_empty()
+            && !report.layers.is_empty()
+            && report.layers.len() <= 4096
+            && report.layers.contains(&robot.source_path),
+        "model stage inspection differs from its verified source"
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    let mut layers = Vec::new();
+    for path in &report.layers {
+        safe_relative(path)?;
+        ensure!(seen.insert(path), "duplicate model stage layer");
+        let input = if path == &robot.source_path {
+            robot
+        } else {
+            files
+                .iter()
+                .find(|file| {
+                    file.source.repository == robot.source.repository
+                        && file.source.revision == robot.source.revision
+                        && file.source_path == *path
+                })
+                .context("model layer lacks exact source proof")?
+        };
+        layers.push(input);
+    }
+    Ok(layers)
+}
+
+async fn usd_model_thumbnail(
+    reader: &Reader,
+    artifacts: &ArtifactClient,
+    robot: &InputFile,
+    files: &[InputFile],
+) -> Result<String> {
+    use veoveo_mcp_usd::contract::{
+        BranchName, InspectStageRequest, RepositoryId, StagePath, ThumbnailRequest, ThumbnailSize,
+    };
+    let request = InspectStageRequest {
+        repository: RepositoryId::parse(robot.source.repository.as_str())?,
+        branch: BranchName::parse(format!("@{}", robot.source.revision.as_str()))?,
+        path: StagePath::parse(&robot.source_path)?,
+    };
+    let report = artifacts.calls().call(request.clone()).await?;
+    for layer in usd_model_layers(&report, robot, files)? {
+        // The selected root was already verified by selected_source_inner. Native
+        // inspection binds that same address; other layers need their own read.
+        if layer != robot {
+            reader.verified_input(layer).await?;
+        }
+    }
+    let picture = artifacts
+        .calls()
+        .call(ThumbnailRequest {
+            repository: request.repository,
+            branch: request.branch,
+            path: request.path,
+            size: ThumbnailSize::Small,
+        })
+        .await?;
+    picture_uri(picture.media_type.as_deref(), picture.data.as_deref())
 }
 
 async fn finish_selection<S, R, N, G>(
@@ -1321,8 +1402,7 @@ async fn presentation(
             Ok(presentation) => presentation,
             Err(_) => {
                 let current: Presentation = serde_json::from_slice(&bytes)?;
-                let pinned = pinned_manifest.context("historical model manifest unavailable")?;
-                let cover = historical_cover(&current, &pinned, robot, files)?;
+                let cover = historical_cover(&current, pinned_manifest.as_ref(), robot, files)?;
                 verify_historical_cover(reader, artifacts, &source, robot, &current, &cover)
                     .await?;
                 current
@@ -1529,12 +1609,13 @@ struct GalleryCover {
     sha256: crate::api::Digest,
     bytes: u64,
     media_type: &'static str,
+    same_thumbnail: bool,
 }
 
 /// This proves a portrait of an expressly bound original model, never a new model resource.
 fn historical_cover(
     current: &Presentation,
-    original: &Presentation,
+    original: Option<&Presentation>,
     robot: &InputFile,
     files: &[InputFile],
 ) -> Result<GalleryCover> {
@@ -1542,11 +1623,27 @@ fn historical_cover(
         !current.display_name.trim().is_empty() && current.display_name.len() <= 128,
         "invalid model display name"
     );
-    matches_run(original, robot, files)?;
+    if let Some(original) = original {
+        matches_run(original, robot, files)?;
+    }
+    let package = package_root(robot)?;
+    let prefix = if package.is_empty() {
+        String::new()
+    } else {
+        format!("{package}/")
+    };
+    let recorded = files
+        .iter()
+        .filter(|file| {
+            file.source.repository == robot.source.repository
+                && file.source.revision == robot.source.revision
+        })
+        .filter_map(|file| file.source_path.strip_prefix(&prefix))
+        .collect::<std::collections::BTreeSet<_>>();
     let extras = current
         .files
         .iter()
-        .filter(|(path, _)| geometry(path) && !original.files.contains_key(*path))
+        .filter(|(path, _)| geometry(path) && !recorded.contains(path.as_str()))
         .collect::<Vec<_>>();
     ensure!(
         extras.len() == 1,
@@ -1580,10 +1677,20 @@ fn historical_cover(
         blob.len() == 40
             && blob
                 .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            && preview.git_blob.as_ref() == Some(blob)
-            && preview.sha256.as_ref() == Some(&file.sha256),
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
         "gallery cover identity differs from thumbnail binding"
+    );
+    let same_thumbnail =
+        preview.git_blob.as_ref() == Some(blob) && preview.sha256.as_ref() == Some(&file.sha256);
+    ensure!(
+        same_thumbnail
+            || (preview.git_blob.is_none() && preview.sha256.is_none())
+            || (preview.git_blob.as_ref().is_some_and(|other| other != blob)
+                && preview
+                    .sha256
+                    .as_ref()
+                    .is_some_and(|other| other != &file.sha256)),
+        "gallery and portrait identities are inconsistent"
     );
     let bytes = file.bytes.context("gallery cover has no byte count")?;
     ensure!(
@@ -1606,6 +1713,7 @@ fn historical_cover(
         sha256: file.sha256.clone(),
         bytes,
         media_type,
+        same_thumbnail,
     })
 }
 
@@ -1614,7 +1722,6 @@ fn original_model_preview(
     preview: &Preview,
     robot: &InputFile,
 ) -> Result<()> {
-    let metadata = record.metadata.as_object();
     ensure!(
         record.artifact_id == preview.artifact_id
             && record.state == ArtifactState::Available
@@ -1622,6 +1729,14 @@ fn original_model_preview(
             && record.media_type.as_str() == "model/vnd.usdz+zip",
         "historical model preview is unavailable or has a different name/type"
     );
+    original_preview_source(record, robot)
+}
+
+fn original_preview_source(
+    record: &veoveo_mcp_artifact::contract::ArtifactRecord,
+    robot: &InputFile,
+) -> Result<()> {
+    let metadata = record.metadata.as_object();
     for (field, expected) in [
         ("kind", "model-preview"),
         ("sourceRepository", robot.source.repository.as_str()),
@@ -1635,6 +1750,56 @@ fn original_model_preview(
         );
     }
     Ok(())
+}
+
+/// The displayed portrait may be a different immutable image from a gallery
+/// cover. Its own record must identify the original model and its image bytes.
+fn original_thumbnail_proof(
+    record: &veoveo_mcp_artifact::contract::ArtifactRecord,
+    preview: &Preview,
+    robot: &InputFile,
+) -> Result<GalleryCover> {
+    original_preview_source(record, robot)?;
+    let media_type = match record.media_type.as_str() {
+        "image/png" => "image/png",
+        "image/jpeg" => "image/jpeg",
+        "image/webp" => "image/webp",
+        _ => anyhow::bail!("portrait is not a supported image"),
+    };
+    let bytes = record.size.context("portrait byte count missing")?.bytes();
+    ensure!(
+        bytes > 0 && bytes <= COVER_LIMIT,
+        "portrait exceeds display bound"
+    );
+    let metadata = record.metadata.as_object();
+    let sha256: crate::api::Digest = metadata
+        .get("sha256")
+        .and_then(Value::as_str)
+        .context("portrait image identity missing")?
+        .to_owned()
+        .try_into()
+        .map_err(anyhow::Error::msg)?;
+    ensure!(
+        preview
+            .sha256
+            .as_ref()
+            .is_none_or(|expected| expected == &sha256)
+            && preview
+                .git_blob
+                .as_ref()
+                .is_none_or(|expected| metadata.get("gitBlob").and_then(Value::as_str)
+                    == Some(expected.as_str())),
+        "portrait differs from its authored image identity"
+    );
+    let proof = GalleryCover {
+        path: preview.name.clone(),
+        sha256,
+        bytes,
+        media_type,
+        same_thumbnail: true,
+    };
+    gallery_artifact(record, preview, &proof)?;
+    Ok(proof)
 }
 
 fn gallery_artifact(
@@ -1700,9 +1865,16 @@ async fn verify_historical_cover(
     let source_image = reader.presentation_cover(source, &path, &cover.sha256, cover.bytes);
     let artifact_image = async {
         let download = artifacts.download(image.artifact_id).await?;
-        gallery_artifact(&download.artifact, image, cover)?;
+        let portrait;
+        let proof = if cover.same_thumbnail {
+            cover
+        } else {
+            portrait = original_thumbnail_proof(&download.artifact, image, robot)?;
+            &portrait
+        };
+        gallery_artifact(&download.artifact, image, proof)?;
         ensure!(
-            download.length.is_none_or(|size| size == cover.bytes),
+            download.length.is_none_or(|size| size == proof.bytes),
             "gallery response size differs"
         );
         let mut bytes = Vec::new();
@@ -1712,7 +1884,7 @@ async fn verify_historical_cover(
             .take(COVER_LIMIT + 1)
             .read_to_end(&mut bytes)
             .await?;
-        gallery_bytes(&bytes, cover)
+        gallery_bytes(&bytes, proof)
     };
     tokio::try_join!(source_image, artifact_image)?;
     Ok(())
@@ -1845,6 +2017,52 @@ mod tests {
     use serde_json::json;
     fn input(model: &str, file: &str, digest: &str) -> InputFile {
         serde_json::from_value(json!({"logicalPath":format!("library/robots/vendor/{model}/{file}"),"source":{"repository":"ab".repeat(16),"revision":"cd".repeat(32),"path":"/"},"sourcePath":format!("robots/vendor/{model}/{file}"),"address":"recorded-address","sha256":digest.repeat(32),"size":1})).unwrap()
+    }
+
+    #[test]
+    fn usd_model_preview_uses_exact_native_identity_and_recorded_layer_proof() {
+        let robot = input("walker", "model.usdc", "ab");
+        let layer = input("walker", "geometry.usdc", "cd");
+        let report: veoveo_mcp_usd::contract::StageReport = serde_json::from_value(json!({
+            "format":veoveo_mcp_usd::contract::STAGE_FORMAT,
+            "repository":robot.source.repository,"branch":format!("@{}",robot.source.revision.as_str()),
+            "path":robot.source_path,"address":robot.address,
+            "layers":[robot.source_path,layer.source_path],"missing":[],"bytes":5,
+            "prims":1,"types":[],"cameras":[],"variantSets":[],"payloads":[],"truncated":false,
+            "startTimeCode":0.0,"endTimeCode":0.0,"timeCodesPerSecond":24.0
+        })).unwrap();
+        let files = vec![robot.clone(), layer.clone()];
+        assert_eq!(
+            usd_model_layers(&report, &robot, &files).unwrap(),
+            vec![&robot, &layer]
+        );
+        assert!(usd_model_layers(&report, &robot, std::slice::from_ref(&robot)).is_err());
+        let mut foreign = layer.clone();
+        foreign.source.revision = "ef".repeat(32).try_into().unwrap();
+        assert!(usd_model_layers(&report, &robot, &[robot.clone(), foreign]).is_err());
+        for (field, value) in [
+            ("address", json!("other-address")),
+            ("branch", json!(format!("@{}", "ef".repeat(32)))),
+            ("repository", json!("ef".repeat(16))),
+            ("path", json!("other.usdc")),
+            ("missing", json!(["private-layer.usdc"])),
+            ("truncated", json!(true)),
+            ("layers", json!([robot.source_path, robot.source_path])),
+        ] {
+            let mut changed = serde_json::to_value(&report).unwrap();
+            changed[field] = value;
+            let changed = serde_json::from_value(changed).unwrap();
+            assert!(
+                usd_model_layers(&changed, &robot, &files).is_err(),
+                "{field}"
+            );
+        }
+        let mut root_only = report;
+        root_only.layers = vec![robot.source_path.clone()];
+        assert_eq!(
+            usd_model_layers(&root_only, &robot, &[]).unwrap(),
+            vec![&robot]
+        );
     }
 
     #[tokio::test]
@@ -2236,7 +2454,7 @@ mod tests {
         assert!(original.display_name.is_empty());
         assert!(matches_run(&original, &robot, &files).is_ok());
         assert!(matches_run(&current, &robot, &files).is_err()); // admission stays strict
-        let cover = historical_cover(&current, &original, &robot, &files).unwrap();
+        let cover = historical_cover(&current, Some(&original), &robot, &files).unwrap();
         assert_eq!(cover.path, "gallery.png");
         gallery_bytes(b"synthetic image bytes", &cover).unwrap();
         assert!(gallery_bytes(b"wrong bytes", &cover).is_err());
@@ -2244,7 +2462,7 @@ mod tests {
             let mut changed = current.clone();
             changed.files.get_mut(path).unwrap().sha256 =
                 crate::api::Digest::try_from("00".repeat(32)).unwrap();
-            assert!(historical_cover(&changed, &original, &robot, &files).is_err());
+            assert!(historical_cover(&changed, Some(&original), &robot, &files).is_err());
         }
         for path in ["meshes/new.dae", "meshes/new.png", "new-texture.png"] {
             let mut changed = current.clone();
@@ -2252,11 +2470,101 @@ mod tests {
                 path.into(),
                 serde_json::from_value(json!({"sha256":"11".repeat(32)})).unwrap(),
             );
-            assert!(historical_cover(&changed, &original, &robot, &files).is_err());
+            assert!(historical_cover(&changed, Some(&original), &robot, &files).is_err());
         }
         let mut absent = original.clone();
         absent.files.remove("meshes/body.png");
-        assert!(historical_cover(&current, &absent, &robot, &files).is_err());
+        assert!(historical_cover(&current, Some(&absent), &robot, &files).is_err());
+    }
+
+    #[test]
+    fn recorded_geometry_proves_historical_portrait_without_an_old_source_manifest() {
+        let (robot, files, _, mut current) = cover_fixture();
+        let image = current
+            .preview
+            .as_mut()
+            .unwrap()
+            .thumbnail
+            .as_mut()
+            .unwrap();
+        // Original authored references may bind just an immutable Artifact ID
+        // and name. Its own currently readable record must supply the proof.
+        image.sha256 = None;
+        image.git_blob = None;
+        let cover = historical_cover(&current, None, &robot, &files).unwrap();
+        assert!(!cover.same_thumbnail);
+        let image = current
+            .preview
+            .as_ref()
+            .unwrap()
+            .thumbnail
+            .as_ref()
+            .unwrap();
+        let portrait_bytes = b"different synthetic original-model portrait";
+        let mut value = serde_json::to_value(model_record(image, &robot)).unwrap();
+        value["mediaType"] = json!("image/png");
+        value["size"] = json!(portrait_bytes.len());
+        value["metadata"]["sha256"] = json!(crate::admission::digest(portrait_bytes));
+        let record = serde_json::from_value(value.clone()).unwrap();
+        let portrait = original_thumbnail_proof(&record, image, &robot).unwrap();
+        assert_ne!(portrait.sha256, cover.sha256);
+        gallery_bytes(portrait_bytes, &portrait).unwrap();
+        assert!(gallery_bytes(b"wrong portrait", &portrait).is_err());
+        for field in [
+            "sha256",
+            "sourceRepository",
+            "sourceRevision",
+            "path",
+            "sourceSha256",
+        ] {
+            let mut changed = value.clone();
+            changed["metadata"].as_object_mut().unwrap().remove(field);
+            let changed = serde_json::from_value(changed).unwrap();
+            assert!(
+                original_thumbnail_proof(&changed, image, &robot).is_err(),
+                "{field}"
+            );
+        }
+        let mut incomplete = files;
+        incomplete.pop();
+        assert!(historical_cover(&current, None, &robot, &incomplete).is_err());
+    }
+
+    #[test]
+    fn separately_declared_portrait_keeps_its_own_hash_instead_of_the_gallery_hash() {
+        let (robot, files, original, mut current) = cover_fixture();
+        let bytes = b"separate synthetic portrait";
+        let image = current
+            .preview
+            .as_mut()
+            .unwrap()
+            .thumbnail
+            .as_mut()
+            .unwrap();
+        image.sha256 = Some(crate::admission::digest(bytes));
+        image.git_blob = Some("34".repeat(20));
+        let cover = historical_cover(&current, Some(&original), &robot, &files).unwrap();
+        assert!(!cover.same_thumbnail);
+        let image = current
+            .preview
+            .as_ref()
+            .unwrap()
+            .thumbnail
+            .as_ref()
+            .unwrap();
+        let mut value = serde_json::to_value(model_record(image, &robot)).unwrap();
+        value["mediaType"] = json!("image/png");
+        value["size"] = json!(bytes.len());
+        value["metadata"]["sha256"] = json!(image.sha256);
+        value["metadata"]["gitBlob"] = json!(image.git_blob);
+        let record = serde_json::from_value(value.clone()).unwrap();
+        let proof = original_thumbnail_proof(&record, image, &robot).unwrap();
+        gallery_bytes(bytes, &proof).unwrap();
+        value["metadata"]["sha256"] = json!(cover.sha256);
+        assert!(
+            original_thumbnail_proof(&serde_json::from_value(value).unwrap(), image, &robot)
+                .is_err()
+        );
     }
 
     #[test]
@@ -2290,7 +2598,7 @@ mod tests {
                         Some("invalid blob".into())
                 }
             }
-            assert!(historical_cover(&changed, &original, &robot, &files).is_err());
+            assert!(historical_cover(&changed, Some(&original), &robot, &files).is_err());
         }
     }
 
@@ -2331,7 +2639,7 @@ mod tests {
             .thumbnail
             .as_ref()
             .unwrap();
-        let cover = historical_cover(&current, &original, &robot, &files).unwrap();
+        let cover = historical_cover(&current, Some(&original), &robot, &files).unwrap();
         let mut image_record = serde_json::to_value(model_record(image, &robot)).unwrap();
         image_record["mediaType"] = json!("image/png");
         image_record["size"] = json!(cover.bytes);

@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null } = {}) {
   const heldTimelineReads = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
@@ -154,6 +154,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   if(ownOrigin&&ownAssetsWithoutReviewUri)delete assets.reviewUri;
   if(paired&&family==='game'&&(missingComparisonMedia!==null||semanticOnlySide!==null||unavailablePointSide!==null)){const sides=[bootstrap,bootstrap.comparison];for(const side of sides)if(side.media)side.media.cues=side.media.cues.map(cue=>({...cue,round:0}));if(missingComparisonMedia!==null)sides[missingComparisonMedia].media=null;if(semanticOnlySide!==null){sides[semanticOnlySide].media=null;sides[semanticOnlySide].semanticOnly=true;}if(unavailablePointSide!==null){sides[unavailablePointSide].media=null;sides[unavailablePointSide].history=null;sides[unavailablePointSide].pointUnavailable=true;}}
   if(ownOrigin&&!paired&&!grid){if(missingStandaloneMedia)bootstrap.media=null;if(semanticOnlyStandalone){bootstrap.media=null;bootstrap.semanticOnly=true;}if(pointUnavailable){bootstrap.media=null;bootstrap.history=null;bootstrap.pointUnavailable=true;}}
+  if(modelThumbnail)assets.selection.thumbnailDataUri=modelThumbnail;
   if(modelIdentity){assets.selection.robot={...assets.selection.robot,...modelIdentity};if(assets.participants)for(const role of ['red','blue'])assets.participants[role].robot={...assets.participants[role].robot,...modelIdentity};}
   const body = new Element('body'), ids = new Map();
   for (const id of ['refresh','library','error','task','cancel','task-status','retention-status','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
@@ -239,6 +240,24 @@ test('actual own-origin motion review reaches real player and measured position 
   assert.equal(app.ids.get('inspection').querySelectorAll('video').length,1);
   assert.equal(app.ids.get('inspection').querySelectorAll('.motion-measurements').length,1);
   assert.equal(app.selectedHistories.length,1);
+});
+test('selected long model names retain their exact real preview and source links on both review origins',async()=>{
+ for(const ownOrigin of [true,false]){
+  const name='Authored_walkermodel_with_a_very_long_unbroken_name_'.repeat(4);
+  const app=fixture('motion',{ownOrigin,modelIdentity:{name,path:'models/walker.usdc',viewUri:'/view/lore/exact/@pin/models/walker.usdc'},modelThumbnail:'data:image/png;base64,aW5lcnQtc3ludGhldGljLWZpeHR1cmU='});
+  await settle();
+  const card=app.ids.get('inspection').querySelector('.robot-context');
+  assert.equal(card.querySelector('h2').textContent,name);
+  assert.equal(card.querySelector('img').src,app.assetData.selection.thumbnailDataUri);
+  assert.equal(card.querySelector('img').alt,name+' static source-model preview');
+  assert.ok(card.querySelectorAll('button').some(button=>button.textContent==='Pinned USD model ↗'));
+  assert.doesNotMatch(card.textContent,/Source-model preview unavailable|Pinned URDF/);
+ }
+ // Geometry is qualified in the real browser separately. These assertions keep
+ // the explicit containment contract present in the actual shipped stylesheet.
+ assert.match(html,/\.layout>\.sidebar[^}]*min-width:0;max-width:100%/);
+ assert.match(html,/\.run-item strong[^}]*overflow-wrap:anywhere/);
+ assert.match(html,/\.hero \.title\{flex:1 1 0\}/);
 });
 test('actual comparison renders motion and training safely without a waypoint-only dependency',async()=>{
   for(const family of ['motion','training']){const app=fixture(family,{paired:true});await settle();

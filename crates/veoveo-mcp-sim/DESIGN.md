@@ -133,6 +133,20 @@ without video show discrete measured stop/target geometry in metres, with any
 connections explicitly schematic. Native Axionomy events stay in the primary
 review flow. Task/invocation IDs, cleanup and raw provenance stay in collapsed
 technical details.
+
+Selected USD models use the existing native USD inspector and small thumbnail at
+their exact authorized source repository, immutable revision and native path.
+The inspection must agree with the verified root's address and source identity,
+be complete, and name only contributing layers available in the recorded or
+selected source proof. Each additional layer is independently reauthorized and
+verified before displaying even a cached image. Missing or inaccessible inputs
+leave the model's verified source link and recording usable without a replacement
+picture. The same projection serves Projects, selected runs and historical cards;
+it adds no per-model lookup or new render lifecycle.
+
+Run-list rows, model cards and report headings contain long authored names within
+their own grid/flex items. Names wrap, remain fully accessible and never expand
+the navigation column across the selected report or hide its controls.
 The review's inner grid item may shrink to the viewport. A wide native history
 SVG remains in its existing scroll container, with native keyboard step controls
 unchanged. Decision-card tokens wrap within their cards rather than enlarging the
@@ -1506,11 +1520,13 @@ a moving head. A head presentation with one additional standalone gallery image
 may be used only through an expressly linked model preview bound to the original
 immutable model, not as a substitute execution package.
 
-The original pinned SOURCE manifest must account exactly for every recorded
-URDF, mesh, material and texture. The head must preserve that same complete
+The complete recorded inputs account for every executed URDF, mesh, material and
+texture, independently of whether the old SOURCE manifest was retained or had
+presentation fields. If that pinned manifest is available its geometry must also
+agree. The head must preserve that same complete
 geometry digest set. Its only extra geometry-like file may be one root-level
-PNG/JPEG cover whose SHA and Git blob equal its thumbnail binding and whose byte
-count is declared in SOURCE.files. No thumbnail byte-count field is required.
+PNG/JPEG gallery cover with its SHA, Git blob and byte count declared in SOURCE.files.
+The cover and displayed model portrait may be different authored representations.
 The current caller must independently read the linked model Artifact: its name,
 USDZ type, available state and metadata must bind the exact original native
 repository, revision, URDF path and SHA. This establishes which immutable model
@@ -1518,9 +1534,13 @@ that authored preview represents; the extra gallery cover never supplies model
 resources or changes the executed closure.
 
 Only after those source/geometry/model checks pass are image bytes fetched. The
-native cover at the authorized head and the independently authorized original
-thumbnail Artifact must each match the declared SHA and size, with matching name
-and image type. Both reads are bounded to 2 MiB and remain inside the existing
+native cover at the authorized head must match its declared SHA and size. When
+the thumbnail binding names those same bytes, its Artifact must match that proof.
+A separately authored portrait instead requires its own currently readable
+Artifact metadata to bind the original native model repository, revision, path
+and SHA, along with its own image SHA and exact name/type/size. Explicit authored
+portrait SHA/blob fields must agree with that Artifact; absent identity is not
+guessed. Both reads are bounded to 2 MiB and remain inside the existing
 optional preview time budget. Thumb still returns the small display image under
 current access. A refusal, mismatch or timeout keeps the literal original source
 and working video usable, with no unverified replacement. Unknown extra mesh or
