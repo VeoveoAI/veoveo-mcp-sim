@@ -255,16 +255,29 @@ fn stage_dependency_paths(
     scene: &str,
     root: &Entry,
 ) -> Result<Vec<String>> {
+    verified_stage_dependencies(
+        report,
+        project,
+        scene,
+        root.address
+            .as_deref()
+            .context("stage root address missing")?,
+    )
+}
+
+pub(crate) fn verified_stage_dependencies(
+    report: &veoveo_mcp_usd::contract::StageReport,
+    project: &SourceIdentity,
+    scene: &str,
+    address: &str,
+) -> Result<Vec<String>> {
     use veoveo_mcp_usd::contract::{STAGE_FORMAT, StagePath};
     ensure!(
         report.format == STAGE_FORMAT
             && report.repository.as_str() == project.repository.as_str()
             && report.branch.as_str() == format!("@{}", project.revision.as_str())
             && report.path.as_str() == scene
-            && root
-                .address
-                .as_ref()
-                .is_some_and(|address| address.trim_matches('"') == report.address)
+            && address.trim_matches('"') == report.address
             && !report.truncated
             && report.layers.len() + report.missing.len() <= MAX_FILES
             && report.layers.iter().any(|layer| layer == scene),

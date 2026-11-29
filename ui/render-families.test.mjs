@@ -259,6 +259,20 @@ test('selected long model names retain their exact real preview and source links
  assert.match(html,/\.run-item strong[^}]*overflow-wrap:anywhere/);
  assert.match(html,/\.hero \.title\{flex:1 1 0\}/);
 });
+test('unavailable portraits stay compact beside verified links and remain distinct from loading',async()=>{
+ const app=fixture('motion',{ownOrigin:false,holdAssetsRead:true});
+ await settle();
+ let card=app.ids.get('inspection').querySelector('.robot-context');
+ assert.match(card.querySelector('.robot-empty').textContent,/Reading the selected robot/);
+ assert.doesNotMatch(card.textContent,/Model preview unavailable/);
+ app.releaseAssetRead();await settle();
+ card=app.ids.get('inspection').querySelector('.robot-context');
+ assert.equal(card.querySelector('.robot-empty'),null);
+ assert.match(card.className,/without-preview/);
+ assert.match(card.textContent,/Model preview unavailable/);
+ assert.ok(card.querySelectorAll('button').some(button=>button.textContent==='Pinned URDF ↗'));
+ assert.match(html,/\.robot-context\.without-preview\{display:block\}/);
+});
 test('actual comparison renders motion and training safely without a waypoint-only dependency',async()=>{
   for(const family of ['motion','training']){const app=fixture(family,{paired:true});await settle();
    assert.equal(app.ids.get('error').textContent,'');assert.match(app.ids.get('inspection').textContent,/Compare simulation runs/);

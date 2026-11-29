@@ -137,8 +137,12 @@ technical details.
 Selected USD models use the existing native USD inspector and small thumbnail at
 their exact authorized source repository, immutable revision and native path.
 The inspection must agree with the verified root's address and source identity,
-be complete, and name only contributing layers available in the recorded or
-selected source proof. Each additional layer is independently reauthorized and
+be complete, and name only contributing layers and non-layer dependencies
+available in the recorded or selected source proof. Native layer-scope inspection
+may list a texture as missing from its layer-only projection; such a named asset
+is accepted only through the same exact pinned dependency proof used by admission.
+Actually missing USD layers, unknown dependencies and truncation still refuse a
+preview. Each additional dependency is independently reauthorized and
 verified before displaying even a cached image. Missing or inaccessible inputs
 leave the model's verified source link and recording usable without a replacement
 picture. The same projection serves Projects, selected runs and historical cards;
@@ -147,6 +151,8 @@ it adds no per-model lookup or new render lifecycle.
 Run-list rows, model cards and report headings contain long authored names within
 their own grid/flex items. Names wrap, remain fully accessible and never expand
 the navigation column across the selected report or hide its controls.
+An unavailable portrait uses a compact message with its working source links;
+only an image or the distinct in-progress read occupies an image pane.
 The review's inner grid item may shrink to the viewport. A wide native history
 SVG remains in its existing scroll container, with native keyboard step controls
 unchanged. Decision-card tokens wrap within their cards rather than enlarging the
@@ -1536,11 +1542,17 @@ resources or changes the executed closure.
 Only after those source/geometry/model checks pass are image bytes fetched. The
 native cover at the authorized head must match its declared SHA and size. When
 the thumbnail binding names those same bytes, its Artifact must match that proof.
-A separately authored portrait instead requires its own currently readable
-Artifact metadata to bind the original native model repository, revision, path
-and SHA, along with its own image SHA and exact name/type/size. Explicit authored
-portrait SHA/blob fields must agree with that Artifact; absent identity is not
-guessed. Both reads are bounded to 2 MiB and remain inside the existing
+A separately authored portrait is already named by immutable Artifact ID and
+name in the authorized presentation whose complete physical geometry matches.
+The exact model and portrait records must currently be available with matching
+names, supported types and bounded sizes. Recorded libraryRevision must match
+the original library pin; direct native source metadata, when supplied, must also
+agree. A shared sourceReport must agree with both records' canonical derivedFrom
+and their producer project revision, without reading or requiring access to that
+unrelated historical report. Any declared image/model SHA or blob binding must
+agree with its Artifact record, and image bytes are checked against every known
+image SHA. No missing identity is guessed. Source-cover and portrait reads are
+bounded to 2 MiB and remain inside the existing
 optional preview time budget. Thumb still returns the small display image under
 current access. A refusal, mismatch or timeout keeps the literal original source
 and working video usable, with no unverified replacement. Unknown extra mesh or
