@@ -844,6 +844,9 @@ input[type="search"] { min-height: 32px; padding: 0 10px; border: 1px solid var(
   max-width: 100%;
   overflow: auto;
 }
+.native-history .tree-label:has(> text:empty) {
+  display: none;
+}
 .native-history .timeline-view-controls,.native-history .timeline-refs {
   display: flex;
   gap: 4px;
