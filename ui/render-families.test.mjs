@@ -775,7 +775,7 @@ test('result-only history before init resolves its literal recorded trial head a
 
 test('preceding matching history input preserves trial and point through a later tool-result',async()=>{
  const data=nativeHistoryFor(2);
- const input={report:data.report,trial:'trial-0002',point:data.point};
+ const input={view:'runs',report:data.report,trial:'trial-0002',point:data.point};
  const app=fixture('game',{ownOrigin:false,nativeHeads:true,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:input}}]});await settle();
  app.sendNotification('ui/notifications/tool-result',{result:{structuredContent:{resultUri:'sim://native-history',metadata:data}}});await settle();
  assert.equal(app.ids.get('error').textContent,'');assert.equal(app.selectedHistories.at(-1).focusStep,4);
@@ -843,8 +843,8 @@ test('all-readable caller keeps trial zero and no-films caller keeps its readabl
 });
 
 test('named unreadable sibling and native point are never replaced by a filmed listing hint',async()=>{
- for(const arguments_ of [{report:'fixture-report',trial:'trial-0000'},
-  {report:'fixture-report',point:'run-'+String(1).padStart(32,'0')+':4'}]){
+ for(const arguments_ of [{view:'runs',report:'fixture-report',trial:'trial-0000'},
+  {view:'runs',report:'fixture-report',point:'run-'+String(1).padStart(32,'0')+':4'}]){
   const app=fixture('game',{ownOrigin:false,nativeHeads:true,partialTrialMedia:true,listing:[filmedBatchRow()],
    beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:arguments_}}]});await settle();
   assert.equal(trialPickerValue(app),'trial-0000');assert.equal(recordingAction(app),undefined);
@@ -873,12 +873,12 @@ test('two-row comparison independently carries each admitted trial and drops unr
 });
 
 test('an unlisted bare report may adopt the current native asset default while an explicit newer choice wins a race',async()=>{
- const input={method:'ui/notifications/tool-input',params:{arguments:{report:'fixture-report'}}};
+ const input={method:'ui/notifications/tool-input',params:{arguments:{view:'runs',report:'fixture-report'}}};
  const app=fixture('game',{ownOrigin:false,listing:[],partialTrialMedia:true,defaultRecordingTrial:'trial-0002',beforeInitialize:[input]});await settle();
  assert.equal(trialPickerValue(app),'trial-0002');assert.ok(recordingAction(app));
  assert.equal(app.readRequests.find(call=>call.name==='inspect_assets').args.trial,null);
  const raced=fixture('game',{ownOrigin:false,listing:[],partialTrialMedia:true,defaultRecordingTrial:'trial-0002',holdAssetsRead:true,beforeInitialize:[input]});await settle();
- raced.sendNotification('ui/notifications/tool-input',{arguments:{report:'fixture-report',trial:'trial-0000'}});await settle();
+ raced.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'fixture-report',trial:'trial-0000'}});await settle();
  raced.releaseAssetRead(1);await settle();raced.releaseAssetRead(0);await settle();
  assert.equal(trialPickerValue(raced),'trial-0000');assert.equal(recordingAction(raced),undefined);
 });
@@ -921,7 +921,7 @@ test('malformed or conflicting retained source pins remove the header link rathe
  const absent=fixture('motion');await settle();assert.equal(definitionAction(absent),undefined);
  const app=fixture('motion',{ownOrigin:false,definitionSource:pinnedRunDefinition});await settle();assert.ok(definitionAction(app));
  app.report.document.inputs.project.revision='ef'.repeat(32);
- app.sendNotification('ui/notifications/tool-input',{arguments:{report:'fixture-report'}});await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'fixture-report'}});await settle();
  assert.equal(definitionAction(app),undefined);assert.equal(app.projectCalls.length,0);
 });
 
@@ -1004,7 +1004,7 @@ test('full review reaches the same derived browser via existing Hub entry withou
 });
 test('explicit derived-link intent survives initialization and checks only one page',async()=>{
  for(const before of [false,true]){
-  const entry={method:'ui/notifications/tool-input',params:{arguments:{report:'fixture-report',derived:'1'}}};
+  const entry={method:'ui/notifications/tool-input',params:{arguments:{view:'runs',report:'fixture-report',derived:'1'}}};
   const app=fixture('training',{ownOrigin:false,beforeInitialize:before?[entry]:[]});
   if(!before){await settle();app.sendNotification(entry.method,entry.params)}
   await settle();assert.equal(derivedRequests(app).length,1);
@@ -1024,7 +1024,7 @@ test('denied derived-parent paging remains retryable without provider text, titl
 test('changing the selected parent discards an older derived-page response',async()=>{
  const app=fixture('training',{ownOrigin:false,holdDerivedRead:true,derivedPages:{initial:{reports:[{report:'old-child',scenario:'Private old child',createdAt:'2026-11-24T12:00:00Z'}],nextCursor:null}}});await settle();
  derivedAction(app).onclick();await settle();
- app.sendNotification('ui/notifications/tool-input',{arguments:{report:'another-parent'}});await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'another-parent'}});await settle();
  app.releaseDerivedReads();await settle();
  assert.doesNotMatch(app.ids.get('inspection').textContent,/Private old child/);
  assert.equal(derivedRequests(app).length,1);
@@ -1118,7 +1118,7 @@ test('model source denial is generic, an unreadable model has no action, and cha
  assert.doesNotMatch(denied.ids.get('inspection').textContent,/private source\/provider|No readable matching runs/);
  const unreadable=fixture('motion',{ownOrigin:false,modelIdentity:fixtureModel,deniedAssets:true});await settle();assert.equal(modelAction(unreadable.ids.get('inspection')),undefined);
  const stale=fixture('motion',{ownOrigin:false,modelIdentity:fixtureModel,holdModelRead:true,modelPages:{initial:{reports:[{report:'stale-private-row',scenario:'Stale row must not appear'}],nextCursor:null}}});await settle();
- await modelAction(stale.ids.get('inspection')).onclick();stale.sendNotification('ui/notifications/tool-input',{arguments:{report:'new-selected-run'}});await settle();stale.releaseModelReads();await settle();
+ await modelAction(stale.ids.get('inspection')).onclick();stale.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'new-selected-run'}});await settle();stale.releaseModelReads();await settle();
  assert.doesNotMatch(stale.ids.get('inspection').textContent,/Stale row must not appear/);
 });
 test('Projects and full-page review use the same exact model scope without eager report scans',async()=>{
@@ -1126,8 +1126,8 @@ test('Projects and full-page review use the same exact model scope without eager
  assert.equal(modelRequests(projects).length,0);await modelAction(projects.ids.get('project-inspection')).onclick();await settle();assert.deepEqual(JSON.parse(JSON.stringify(modelRequests(projects)[0].args.model)),fixtureModel);
  const full=fixture('motion',{modelIdentity:fixtureModel});await settle();await modelAction(full.ids.get('inspection')).onclick();await settle();
  const url=new URL(full.openedWindows.at(-1)[0]);assert.equal(url.pathname,'/apps/sim/runs');assert.equal(url.searchParams.get('report'),'fixture-report');assert.deepEqual(JSON.parse(url.searchParams.get('model')),fixtureModel);
- const linked=fixture('motion',{ownOrigin:false,modelIdentity:fixtureModel,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{report:'fixture-report',model:JSON.stringify(fixtureModel)}}}]});await settle();assert.equal(modelRequests(linked).length,1);
- const wrong=fixture('motion',{ownOrigin:false,modelIdentity:fixtureModel,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{report:'fixture-report',model:JSON.stringify({...fixtureModel,revision:'cd'.repeat(32)})}}}]});await settle();assert.equal(modelRequests(wrong).length,0);
+ const linked=fixture('motion',{ownOrigin:false,modelIdentity:fixtureModel,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',report:'fixture-report',model:JSON.stringify(fixtureModel)}}}]});await settle();assert.equal(modelRequests(linked).length,1);
+ const wrong=fixture('motion',{ownOrigin:false,modelIdentity:fixtureModel,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',report:'fixture-report',model:JSON.stringify({...fixtureModel,revision:'cd'.repeat(32)})}}}]});await settle();assert.equal(modelRequests(wrong).length,0);
 });
 
 
@@ -1138,10 +1138,10 @@ test('a paired model result opens its independently readable filmed trial using 
  assert.ok(result);result.onclick();await settle();assert.equal(app.readRequests.filter(call=>call.name==='inspect_assets').at(-1).args.trial,'trial-0002');
 });
 
-test('actual paired deep-link row keeps both roles after asset enrichment and a Recent runs refresh',async()=>{
+test('actual paired workspace row keeps both roles after asset enrichment and a Recent runs refresh',async()=>{
  const item={report:'fixture-report',scenario:'scenarios/tag-lite3-go2.rhai',participant:'Red: Deep Robotics Lite3 · Blue: Unitree Go2',outcome:'completed',createdAt:'2026-11-24T06:00:00Z'};
  const other={report:'other-pair',scenario:'scenarios/tag-a1-go2.rhai',participant:'Red: Unitree A1 · Blue: Unitree Go2',outcome:'completed'};
- const app=fixture('game',{ownOrigin:false,trial:'trial-0000',holdAssetsRead:true,listing:[item,other],beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{report:item.report,view:'trials',trial:'trial-0000'}}}]});
+ const app=fixture('game',{ownOrigin:false,trial:'trial-0000',holdAssetsRead:true,listing:[item,other],beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',report:item.report,view:'runs',trial:'trial-0000'}}}]});
  app.report.document.selection.participants={red:{name:'Deep Robotics Lite3'},blue:{name:'Unitree Go2'}};
  Object.assign(app.assetData.selection,{missionName:'Lite3 and Go2 in Open Court',robot:{name:'Deep Robotics Lite3'},scene:{name:'OpenCourt'},projectName:'Team source'});
  app.assetData.participants={red:app.assetData.selection,blue:{...app.assetData.selection,robot:{name:'Unitree Go2'}}};
@@ -1260,7 +1260,7 @@ test('an independently playing tile outside a valid alignment cannot pause the a
 const selectedReportRetry=app=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Retry selected run');
 test('failed selected report replaces initial loading and manually retries exact native entry with derived/model requests intact',async()=>{
  const point='run-'+String(3).padStart(32,'0')+':4';
- const app=fixture('game',{ownOrigin:false,nativeHeads:true,modelIdentity:fixtureModel,reportFailures:1,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{report:'fixture-report',trial:'trial-0002',point,derived:'1',model:JSON.stringify(fixtureModel)}}}]});await settle();
+ const app=fixture('game',{ownOrigin:false,nativeHeads:true,modelIdentity:fixtureModel,reportFailures:1,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',report:'fixture-report',trial:'trial-0002',point,derived:'1',model:JSON.stringify(fixtureModel)}}}]});await settle();
  assert.equal(app.openedReports.length,1);assert.match(app.ids.get('inspection').textContent,/The selected run could not be opened/);
  assert.doesNotMatch(app.ids.get('inspection').textContent,/Reading your recent runs|private provider/);assert.equal(app.ids.get('error').textContent,'');
  assert.equal(derivedRequests(app).length,0);assert.equal(modelRequests(app).length,0);assert.equal(app.calls.includes('inspect_assets'),false);
@@ -1273,17 +1273,17 @@ test('failed selected report replaces initial loading and manually retries exact
 });
 test('ordinary failed report has an actionable neutral state without retaining an older outcome or retrying automatically',async()=>{
  const app=fixture('motion',{ownOrigin:false,reportFailureIds:['next-unavailable']});await settle();assert.match(app.ids.get('inspection').textContent,/15.0 simulated seconds/);
- app.sendNotification('ui/notifications/tool-input',{arguments:{report:'next-unavailable'}});await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'next-unavailable'}});await settle();
  assert.match(app.ids.get('inspection').textContent,/Retry this selection or choose another run/);assert.doesNotMatch(app.ids.get('inspection').textContent,/15.0 simulated seconds|private provider|Reading your recent runs/);
  assert.deepEqual(app.openedReports,['fixture-report','next-unavailable']);assert.ok(selectedReportRetry(app));
 });
 test('a late failed selection and its detached retry cannot clobber a newer readable report',async()=>{
  const app=fixture('motion',{ownOrigin:false,reportFailures:1,holdRunRead:true});await settle();
- app.sendNotification('ui/notifications/tool-input',{arguments:{report:'new-readable-report'}});await settle();app.releaseRunRead(1);await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'new-readable-report'}});await settle();app.releaseRunRead(1);await settle();
  assert.equal(app.ids.get('report-id').value,'new-readable-report');assert.match(app.ids.get('inspection').textContent,/15.0 simulated seconds/);
  app.releaseRunRead(0);await settle();assert.equal(app.ids.get('report-id').value,'new-readable-report');assert.equal(selectedReportRetry(app),undefined);assert.equal(app.ids.get('error').textContent,'');assert.match(app.ids.get('inspection').textContent,/15.0 simulated seconds/);assert.deepEqual(app.openedReports,['fixture-report','new-readable-report']);
  const failed=fixture('motion',{ownOrigin:false,reportFailures:1});await settle();const detached=selectedReportRetry(failed);assert.ok(detached);
- failed.sendNotification('ui/notifications/tool-input',{arguments:{report:'replacement'}});await settle();const count=failed.openedReports.length;detached.onclick();await settle();assert.equal(failed.openedReports.length,count);assert.equal(failed.ids.get('report-id').value,'replacement');
+ failed.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'replacement'}});await settle();const count=failed.openedReports.length;detached.onclick();await settle();assert.equal(failed.openedReports.length,count);assert.equal(failed.ids.get('report-id').value,'replacement');
 });
 test('a pending report refusal cannot replace newly selected project content',async()=>{
  const app=fixture('motion',{ownOrigin:false,reportFailures:1,holdRunRead:true});await settle();app.ids.get('view-projects').onclick();await settle();
@@ -1382,7 +1382,7 @@ test('a stale embedded trial button reply cannot open the previous run after nav
  const app=fixture('game',{ownOrigin:false,holdAssetsRead:true});await settle();
  const root=app.ids.get('inspection'),button=root.querySelectorAll('button').find(button=>button.textContent==='Compare trials');
  const pending=button.onclick();await settle();
- app.sendNotification('ui/notifications/tool-input',{arguments:{report:'another-readable-report'}});await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'another-readable-report'}});await settle();
  app.releaseAssetRead(1);await pending;await settle();
  assert.equal(app.nativeCalls.filter(call=>call.method==='ui/open-link').length,0);assert.equal(app.ids.get('error').textContent,'');
  app.releaseAssetRead(0);app.releaseAssetRead(0);await settle();
@@ -1432,7 +1432,7 @@ test('authored Flat source shows standing and wheel treatment only when present,
   if(Object.keys(settings).length){assert.match(text,new RegExp((settings.relStandingEnvs*100)+'% standing commands'));assert.match(text,new RegExp((settings.wheelVelPenaltyWeight<0?'−0\\.01':'0')+' wheel-speed penalty weight'));}
   else assert.doesNotMatch(text,/standing commands|wheel-speed penalty weight/);
   const run=fixture('training',{ownOrigin:false});await settle();Object.assign(run.assetData.selection.nativeEnvironment,settings);
-  run.sendNotification('ui/notifications/tool-input',{arguments:{report:'fixture-report'}});await settle();
+  run.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'fixture-report'}});await settle();
   const retained=run.ids.get('inspection').textContent;
   if(Object.keys(settings).length){assert.match(retained,new RegExp((settings.relStandingEnvs*100)+'% standing commands'));assert.match(retained,/wheel-speed penalty weight/);}
   else assert.doesNotMatch(retained,/standing commands|wheel-speed penalty weight/);
@@ -1443,7 +1443,7 @@ test('historical JSON source stays a raw pinned link while media and inspection 
  const source={...pinnedRunDefinition,scenario:'scenarios/locomotion.json'};
  const app=fixture('motion',{ownOrigin:false,definitionSource:source});await settle();
  app.assetData.definition={viewUri:'/exact/original-source'};
- app.sendNotification('ui/notifications/tool-input',{arguments:{report:'fixture-report'}});await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'fixture-report'}});await settle();
  assert.equal(definitionAction(app),undefined);
  const original=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Original pinned source');assert.ok(original);
  await original.onclick();assert.equal(app.nativeCalls.at(-1).params.url,'/exact/original-source');
@@ -1461,7 +1461,7 @@ test('literal Projects view input opens discovery before or after initialization
   await settle();
   assert.equal(app.ids.get('project-view').hidden,false);assert.equal(app.ids.get('run-view').hidden,true);
   assert.equal(app.openedReports.length,before?0:1);assert.equal(app.projectCalls.filter(c=>c.name==='inspect_scenario').length,1);
-  app.sendNotification('ui/notifications/tool-input',{arguments:{report:'explicit-next-report'}});await settle();
+  app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'explicit-next-report'}});await settle();
   assert.equal(app.ids.get('project-view').hidden,true);assert.equal(app.openedReports.at(-1),'explicit-next-report');
  }
 });
@@ -1480,7 +1480,7 @@ test('empty Rhai branch retains exact native Files navigation without another so
 test('an explicit run input supersedes a bare Projects entry during initialization',async()=>{
  const app=fixture('motion',{ownOrigin:false,beforeInitialize:[
   {method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}},
-  {method:'ui/notifications/tool-input',params:{arguments:{report:'explicit-selected-report'}}}
+  {method:'ui/notifications/tool-input',params:{arguments:{view:'runs',report:'explicit-selected-report'}}}
  ]});await settle();
  assert.deepEqual(app.openedReports,['explicit-selected-report']);assert.equal(app.projectCalls.length,0);
 });
@@ -1655,7 +1655,7 @@ test('failed project discovery clears stale selectors without making a no-projec
 test('late project discovery cannot replace an explicitly selected recording', async () => {
  const app=fixture('motion',{ownOrigin:false,bareEntry:true,holdProjectList:true});
  await settle();
- app.sendNotification('ui/notifications/tool-input',{arguments:{report:'explicit-recording'}});
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:'explicit-recording'}});
  await settle();
  app.releaseProjectLists();
  await settle();
@@ -1874,4 +1874,30 @@ test('single recording exact event seek and manual playback use the same recorde
  assert.equal(video.currentTime,7.9,'manual video seek does not snap backwards to its preceding event');
  app.chooseNative(0,{step:0,point:ancestors[0]});
  assert.equal(video.currentTime,0);
+});
+
+test('a restored acknowledged handoff can continue in a reportless runs workspace',async()=>{
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,canonicalReview:true});await settle();
+ assert.equal(app.nativeCalls.filter(call=>call.method==='ui/open-link').length,1);
+ const browse=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Continue browsing runs');
+ assert.ok(browse);browse.onclick();await settle();
+ assert.equal(app.nativeCalls.filter(call=>call.method==='ui/open-link').length,1,'browse never repeats the handoff');
+ assert.equal(app.ids.get('inspection').querySelectorAll('.motion-measurements').length,1);
+});
+test('explicit paired saved link preserves requested native point trial and grid view in its handoff',async()=>{
+ const point='run-'+'d'.repeat(32)+':3';
+ const app=fixture('game',{ownOrigin:false,nativeHeads:true,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{report:'fixture-report',trial:'trial-0002',point,view:'trials'}}}]});
+ await settle();
+ const calls=app.nativeCalls.filter(call=>call.method==='ui/open-link');assert.equal(calls.length,1);
+ const uri=new URL(calls[0].params.url);
+ assert.deepEqual(Object.fromEntries(uri.searchParams),{trial:'trial-0002',point,view:'trials'});
+ assert.equal(app.calls.includes('inspect_assets'),false);
+});
+test('a direct report or native Product result uses a fresh authorized report URI',async()=>{
+ for(const data of [{report:'fixture-report'},{resultUri:'artifact://synthetic-result',metadata:{report:'fixture-report'}}]){
+  const app=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:{structuredContent:data}}}]});await settle();
+  assert.equal(app.calls.filter(name=>name==='inspect_run').length,1);
+  assert.deepEqual(app.nativeCalls.filter(call=>call.method==='ui/open-link').map(call=>call.params.url),['https://sim.example/review/fixture-report']);
+  assert.equal(app.calls.includes('inspect_assets'),false);
+ }
 });

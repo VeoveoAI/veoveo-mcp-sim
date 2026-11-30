@@ -1642,7 +1642,8 @@ cannot navigate. The App shows a compact opening/error state during this handoff
 
 Reportless Projects and automatic Recent-runs selection/refresh do not navigate.
 Explicit `view=runs` keeps the embedded browse/compare/rerun workspace, including a
-selected report; derived/model browsing also stays there. Native review has a
+selected report; derived/model browsing and direct source/Timeline inspection
+results also stay there. Native review has a
 same-tab Back to runs entry without a report and a separate selected-report return
 for rerun, so neither loops back into automatic review. Existing saved links remain
 valid. No movie bytes, data URLs, browser tokens or new media capabilities travel

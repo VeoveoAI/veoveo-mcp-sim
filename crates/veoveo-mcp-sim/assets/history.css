@@ -811,32 +811,297 @@ input[type="search"] { min-height: 32px; padding: 0 10px; border: 1px solid var(
 }
 
 }
-/* Native selectors are layered below the App. Host tokens also style native body portals. */
-:root{--text:var(--fg);--surface:var(--panel);--surface-2:var(--bg);--surface-3:var(--bg);--line-strong:var(--line);--steel:var(--muted);--brass:var(--accent);--mono:var(--font-mono,ui-monospace,monospace)}
-.native-history{min-width:0;margin-top:24px}.history-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0}.history-controls select{max-width:320px}.history-columns{display:grid;grid-template-columns:1fr 1fr;gap:24px}.history-columns>div{min-width:0}.literal-rate{display:block;margin:12px 0;padding:8px;border:1px solid var(--line);overflow-wrap:anywhere}.history-point{font-size:12px;overflow-wrap:anywhere}.history-account{margin:16px 0}.native-history .inspector-dock{position:fixed;right:16px;top:20%;max-height:70vh;overflow:auto;z-index:50}.native-history .balance{font-size:13px}.native-history .exchange-head{flex-wrap:wrap}.native-history .exchange-rate{font-size:17px}.native-history .holding{overflow-wrap:anywhere}@media(max-width:850px){.history-columns{grid-template-columns:1fr}.history-controls select{max-width:240px}.native-history .inspector-dock{right:8px;max-width:calc(100vw - 16px)}}
-
-.decision-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:7px;margin:12px 0 20px}.decision-strip button{text-align:left;padding:11px 12px;min-height:92px;background:#1c2533;border:1px solid #303a49;border-radius:7px}.decision-strip button[aria-pressed=true]{border-color:#93bdff;background:#26354b}.decision-strip small,.decision-strip span{display:block;color:#a0adbd;font-size:10px}.decision-strip strong{display:block;font-size:13px;font-weight:550;margin:5px 0}.native-timeline{margin:15px 0}.native-history{margin-top:0}.native-history .history-columns{margin-top:12px}.native-history .history-columns>div>h3{margin:8px 0 12px}.native-history .literal-rate{margin-top:0;background:#1a2230;font-size:13px}.native-history .history-controls{font-size:12px}.native-history .history-controls button,.native-history .history-controls select{font-size:12px;padding:6px 10px}.native-history .holding{font-size:13px}.native-history .history-account h4{margin-bottom:9px}.native-history .history-columns details{font-size:12px}@media(max-width:760px){.decision-strip{grid-template-columns:repeat(3,minmax(0,1fr))}.decision-strip button{padding:10px 8px}.decision-strip strong{font-size:12px}}
-
-/* Keep the native SVG's wide history inside its own scrollport. */
-.native-timeline { min-width: 0; }
-.native-history .timeline-tree { min-width: 0; max-width: 100%; overflow: auto; }
-.decision-strip button { min-width: 0; overflow-wrap: anywhere; }
-
-.native-timeline { border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
-.timeline-heading, .timeline-view-controls, .timeline-refs { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.timeline-heading { justify-content: space-between; }
-.timeline-heading h3 { margin: 0; }
-.timeline-heading span, .timeline-help { color: var(--muted); font-size: 12px; }
-.timeline-view-controls, .timeline-refs { margin: 10px 0; }
-.timeline-refs button { overflow-wrap: anywhere; min-width: 0; }
-.timeline-view-controls button[aria-pressed=true] { border-color: var(--accent); }
-.recorded-exchanges { margin: 12px 0; }
-
-/* Upstream tree tooltips portal to body, outside the native-history subtree. */
-.tree-hover:has(.sim-timeline-tooltip) {
-  box-sizing: border-box; width: max-content; min-width: 0;
-  max-width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px);
-  overflow: auto; overflow-wrap: anywhere; white-space: normal;
+/* Scoped Studio presentation; native component sources remain unchanged. */
+:root {
+  --text: var(--fg);
+  --surface: var(--panel);
+  --surface-2: var(--bg);
+  --surface-3: var(--bg);
+  --line-strong: var(--line);
+  --steel: var(--muted);
+  --brass: var(--accent);
+  --mono: var(--font-mono,ui-monospace,monospace);
 }
-.sim-timeline-tooltip { display: grid; gap: 4px; font-size: 12px; line-height: 1.4; }
-.sim-timeline-tooltip > * { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.native-history {
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+}
+.native-history .native-timeline {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  padding: 8px 10px;
+}
+.native-history .native-timeline>p {
+  margin: 0;
+  font-size: 12px;
+}
+.native-history .timeline-tree {
+  max-height: 280px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: auto;
+}
+.native-history .timeline-view-controls,.native-history .timeline-refs {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 6px 0;
+}
+.native-history .timeline-refs button {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.native-history .timeline-view-controls button[aria-pressed=true] {
+  border-color: var(--accent);
+}
+.native-history .timeline-help {
+  color: var(--muted);
+  font-size: 11px!important;
+  margin-top: 4px!important;
+}
+.native-history .history-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+  font-size: 12px;
+}
+.native-history .history-controls label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.native-history .history-controls select {
+  max-width: min(320px,100%);
+  min-width: 0;
+}
+.native-history :is(.history-controls,.timeline-view-controls,.timeline-refs) :is(button,select) {
+  min-height: 30px;
+  padding: 3px 8px;
+  border-radius: 0;
+  font-size: 12px;
+  line-height: 1.3;
+}
+.native-history .recorded-exchanges {
+  margin: 8px 0;
+  font-size: 12px;
+}
+.native-history .decision-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill,minmax(150px,1fr));
+  gap: 3px;
+  margin: 6px 0;
+  max-height: 220px;
+  overflow: auto;
+}
+.native-history .decision-strip button {
+  min-width: 0;
+  min-height: 40px;
+  text-align: left;
+  padding: 5px 8px;
+  overflow-wrap: anywhere;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0;
+}
+.native-history .decision-strip button[aria-pressed=true] {
+  border-color: var(--accent);
+  background: #243044;
+}
+.native-history .decision-strip strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.3;
+  margin: 0;
+}
+.native-history .decision-strip span {
+  display: block;
+  color: var(--muted);
+  font-size: 10px;
+}
+.native-history .history-columns {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(0,1fr);
+  gap: 14px;
+  margin-top: 10px;
+}
+.native-history .history-columns>section {
+  min-width: 0;
+}
+.native-history .history-columns h3 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 6px;
+  line-height: 1.4;
+}
+.native-history .step-now,.native-history .step-accounts {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.native-history .step-accounts h3 small {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+.native-history .step-cue,.id-card .step-cue {
+  font-size: 12px;
+  margin: 0 0 6px;
+  color: var(--fg);
+}
+.native-history .step-now>.effects {
+  margin-top: 8px;
+}
+.native-history .exchange-technical {
+  margin-top: 8px;
+}
+.native-history .literal-rate {
+  display: block;
+  margin: 6px 0;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.native-history details {
+  font-size: 12px;
+}
+.native-history .holding,.id-card .holding {
+  overflow-wrap: anywhere;
+}
+.native-history .balance,.id-card .balance {
+  font-size: 11px;
+}
+.native-history .balance strong,.id-card .balance strong {
+  font-size: 11px;
+}
+.native-history .inspector-dock {
+  position: fixed;
+  right: 12px;
+  top: 12%;
+  bottom: auto;
+  width: min(360px,calc(100vw - 24px));
+  max-height: 76vh;
+  overflow: auto;
+  z-index: 50;
+}
+.id-card {
+  max-width: calc(100vw - 16px);
+}
+:is(.native-history,.id-card) button.id-link {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-transform: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted color-mix(in srgb,currentColor 45%,transparent);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+:is(.native-history,.id-card) button.id-link:hover:not(:disabled) {
+  background: none;
+  border: 0;
+  color: var(--brass);
+}
+:is(.native-history,.id-card) button.id-link.exchange-rate {
+  font-size: 12px;
+  font-weight: 600;
+}
+:is(.native-history,.id-card) .effect>button.id-link {
+  font-weight: 600;
+}
+:is(.native-history,.id-card) .effect-gives .holding>button.id-link {
+  color: #cf8b85;
+}
+:is(.native-history,.id-card) .effect-gets .holding>button.id-link {
+  color: var(--credit);
+}
+:is(.native-history,.id-card) .effect-keeps .holding>button.id-link {
+  color: var(--steel);
+}
+:is(.native-history,.id-card) button.inspector-close {
+  flex: 0 0 auto;
+  width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 0;
+  display: grid;
+  place-items: center;
+}
+:is(.native-history,.id-card) :is(button,select,summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:is(.native-history,.id-card) .inspector-body p {
+  margin: 0;
+}
+.comparison-pane .native-history .history-columns {
+  grid-template-columns: 1fr;
+}
+@media(max-width:850px) {
+  .native-history .history-columns {
+    grid-template-columns: 1fr;
+  }
+  .native-history .history-controls select {
+    max-width: 240px;
+  }
+  .native-history .inspector-dock {
+    right: 8px;
+    width: calc(100vw - 16px);
+  }
+}
+@media(max-width:480px) {
+  .native-history .history-controls label {
+    width: 100%;
+  }
+  .native-history .history-controls select {
+    flex: 1;
+    max-width: 100%;
+  }
+  .native-history .decision-strip {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+  }
+}
+@media(pointer:coarse) {
+  .native-history :is(.history-controls,.timeline-view-controls,.timeline-refs) :is(button,select),.native-history .decision-strip button,:is(.native-history,.id-card) button.inspector-close {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  :is(.native-history,.id-card) button.id-link {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+.tree-hover:has(.sim-timeline-tooltip) {
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 0;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.sim-timeline-tooltip {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.sim-timeline-tooltip > * {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
