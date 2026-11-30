@@ -1703,11 +1703,13 @@ availability, capability and measured controller fitness remain separate facts.
 The ordinary Simulation entry opens Projects. Discovery lists only repositories
 whose caller-authorized native Lore repository metadata contains the exact text
 key `veoveo.sim.project` with value `true`. Names, scenario-shaped files, missing
-metadata and non-text truthy values do not admit a repository to this list. The
-Hub forwards a generic native metadata predicate and Sim requires the explicit
-matching native value. An unavailable discovery read remains an error or a marked
-incomplete response, never proof that no projects exist. No registry or background
-source scan is introduced.
+metadata and non-text truthy values do not admit a repository to this list.
+Sim requests the exact key and text value through Hub's repository-listing HTTP
+contract. Hub returns matching caller-readable repositories and each repository's
+actual default branch; Sim requires the explicit matching value in that response.
+An unavailable discovery read remains an error or a marked incomplete response,
+never proof that no projects exist. No registry or background source scan is
+introduced.
 
 Selecting a project initially uses its actual native repository default branch.
 The UI never substitutes a matching historical run branch, the word `main` or the
