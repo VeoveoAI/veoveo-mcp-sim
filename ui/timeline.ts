@@ -1,5 +1,19 @@
 import type { TreeBranch } from './native/TimelineTree';
 
+/** Keep intermediate ref names in navigation, clear of the following native circles. */
+export function timelinePointLabels(branches: TreeBranch[], namedRefs: readonly string[]): TreeBranch[] {
+  const names = new Set(namedRefs);
+  return branches.map(branch => ({
+    ...branch,
+    labels: branch.labels?.map(label => {
+      if (!label.name || !names.has(label.name) || label.step >= branch.last) return label;
+      // Retain this native layout key so compression cannot hide its named point.
+      // The adapter hides the empty tag; the existing ref button owns navigation.
+      return { ...label, text: '', onClick: undefined };
+    }),
+  }));
+}
+
 /** Join native tip-to-only-child continuations for display, retaining every real fork. */
 export function timelineOverview(native: TreeBranch[]) {
   const children = new Map<string, TreeBranch[]>();

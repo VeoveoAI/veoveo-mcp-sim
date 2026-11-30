@@ -1799,6 +1799,11 @@ media cue without scrolling to a clipped storage-segment tail. A reader can open
 all native segments, return to the overview or pick a native step/ref. Those actions reuse
 the existing exact point route, including independent sibling-camera authorization.
 Wide native content stays inside its own keyboard-accessible scrollport.
+An inline named-ref tag before a line's tip can cover later step circles. The
+review leaves that ref in the named navigation above the graph and keeps a hidden
+layout anchor at its exact step instead of painting the duplicate inline tag.
+Terminal tags remain inline. This applies to both overview and full-segment views;
+native layout anchors, branch structure and canonical point selection are unchanged.
 Four-trial review places the selected trial's shared batch Timeline above the
 camera grid, with all native refs available together. Other per-trial inspectors
 remain optional; a failure in that selected projection stays explicit.

@@ -10,7 +10,7 @@ import { QuantityFormats } from './native/Quantity';
 import { RateView } from './native/RateView';
 import type { ViewDocument } from './native/api';
 import type { PackageView, TimelinesView } from './native/packageEngine';
-import { observeTimelineTooltip, timelineOverview } from './timeline';
+import { observeTimelineTooltip, timelineOverview, timelinePointLabels } from './timeline';
 
 type Evidence = {
   report: string; snapshot: string; snapshotSha256: string; snapshotBytes: number;
@@ -71,7 +71,7 @@ export function TimelineReview({ evidence, choosePoint, onStep, register }: {
     branch.labels = branch.labels?.map(label => label.name ? { ...label, text: readableName(label.name) } : label);
   }
   const compact = timelineOverview(tree.branches);
-  const shown = overview ? compact.branches : tree.branches;
+  const shown = timelinePointLabels(overview ? compact.branches : tree.branches, names);
   const selectedBranch = overview ? compact.laneOf.get(head.run) ?? head.run : head.run;
   const selectNativePoint = (id: string, at: number) => {
     const point = overview ? compact.pointAt(id, at) : `${id}:${at}`;

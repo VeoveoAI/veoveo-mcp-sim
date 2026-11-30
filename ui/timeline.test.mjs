@@ -30,7 +30,7 @@ function load(file) {
   return module.exports;
 }
 const root = path.dirname(fileURLToPath(import.meta.url));
-const { timelineOverview, positionTimelineTooltip, observeTimelineTooltip } = load(path.join(root, 'timeline.ts'));
+const { timelineOverview, timelinePointLabels, positionTimelineTooltip, observeTimelineTooltip } = load(path.join(root, 'timeline.ts'));
 const { branchesOf, parsePoint } = load(path.join(root, 'native/packageTree.ts'));
 const { layoutTree, pathOf } = load(path.join(root, 'native/TimelineTree.tsx'));
 const { TimelineReview, TimelineTooltip, StepInspection } = load(path.join(root, 'history.tsx'));
@@ -61,6 +61,53 @@ test('true and interior forks remain native branches, with shared boundary on th
   assert.equal(overview.pointAt('tip-next', 4), 'root:4');
   assert.equal(overview.pointAt('tip-next', 6), 'tip:6');
   assert.deepEqual([...pathOf(overview.branches, { id: 'inside', end: 5, cursor: 2 }).keys()], ['inside', 'root']);
+});
+
+test('root plus two steps leaves every circle visible and targetable, with start in named navigation', () => {
+  const data = evidence();
+  data.point = data.recordedPoint = 'a:2';
+  data.ancestors = ['a:0', 'a:1', 'a:2'];
+  data.focusStep = 1;
+  data.document.frames = data.document.frames.slice(0, 2);
+  data.timelines.segments = [{ tip: 'a:2' }];
+  data.package.refs = [{ name: 'sample/start', point: 'a:0' }, { name: 'sample/complete', point: 'a:2' }];
+  const native = branchesOf(data.timelines.segments, data.package, [], new Map(), () => {}).branches;
+  const shown = timelinePointLabels(native, data.package.refs.map(ref => ref.name));
+  const start = shown[0].labels.find(label => label.name === 'sample/start');
+  assert.equal(start.step, 0);
+  assert.equal(start.text, '');
+  assert.equal(start.onClick, undefined);
+  assert.equal(native[0].labels.find(label => label.name === 'sample/start').text, 'start', 'native input is unchanged');
+  assert.equal(shown[0].labels.find(label => label.name === 'sample/complete').text, 'complete');
+  const selection = { id: 'a', end: 2, cursor: 1 };
+  const before = layoutTree(native, selection);
+  const after = layoutTree(shown, selection);
+  assert.deepEqual([0, 1, 2].map(before.x), [0, 1, 2].map(after.x), 'real point coordinates are unchanged');
+  assert.ok(after.width < 390, 'the short native path fits the narrow review');
+  const html = renderToStaticMarkup(React.createElement(TimelineReview, { evidence: data, choosePoint() {}, register() {} }));
+  for (const step of [0, 1, 2]) {
+    assert.match(html, new RegExp(`<circle[^>]*class="tree-step[^>]*aria-label="Step ${step} of complete"`));
+  }
+  assert.match(html, /<button[^>]*title="sample\/start"[^>]*aria-label="sample\/start">start<\/button>/);
+  assert.doesNotMatch(html, /aria-label="Open sample\/start"/, 'no inline ref hit target covers following circles');
+  assert.match(html, /<text x="6" y="12\.5"><\/text>/, 'the ref remains a native compression anchor');
+  const css = fs.readFileSync(path.join(root, 'history.css'), 'utf8');
+  assert.match(css, /\.native-history \.tree-label:has\(> text:empty\)\s*\{\s*display:\s*none;/, 'empty anchors neither paint nor intercept circle hits');
+});
+
+test('inline ref handling preserves forks, authored labels and intermediate compression anchors', () => {
+  const native = [branch('root', 0, 40), branch('fork', 20, 42, { id: 'root', step: 20 })];
+  native[0].labels = [{ step: 17, text: 'Named checkpoint', name: 'sample/checkpoint', onClick() {} }, { step: 18, text: 'Authored cue' }];
+  native[1].labels = [{ step: 42, text: 'Fork tip', name: 'sample/fork', onClick() {} }];
+  const shown = timelinePointLabels(native, ['sample/checkpoint', 'sample/fork']);
+  const before = layoutTree(native);
+  const after = layoutTree(shown);
+  assert.deepEqual(shown.map(({ id, parent, first, last }) => ({ id, parent, first, last })), native.map(({ id, parent, first, last }) => ({ id, parent, first, last })));
+  assert.deepEqual(after.gaps, before.gaps);
+  assert.equal(after.x(17), before.x(17));
+  assert.equal(after.y('fork'), before.y('fork'));
+  assert.equal(shown[0].labels[1], native[0].labels[1]);
+  assert.equal(shown[1].labels[0], native[1].labels[0]);
 });
 
 function evidence() {
