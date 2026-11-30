@@ -33,7 +33,8 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const { timelineOverview, positionTimelineTooltip, observeTimelineTooltip } = load(path.join(root, 'timeline.ts'));
 const { branchesOf, parsePoint } = load(path.join(root, 'native/packageTree.ts'));
 const { layoutTree, pathOf } = load(path.join(root, 'native/TimelineTree.tsx'));
-const { TimelineReview, TimelineTooltip } = load(path.join(root, 'history.tsx'));
+const { TimelineReview, TimelineTooltip, StepInspection } = load(path.join(root, 'history.tsx'));
+const { InspectionProvider } = load(path.join(root, 'native/Inspectors.tsx'));
 const branch = (id, first, last, parent) => ({ id, first, last, title: id, ...(parent ? { parent } : {}) });
 
 test('only uninterrupted native continuations join, and every drawn boundary resolves canonically', () => {
@@ -79,7 +80,7 @@ function evidence() {
 test('real React Timeline starts visible before exchange cards and preserves an explicit event and both refs', () => {
   const html = renderToStaticMarkup(React.createElement(TimelineReview, { evidence: evidence(), choosePoint() {}, register() {} }));
   assert.ok(html.indexOf('aria-label="Timeline"') < html.indexOf('class="recorded-exchanges"'));
-  assert.ok(html.indexOf('aria-label="Timeline"') < html.indexOf('Applied exchange'));
+  assert.ok(html.indexOf('aria-label="Timeline"') < html.indexOf('aria-label="Selected exchange"'));
   assert.match(html, /Selected step 3 of 3/);
   assert.match(html, /tree-cursor/);
   assert.match(html, /sample\/first/);
@@ -89,6 +90,75 @@ test('real React Timeline starts visible before exchange cards and preserves an 
   assert.doesNotMatch(html, /<h[1-6][^>]*>Timeline<\/h[1-6]>/, "outer review owns the sole visible Timeline heading");
   assert.match(html, /Producer engine revision/);
   assert.match(html, /Reader engine revision/);
+});
+
+test('selected exchange uses native compact effects and changed-first accounts with technical data folded', () => {
+  const data = evidence();
+  const token = { key: 'sample/token', label: 'Authored token' };
+  const changed = { key: 'sample/changed', label: 'Changed account' };
+  const unchanged = { key: 'sample/still', label: 'Unchanged account' };
+  const accounts = amount => [
+    { account: unchanged, balances: [{ asset: token, quantity: '7' }] },
+    { account: changed, balances: [{ asset: token, quantity: amount }] },
+  ];
+  data.document.frames[1].after.accounts = accounts('1');
+  const frame = data.document.frames[2];
+  frame.after.accounts = accounts('2');
+  frame.cues = [{ label: 'A cue from the authored mission' }];
+  frame.exchange.bindings = [{ role: { key: 'sample/role', label: 'Participant' }, account: changed }];
+  frame.receipt.deltas = [{ account: changed, consumed: [], preserved: [], produced: [{ asset: token, quantity: '1' }] }];
+  const html = renderToStaticMarkup(React.createElement(TimelineReview, { evidence: data, choosePoint() {}, register() {} }));
+  assert.match(html, /class="exchange exchange-compact"/);
+  assert.doesNotMatch(html, /exchange-full|All balances|Applied exchange/);
+  assert.match(html, /class="id-link id-step" data-path="3"[^>]*>3 \/ 3<\/button>/);
+  assert.match(html, /class="step-cue">A cue from the authored mission/);
+  assert.match(html, /class="effect-line effect-gets"/);
+  assert.match(html, /Participant/);
+  assert.match(html, /<details class="exchange-technical"><summary>Exchange details/);
+  assert.match(html, /<details class="unchanged-accounts"><summary>1 unchanged/);
+  const state = html.slice(html.indexOf('aria-label="Accounts at selected step"'));
+  assert.ok(state.indexOf('Changed account') < state.indexOf('Unchanged account'));
+  assert.match(state, /1 →/);
+});
+
+test('a step inspector opens its exact full native frame rather than the selected last exchange', () => {
+  const data = evidence();
+  data.document.frames[0].cues = [{ label: 'Original first-step cue' }];
+  data.document.frames[0].assessment = { status: 'applicable', shortfalls: [], issues: [], accounts: [], projected_deltas: [] };
+  const render = step => renderToStaticMarkup(React.createElement(InspectionProvider, {
+    value: { inspect() {}, pin() {} },
+  }, React.createElement(StepInspection, { document: data.document, step })));
+  const html = render(1);
+  assert.match(html, /exchange-full/);
+  assert.match(html, /Authored event 0/);
+  assert.match(html, /Original first-step cue/);
+  assert.match(html, /assessment-applicable/);
+  assert.match(html, /<details><summary>Native frame and state/);
+  assert.doesNotMatch(html, /Authored event 2|sample\/rate\/point-2/);
+  assert.match(render(0), /Initial semantic state/);
+  for (const step of [-1, 1.5, 4]) {
+    assert.match(render(step), /Not a step of this Timeline/);
+  }
+});
+
+test('short native trees retain intrinsic SVG height with a scroll cap, not a branch-count guess', () => {
+  const html = renderToStaticMarkup(React.createElement(TimelineReview, { evidence: evidence(), choosePoint() {}, register() {} }));
+  assert.match(html, /class="timeline-tree"[^>]*><svg width="[\d.]+" height="[\d.]+"/);
+  assert.doesNotMatch(html, /class="timeline-tree"[^>]*style=/);
+  const css = fs.readFileSync(path.join(root, 'history.css'), 'utf8');
+  assert.match(css, /\.native-history \.timeline-tree\s*\{[^}]*max-height:\s*280px/);
+});
+
+test('Studio inline identifiers and body portals escape host button padding while coarse controls retain touch targets', () => {
+  const css = fs.readFileSync(path.join(root, 'history.css'), 'utf8');
+  const nativeLinks = css.match(/:is\(\.native-history,\s*\.id-card\) button\.id-link\s*\{([^}]*)\}/)[1];
+  assert.match(nativeLinks, /min-height:\s*0/);
+  assert.match(nativeLinks, /padding:\s*0/);
+  assert.match(nativeLinks, /border-radius:\s*0/);
+  assert.match(css, /button\.id-link:hover:not\(:disabled\)\s*\{[^}]*background:\s*none/);
+  assert.match(css, /\.comparison-pane \.native-history \.history-columns\s*\{[^}]*grid-template-columns:\s*1fr/);
+  assert.match(css, /@media\s*\(pointer:coarse\)\s*\{[\s\S]*min-height:\s*44px/);
+  assert.match(css, /:focus-visible\s*\{[^}]*outline:\s*2px solid/);
 });
 
 test('empty native Timeline is honest and keeps initial-state inspection available', () => {

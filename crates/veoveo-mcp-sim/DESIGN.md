@@ -1771,6 +1771,22 @@ record; actual old snapshots must pass native inspection qualification before re
 
 ### Selected Timeline points and compact inspection
 
+The host review uses a compact, square-edged layout with bounded navigation and
+readable authored names. Desktop controls and spacing are denser; coarse-pointer
+controls keep accessible touch targets and narrow screens wrap rather than clip.
+Studio identifiers, quantities and inspector portals retain Studio's inline visual
+treatment instead of inheriting host button padding or card styling.
+
+The selected exchange follows Studio's step view: its actual step is an inspectable
+IdLink, an available authored cue precedes the compact native ExchangeView, native
+Effects show committed deltas, and the changed-first native StateList folds
+unchanged accounts. There is no second always-open balance ledger. Literal keys,
+raw frames and snapshot provenance remain in disclosures. A step inspector resolves
+that requested frame in the loaded native document, including its full exchange,
+receipt and state; it never substitutes the current cursor's frame or a placeholder.
+These presentation changes preserve native points, media clocks, roles and the
+existing caller-authorized report/trial/point routes.
+
 The exact-point `inspect_timeline` tool retains its document and ancestors through
 the requested point. Interactive review can project the recorded head only when
 the native engine proves that the selected point is its ancestor. Its explicit

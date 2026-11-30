@@ -248,6 +248,11 @@ test('selected long model names retain their exact real preview and source links
   await settle();
   const card=app.ids.get('inspection').querySelector('.robot-context');
   assert.equal(card.querySelector('h2').textContent,name);
+  if(!ownOrigin){
+   const selectedRow=app.ids.get('reports').querySelectorAll('button').find(button=>button.attributes['aria-pressed']==='true');
+   assert.equal(selectedRow.attributes['aria-label'],selectedRow.querySelector('strong').textContent);
+   assert.equal(selectedRow.attributes.title,selectedRow.attributes['aria-label']);
+  }
   assert.equal(card.querySelector('img').src,app.assetData.selection.thumbnailDataUri);
   assert.equal(card.querySelector('img').alt,name+' static source-model preview');
   assert.ok(card.querySelectorAll('button').some(button=>button.textContent==='Pinned USD model ↗'));
@@ -255,9 +260,10 @@ test('selected long model names retain their exact real preview and source links
  }
  // Geometry is qualified in the real browser separately. These assertions keep
  // the explicit containment contract present in the actual shipped stylesheet.
- assert.match(html,/\.layout>\.sidebar[^}]*min-width:0;max-width:100%/);
- assert.match(html,/\.run-item strong[^}]*overflow-wrap:anywhere/);
- assert.match(html,/\.hero \.title\{flex:1 1 0\}/);
+ assert.match(html,/\.layout>\.sidebar[^}]*min-width:\s*0;\s*max-width:\s*100%/);
+ assert.match(html,/\.run-item strong[^}]*overflow-wrap:\s*anywhere/);
+ assert.match(html,/\.hero \.title\s*\{\s*flex:\s*1 1 0;/);
+ assert.match(html,/\.run-list \.run-item strong\s*\{[^}]*-webkit-line-clamp:\s*2;/);
 });
 test('unavailable portraits stay compact beside verified links and remain distinct from loading',async()=>{
  const app=fixture('motion',{ownOrigin:false,holdAssetsRead:true});

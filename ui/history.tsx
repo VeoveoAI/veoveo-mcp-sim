@@ -3,9 +3,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { TimelineTree } from './native/TimelineTree';
 import { branchesOf, lastPart, parsePoint } from './native/packageTree';
-import { ExchangeView } from './native/ExchangeView';
+import { ExchangeView, Effects } from './native/ExchangeView';
 import { AccountView, AssetView, StateList } from './native/Ledger';
-import { InspectionProvider, InspectorDock, subjectKey, type Subject } from './native/Inspectors';
+import { InspectionProvider, InspectorDock, IdLink, subjectKey, type Subject } from './native/Inspectors';
 import { QuantityFormats } from './native/Quantity';
 import { RateView } from './native/RateView';
 import type { ViewDocument } from './native/api';
@@ -88,7 +88,7 @@ export function TimelineReview({ evidence, choosePoint, onStep, register }: {
       const rate = doc.model?.rates.find(rate => rate.rate.key === subject.id.key);
       return rate ? <RateView rate={rate} /> : <code>{subject.id.key}</code>;
     }
-    if (subject.kind === 'step') return <p>Native semantic step {subject.step}.</p>;
+    if (subject.kind === 'step') return <StepInspection document={doc} step={subject.step} />;
     return <code>{'path' in subject ? subject.path : ''}</code>;
   };
   const selectStep = (at: number) => setStep(at);
@@ -100,7 +100,7 @@ export function TimelineReview({ evidence, choosePoint, onStep, register }: {
         <button aria-pressed={!overview} onClick={() => setOverview(false)}>All native segments</button>
       </nav>
       <nav className="timeline-refs" aria-label="Named native timelines">{evidence.package.refs.map(ref => <button key={ref.name} title={ref.name} aria-label={ref.name} onClick={() => { const point = parsePoint(ref.point); pick(point.run, point.step); }}>{readableName(ref.name)}</button>)}</nav>
-      <TimelineTree key={overview ? 'overview' : 'selected'} branches={shown} selection={{ id: selectedBranch, end: head.step, cursor: step }} onSelect={selectNativePoint} label="Retained native Timeline" height={Math.max(130, Math.min(360, 50 + shown.length * 30))} describe={(branch, at) => {
+      <TimelineTree key={overview ? 'overview' : 'selected'} branches={shown} selection={{ id: selectedBranch, end: head.step, cursor: step }} onSelect={selectNativePoint} label="Retained native Timeline" describe={(branch, at) => {
         const point = overview ? compact.pointAt(branch.id, at) : `${branch.id}:${at}`;
         const event = point === evidence.ancestors[at] && at > 0 ? doc.frames[at - 1]?.exchange.rate.label : undefined;
         return <TimelineTooltip name={branch.title} step={at} event={event} />;
@@ -115,10 +115,39 @@ export function TimelineReview({ evidence, choosePoint, onStep, register }: {
       <button onClick={() => selectStep(head.step)} disabled={step === head.step}>End</button>
     </nav>
     <details className="recorded-exchanges"><summary>Recorded exchanges · {doc.frames.length}</summary><div className="decision-strip" aria-label="Recorded exchanges">{doc.frames.map((candidate, index) => <button key={index} aria-pressed={step === index + 1} onClick={() => selectStep(index + 1)}><strong>{candidate.exchange.rate.label}</strong><span>Step {index + 1}</span></button>)}</div></details>
-    <div className="history-columns"><div><h3>Applied exchange</h3>{frame ? <><code className="literal-rate">{frame.exchange.rate.key}</code><ExchangeView exchange={frame.exchange} assessment={frame.assessment} deltas={frame.receipt.deltas} form="full" recorded /><details><summary>Native exchange and receipt JSON</summary><pre>{JSON.stringify({ exchange: frame.exchange, receipt: frame.receipt }, null, 2)}</pre></details></> : <p>Initial semantic state.</p>}</div><div><h3>Account changes</h3><StateList accounts={current.accounts} before={before?.accounts} /><details open><summary>All balances at this step</summary>{current.accounts.map(account => <div className="history-account" key={account.account.key}><h4>{account.account.label}</h4><AccountView account={account} before={before?.accounts.find(prior => prior.account.key === account.account.key)} /></div>)}</details></div></div>
+    <div className="history-columns">
+      <SelectedExchange document={doc} step={step} total={head.step} />
+      <section className="step-accounts" aria-label="Accounts at selected step"><h3>Accounts <small>{current.accounts.length}</small></h3><StateList accounts={current.accounts} before={before?.accounts} /></section>
+    </div>
     <details><summary>Native snapshot provenance</summary><dl><dt>Snapshot Artifact</dt><dd>{evidence.snapshot}</dd><dt>SHA-256</dt><dd>{evidence.snapshotSha256}</dd><dt>Bytes</dt><dd>{evidence.snapshotBytes}</dd><dt>Producer engine revision</dt><dd>{evidence.producerEngineRevision}</dd><dt>Reader engine revision</dt><dd>{evidence.engineRevision}</dd><dt>Selected semantic point</dt><dd>{evidence.ancestors[step]}</dd><dt>Report’s recorded physical/semantic boundary</dt><dd>{evidence.recordedPoint}</dd></dl></details>
     <InspectorDock pinned={pinned} inspect={inspect} onClose={subject => setPinned(values => values.filter(value => subjectKey(value) !== subjectKey(subject)))} />
   </div></InspectionProvider></QuantityFormats.Provider>;
+}
+
+/** Studio's compact step composition, using only the actual native frame. */
+export function SelectedExchange({ document, step, total }: { document: ViewDocument; step: number; total: number }) {
+  const frame = step > 0 ? document.frames[step - 1] : undefined;
+  const cue = frame?.cues?.[0]?.label;
+  return <section className="step-now" aria-label="Selected exchange">
+    <h3>Step {frame ? <IdLink subject={{ kind: 'step', step }} label={`${step} / ${total}`} /> : `0 / ${total}`}</h3>
+    {frame ? <>
+      {cue && cue !== frame.exchange.rate.label && <p className="step-cue">{cue}</p>}
+      <ExchangeView exchange={frame.exchange} assessment={frame.assessment} recorded />
+      <Effects deltas={frame.receipt.deltas} />
+      <details className="exchange-technical"><summary>Exchange details</summary><code className="literal-rate">{frame.exchange.rate.key}</code><pre>{JSON.stringify({ exchange: frame.exchange, receipt: frame.receipt }, null, 2)}</pre></details>
+    </> : <p>Initial semantic state.</p>}
+  </section>;
+}
+
+/** A pinned step always opens its own frame, independently of the current cursor. */
+export function StepInspection({ document, step }: { document: ViewDocument; step: number }) {
+  const frame = Number.isSafeInteger(step) && step > 0 ? document.frames[step - 1] : undefined;
+  if (!frame) return <p className="muted">{step === 0 ? 'Initial semantic state.' : 'Not a step of this Timeline.'}</p>;
+  return <div className="step-inspection">
+    {frame.cues?.[0]?.label && <p className="step-cue">{frame.cues[0].label}</p>}
+    <ExchangeView form="full" exchange={frame.exchange} assessment={frame.assessment} deltas={frame.receipt.deltas} recorded />
+    <details><summary>Native frame and state</summary><pre>{JSON.stringify(frame, null, 2)}</pre></details>
+  </div>;
 }
 
 /** Content for the upstream tree's body portal; detailed native IDs remain in provenance. */
