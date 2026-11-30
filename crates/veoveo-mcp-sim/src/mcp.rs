@@ -110,9 +110,13 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<InspectRunRequest, _, _>(
-            "Open a caller-readable retained Sim report, validate its producer and pinned replay contract, and inspect actual accepted observations and outcomes. Referenced outputs require their own access.",
+            "Open a caller-readable retained Sim report, validate its producer and pinned replay contract, and inspect actual accepted observations and outcomes. Its canonical authenticated review opens before optional source previews; referenced outputs require their own access.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
-            |_, request, context| async move { crate::runs::inspect(request, context).await },
+            |domain, request, context| async move {
+                let mut report = crate::runs::inspect(request, context).await?;
+                report.review_uri = crate::playback::canonical_uri(domain.app_origin.as_deref(), report.report);
+                Ok::<_, veoveo_hub_sdk::hosting::ToolError>(report)
+            },
         )
         .tool::<InspectAssetsRequest, _, _>(
             "Establish this report's selected robot and scene through exact caller-authorized source/digest checks, and independently authorize their source-owned previews. A report alone grants none of its source or preview members.",

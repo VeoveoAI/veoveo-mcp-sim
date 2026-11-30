@@ -48,14 +48,17 @@ pub fn register(routes: RoutesBuilder<SimMcp>) -> RoutesBuilder<SimMcp> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn native_app_has_no_remote_fetch_or_embedded_run_identity() {
+    fn opaque_app_uses_bridge_and_native_review_limits_fetch_to_its_own_origin() {
         let html = super::DOCUMENT;
         super::document().unwrap();
         assert!(html.contains("ui/initialize"));
         assert!(html.contains("ui/resource-teardown"));
         assert!(html.contains("tool('list_runs'"));
         assert!(html.contains("tool('inspect_run'"));
-        assert!(!html.contains("fetch("));
+        assert!(html.contains("if(fullReview)return fullRequest"));
+        assert!(html.contains("fetch('/review/'+encodeURIComponent(fullReview.report.report)"));
+        assert!(html.contains("credentials:'same-origin',cache:'no-store',redirect:'error'"));
+        assert!(!html.contains("fetch('http"));
         assert!(!html.contains("01a200"));
         assert_eq!(super::uri().server().as_str(), "sim");
     }

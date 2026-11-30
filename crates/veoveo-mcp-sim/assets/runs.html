@@ -247,12 +247,12 @@ p {
   align-items: center;
   gap: 14px;
   flex-wrap: wrap;
-  margin: 10px 0 14px;
-  font-size: 13px;
+  margin: 6px 0 8px;
+  font-size: 12px;
   color: var(--muted);
 }
 .run-meta b {
-  font-size: 17px;
+  font-size: 14px;
   line-height: 1.1;
   color: var(--fg);
   font-variant-numeric: tabular-nums;
@@ -522,15 +522,18 @@ dd {
   display: none!important;
 }
 .comparison-select {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: 17px minmax(0,1fr);
+  gap: 2px 6px;
+  align-items: start;
 }
 .comparison-select .run-item {
   flex: 1;
   min-width: 0;
 }
 .comparison-select input {
+  grid-row: 1 / span 2;
+  margin-top: 10px;
   padding: 0;
   width: 17px;
   height: 17px;
@@ -830,6 +833,20 @@ output {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+/* The original recording and measured outcome lead the native report. */
+.recording-panel { margin: 8px 0 12px; min-width: 0; }
+.original-recording { display: block; width: 100%; max-height: 52vh; object-fit: contain; background: #090d13; border-radius: 2px; }
+.recording-clock { margin: 5px 0 0; min-height: 1.4em; font-size: 11px; color: var(--muted); }
+.recording-status { margin: 5px 0; font-size: 12px; color: var(--muted); }
+.section-heading .authored-event-review { margin-left: auto; font-size: 12px; }
+.authored-event-review select { max-width: min(360px,100%); }
+.comparison-select .run-watch { grid-column: 2; justify-self: start; margin-left: 8px; min-height: 28px; padding: 3px 7px; font-size: 12px; }
+@media(max-width:760px) {
+  .original-recording { max-height: 42vh; }
+  .section-heading .authored-event-review { margin-left: 0; width: 100%; }
+  .authored-event-review label { display: flex; flex-wrap: wrap; gap: 5px; }
+  .authored-event-review select { min-width: 0; max-width: 100%; }
+}
 @media(max-width:1100px) {
   .layout {
     grid-template-columns: 185px minmax(0,1fr);
@@ -1004,7 +1021,7 @@ output {
   button.link {
     min-height: 44px;
   }
-  .run-item {
+  .run-item,.comparison-select .run-watch {
     min-height: 44px;
   }
   .asset-links {
@@ -1064,7 +1081,18 @@ async function fullRequest(method,params){
   location.assign('/review/'+encodeURIComponent(fullReview.report.report)+'?trial='+encodeURIComponent(params.arguments.trial));throw Error('Opening the selected trial…');
  }
  if(params.name==='inspect_run')return structured(fullReview.report);
- if(params.name==='inspect_assets'){if(!fullReview.assets)throw Error('Selected source assets are not currently accessible.');return structured(fullReview.assets)}
+ if(params.name==='inspect_assets'){
+  if(fullReview.assetsDeferred&&!fullReview.assets){
+   const query=fullReview.trial?'?trial='+encodeURIComponent(fullReview.trial):'';
+   const response=await fetch('/review/'+encodeURIComponent(fullReview.report.report)+'/assets'+query,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(40000)});
+   if(!response.ok)throw Error('Selected source assets are not currently accessible.');
+   const assets=await response.json();
+   if(assets.report!==fullReview.report.report||(assets.trial??null)!==(fullReview.trial??null))throw Error('Selected source assets do not match this review.');
+   fullReview.assets=assets;
+  }
+  if(!fullReview.assets)throw Error('Selected source assets are not currently accessible.');
+  return structured(fullReview.assets);
+ }
  if(params.name==='inspect_timeline'){
   if(!fullReview.history)throw Error('The native Timeline did not load for this request.');
   if(params.arguments.point&&params.arguments.point!==fullReview.history.point&&(fullReview.semanticOnly||!fullReview.history.ancestors?.includes(params.arguments.point))){location.assign('/review/'+encodeURIComponent(fullReview.report.report)+'?point='+encodeURIComponent(params.arguments.point)+(fullReview.trial?'&trial='+encodeURIComponent(fullReview.trial):''));throw Error('Opening the selected native point…')}
@@ -1151,6 +1179,27 @@ function pointReviewUri(uri,report,point){
  try{const url=new URL(uri);if(url.protocol!=='https:'||url.username||url.password||url.hash||url.pathname!=='/review/'+encodeURIComponent(report))return null;url.searchParams.set('point',point);return url.href}catch{return null}
 }
 /* result-context:end */
+/* review-navigation:start */
+function canonicalReviewLocation(value,entry){
+ if(!entry?.reviewIntent||typeof value?.reviewUri!=='string')return null;
+ try{
+  const url=new URL(value.reviewUri),input=entry.input||{};
+  if(url.protocol!=='https:'||url.username||url.password||url.hash||url.search||url.pathname!=='/review/'+encodeURIComponent(value.report))return null;
+  const trial=input.trial??(entry.history?entry.trial:null),point=entry.point??input.point;
+  if(trial){if(!value.document?.physical?.mission?.trials?.some(row=>row.trialId===trial))return null;url.searchParams.set('trial',trial)}
+  if(point){if(!nativePointId(point))return null;url.searchParams.set('point',point)}
+  if(input.view==='trials')url.searchParams.set('view','trials');
+  if(typeof input.compare==='string'&&input.compare.length<=128){
+   url.searchParams.set('compare',input.compare);
+   if(input.compareTrial)url.searchParams.set('compareTrial',input.compareTrial);
+   if(input.comparePoint){if(!nativePointId(input.comparePoint))return null;url.searchParams.set('comparePoint',input.comparePoint)}
+  }
+  return url.href;
+ }catch{return null}
+}
+function runsWorkspaceUrl(report=null){return '/apps/sim/runs?view=runs'+(report?'&report='+encodeURIComponent(report)+(selectedTrial?'&trial='+encodeURIComponent(selectedTrial):'')+(requestedPoint?'&point='+encodeURIComponent(requestedPoint):''):'')}
+/* review-navigation:end */
+
 /* app-entry:start */
 function sourcePin(source){
  if(!source||!/^([0-9a-f]{32})$/.test(source.repository)||!/^([0-9a-f]{64})$/.test(source.revision)||typeof source.scenario!=='string')return null;
@@ -1203,20 +1252,20 @@ function selectSource(source,data=null,fromLink=false){
 function selectReport(report,trial,point=null,entry=null){requestedProjects=false;modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
 function selectToolInput(args){
  if(args?.view==='runs'&&Object.keys(args).length===1){
-  requestedProjects=false;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;
+  requestedProjects=false;requestedSource=null;pushedScenario=null;pushedReport=null;nativeEntry=null;nativeInput=null;requestedPoint=null;requestedTrial=null;acceptScenarioResult=false;openGeneration++;
   if(initialized)$('view-runs').onclick();return;
  }
  if(args?.view==='projects'&&Object.keys(args).length===1){
   requestedProjects=true;requestedSource=null;pushedScenario=null;pushedReport=null;nativeInput=null;nativeEntry=null;requestedPoint=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;openGeneration++;
   if(initialized)$('view-projects').onclick();return;
  }
- if(typeof args?.report==='string'){const model=args.model==null?null:modelRunSource(args.model);if(args.model!=null&&!model)return;if(args.derived==='1')requestedDerivedReport=args.report;if(args.point!=null&&!nativePointId(args.point))return;const input={report:args.report,trial:args.trial,point:args.point??null};selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point});requestedModelRuns=model;return}
+ if(typeof args?.report==='string'){const model=args.model==null?null:modelRunSource(args.model);if(args.model!=null&&!model)return;if(args.derived==='1')requestedDerivedReport=args.report;if(args.point!=null&&!nativePointId(args.point))return;const input={...args,report:args.report,trial:args.trial,point:args.point??null};selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point,reviewIntent:args.view!=='runs'&&args.derived!=='1'&&!model});requestedModelRuns=model;return}
  const fromLink=args?.view==='projects',source=sourcePin(args);
  const fields=fromLink?['view','repository','revision','scenario']:['repository','revision','scenario'];
  if(!source||Object.keys(args).some(key=>!fields.includes(key)))return;
  selectSource(source,sameSource(pushedScenario?.source,source)?pushedScenario:null,fromLink);
 }
-function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const selection=runResultSelection(result,nativeInput);if(selection){selectReport(selection.report,selection.trial,selection.point,selection);nativeInput=null;return}const data=resultScenario(result);if(data&&acceptScenarioResult&&(!requestedSource||sameSource(requestedSource,data.source))&&!pushedReport)selectSource(data.source,data);else if(result?.isError&&requestedSource&&!pushedScenario&&initialized)projects?.failed()}
+function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const selection=runResultSelection(result,nativeInput);if(selection){selection.reviewIntent=selection.input?.view!=='runs'&&selection.input?.derived!=='1'&&!selection.input?.model;selectReport(selection.report,selection.trial,selection.point,selection);nativeInput=null;return}const data=resultScenario(result);if(data&&acceptScenarioResult&&(!requestedSource||sameSource(requestedSource,data.source))&&!pushedReport)selectSource(data.source,data);else if(result?.isError&&requestedSource&&!pushedScenario&&initialized)projects?.failed()}
 /* app-entry:end */
 function human(value){return String(value||'Simulation').replace(/^scenarios\//,'').replace(/\.(?:rhai|json)$/,'').replaceAll('-',' ').replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}
 function when(value){const date=new Date(value);if(!Number.isFinite(date.getTime()))return '';return new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(date)}
@@ -1395,7 +1444,7 @@ async function listing(append=false,choose=false){
  try{
   const page=await tool('list_runs',{cursor:append?cursor:null});if(!append){$('reports').replaceChildren();rows.clear();comparisonSelections.clear();updateComparisonButton()}
   for(const item of page.reports){rows.set(item.report,item);const b=node('button',undefined,'run-item');b.dataset.report=item.report;b.setAttribute('aria-pressed',String(selected?.report===item.report));
-   b.append(node('strong',rowTitle(item,null)));const meta=node('small');meta.append(node('i',undefined,'status-dot '+(item.outcome||'')),document.createTextNode(`${item.outcome||'retained report'} · ${when(item.createdAt)}`));b.append(meta);if(item.recordingAvailable)b.append(node('small','Recording available'));b.onclick=()=>selectListedReport(item);const choice=node('input');choice.type='checkbox';choice.setAttribute('aria-label','Select '+[item.participant,human(item.scenario)].filter(Boolean).join(' · ')+' from '+when(item.createdAt)+' for comparison');choice.checked=comparisonSelections.has(item.report);choice.onchange=()=>{if(choice.checked){if(comparisonSelections.size>=2){choice.checked=false;return}comparisonSelections.add(item.report)}else comparisonSelections.delete(item.report);updateComparisonButton()};const wrapper=node('div',undefined,'comparison-select');wrapper.append(choice,b);$('reports').append(wrapper);
+   b.append(node('strong',rowTitle(item,null)));const meta=node('small');meta.append(node('i',undefined,'status-dot '+(item.outcome||'')),document.createTextNode(`${item.outcome||'retained report'} · ${when(item.createdAt)}`));b.append(meta);if(item.recordingAvailable)b.append(node('small','Recording available'));b.onclick=()=>selectListedReport(item);const choice=node('input');choice.type='checkbox';choice.setAttribute('aria-label','Select '+[item.participant,human(item.scenario)].filter(Boolean).join(' · ')+' from '+when(item.createdAt)+' for comparison');choice.checked=comparisonSelections.has(item.report);choice.onchange=()=>{if(choice.checked){if(comparisonSelections.size>=2){choice.checked=false;return}comparisonSelections.add(item.report)}else comparisonSelections.delete(item.report);updateComparisonButton()};const watch=node('button',item.recordingAvailable?'Watch recording':'Open review','run-watch');watch.setAttribute('aria-label',(item.recordingAvailable?'Watch recording of ':'Open review of ')+rowTitle(item,null));watch.onclick=()=>{const trial=listedTrial(item);selectReport(item.report,trial,null,{input:{report:item.report,trial},trial,point:null,reviewIntent:true})};const wrapper=node('div',undefined,'comparison-select');wrapper.append(choice,b,watch);$('reports').append(wrapper);
   }
   markSelection();cursor=page.nextCursor;$('more').hidden=!cursor;$('page-status').textContent=!page.reports.length?(cursor?'Continue to earlier records.':'No further reports.'):'';
   if(choose&&!selected&&!pushedReport&&!requestedSource&&!requestedProjects){const first=preferredReport(page.reports);if(first)await open(first.report);else if(!cursor)empty()}
@@ -1405,8 +1454,9 @@ function empty(){const root=$('inspection');root.replaceChildren(node('h1','No r
 function reportReadState(id,entry,generation,failed=false){
  if(generation!==openGeneration||closed)return;
  const root=$('inspection'),box=node('div',undefined,'empty');
- box.append(node('div','Simulation run','eyebrow'),node('h1',failed?'The selected run could not be opened':'Opening the selected run'));
+ box.append(node('div','Simulation run','eyebrow'),node('h1',failed?'The selected run could not be opened':entry?.reviewIntent?'Opening recorded review':'Opening the selected run'));
  box.append(node('p',failed?'The report may be unavailable or not readable under your current access. Retry this selection or choose another run.':'Reading this report under your current access.'));
+ if(entry?.reviewIntent){const browse=node('button','Continue browsing runs');browse.onclick=()=>selectToolInput({view:'runs'});box.append(browse)}
  if(failed){
   const retry=node('button','Retry selected run','primary');
   retry.onclick=()=>{if(generation!==openGeneration||closed)return;retry.disabled=true;return open(id,entry)};
@@ -1419,7 +1469,14 @@ async function open(id,entry=null){
  if(activeHistory){window.SimNativeHistory.close(activeHistory.element);activeHistory=null;}
  if(activePlayer){activePlayer.video.pause();activePlayer=null;}
  reportReadState(id,entry,generation);
- try{const value=await tool('inspect_run',{report:id});if(generation!==openGeneration)return;const ownReview=fullReview?.report?.report===id,listed=rows.get(id),named=id===pushedReport?requestedTrial:null;const preferred=ownReview?fullReview.trial||null:named??(!entry?.point?listedTrial(listed):null);const implicitTrial=Array.isArray(value.document?.physical?.mission?.trials)&&!ownReview&&!entry?.point&&entry?.trial==null&&named==null&&!listed&&selected?.report!==id;if(entry){const resolved=reportSelection(value,entry,preferred);selectedTrial=resolved.trial;requestedPoint=resolved.point;nativeEntry={...entry,...resolved,report:id};if(activeHistory&&(activeHistory.report!==id||activeHistory.trial!==selectedTrial||activeHistory.point!==requestedPoint)){window.SimNativeHistory.close(activeHistory.element);activeHistory=null;}}else{nativeEntry=null;requestedPoint=null;selectedTrial=reportSelection(value,null,selected?.report===id?selectedTrial:preferred).trial;}selected=value;assets=null;$('report-id').value=id;markSelection();render();loadAssets(value,generation,implicitTrial)}
+ try{const value=await tool('inspect_run',{report:id});if(generation!==openGeneration)return;
+ if(entry?.reviewIntent){
+  if(value.report!==id)throw Error('The report read belongs to another selection.');
+  reportSelection(value,entry,entry.trial??null);
+  const uri=canonicalReviewLocation(value,entry);if(!uri)throw Error('The selected review is not currently available.');
+  selected=value;markSelection();await request('ui/open-link',{url:uri});return;
+ }
+const ownReview=fullReview?.report?.report===id,listed=rows.get(id),named=id===pushedReport?requestedTrial:null;const preferred=ownReview?fullReview.trial||null:named??(!entry?.point?listedTrial(listed):null);const implicitTrial=Array.isArray(value.document?.physical?.mission?.trials)&&!ownReview&&!entry?.point&&entry?.trial==null&&named==null&&!listed&&selected?.report!==id;if(entry){const resolved=reportSelection(value,entry,preferred);selectedTrial=resolved.trial;requestedPoint=resolved.point;nativeEntry={...entry,...resolved,report:id};if(activeHistory&&(activeHistory.report!==id||activeHistory.trial!==selectedTrial||activeHistory.point!==requestedPoint)){window.SimNativeHistory.close(activeHistory.element);activeHistory=null;}}else{nativeEntry=null;requestedPoint=null;selectedTrial=reportSelection(value,null,selected?.report===id?selectedTrial:preferred).trial;}selected=value;assets=null;$('report-id').value=id;markSelection();render();loadAssets(value,generation,implicitTrial)}
  catch{if(generation===openGeneration&&!closed){selected=null;assets=null;markSelection();reportReadState(id,entry,generation,true)}}finally{if(generation===openGeneration)$('open').disabled=false}
 }
 function markSelection(){for(const b of document.querySelectorAll('.run-item')){
@@ -1448,8 +1505,8 @@ async function loadAssets(value,generation,implicitTrial=false){
   }else if((result.trial??null)!==(selectedTrial??null))throw Error('The asset projection belongs to another trial.');
   if(nativeEntry?.report===value.report)nativeEntry.assets=result;
   assets=bindPointAssets(value,result);
-  markSelection();render();
- }catch(e){if(generation===openGeneration&&value.report===selected?.report){assets={selection:null,unavailable:'Selected source assets are not currently accessible.'};markSelection();render()}}
+  markSelection();if(fullReview?.assetsDeferred)hydrateAssets(value);else render();
+ }catch(e){if(generation===openGeneration&&value.report===selected?.report){assets={selection:null,unavailable:'Selected source assets are not currently accessible.'};markSelection();if(fullReview?.assetsDeferred)hydrateAssets(value);else render()}}
 }
 
 function detail(title,value){const d=node('details');d.append(node('summary',title),node('pre',JSON.stringify(value,null,2)));return d}
@@ -1611,20 +1668,36 @@ function render(){
  if (paired) {
   root.append(trialPicker(value, trials, m));
  }
- root.append(node('div', undefined, 'authored-event-review'));
  const player=playbackFor(value);if(player)root.append(player);
- const heading=node('div',undefined,'section-heading');heading.append(node('h2','Timeline'),node('p','Native Axionomy exchanges and exact account changes'));root.append(heading);const history=historyFor(value);root.append(history.status,history.element);updateAuthoredEventReview(value,history);
- const visuals=node('div',undefined,pairIdentity?'paired-visuals':'visuals');if(pairIdentity){const robots=node('div',undefined,'paired-robots');for(const team of ['red','blue']){const model=assets?.participants?.[team],card=robotContext(model,!!assets,team);card.prepend?.(node('h3',team==='red'?'Red participant':'Blue participant'));if(!model)card.append(node('p',r.selection?.participants?.[team]?.name||'Selected model','source-note'));const evidenceRun=relatedRun(team);if(evidenceRun)card.append(evidenceRun);robots.append(card)}visuals.append(robots,pairScene(m,selection));}else visuals.append(robotContext(selection),sceneContext(m,selection));root.append(visuals,sourceContext(selection,paired?'Vector environment seed':'Seed'));const library=libraryNavigation(assets?.library);if(library)root.append(library);
+ const heading=node('div',undefined,'section-heading');heading.append(node('h2','Timeline'),node('p','Native Axionomy exchanges and exact account changes'),node('div',undefined,'authored-event-review'));root.append(heading);const history=historyFor(value);root.append(history.status,history.element);updateAuthoredEventReview(value,history);
+ root.append(selectedAssetPanels(value));
 
  const observations=node('div',undefined,'observations');let cumulative=0;for(const o of paired?[]:m?.observations||[]){const n=node('div',undefined,'observation');n.onclick=()=>chooseObservation(o.sequence);n.append(node('div',(o.action?'ACTION ':'LEG ')+o.sequence,'step'),node('strong',`${o.action?human(o.action):destination(o.waypoint)} · ${['pass','fail'].includes(o.semanticRate?.split('/').at(-1))?o.semanticRate.split('/').at(-1):o.outcome}`));if(o.iterations!==undefined){n.append(node('p',`${o.iterations} confirmed learning iterations`));if(o.lastNativeIteration!==null)n.append(node('p',`Native final iteration index ${o.lastNativeIteration}`));if(Number.isFinite(o.learnerWallSeconds))n.append(node('p',`${o.learnerWallSeconds.toFixed(2)} s learner wall time`));observations.append(n);continue}const time=Number(o.completedPhysicsSteps??o.elapsedSteps)*Number(m.physicsDtNs)/1e9;cumulative+=time;n.append(node('p',`${Number.isFinite(cumulative)?durationNumber(cumulative,2)+' s mission time':'Time not retained'}`));n.append(node('p',`${Number.isFinite(time)?durationNumber(time,2)+' s leg duration':''}${Number.isFinite(o.arrivalDistanceM)?' · '+o.arrivalDistanceM.toFixed(3)+' m from target':''}`));if(Number.isFinite(o.goalDistanceM))n.append(node('p',`${o.goalDistanceM.toFixed(3)} m from goal center${o.goalReached?' · Goal reached':''}`));if(Number.isSafeInteger(o.policyDecisions))n.append(node('p',`${o.policyDecisions} native policy decisions`));if(Number.isFinite(o.displacementAlongStartM))n.append(node('p',`${o.displacementAlongStartM.toFixed(3)} m along the starting heading`));if(Number.isFinite(o.signedYawRad))n.append(node('p',`${o.signedYawRad.toFixed(3)} rad signed turn`));if(Number.isSafeInteger(o.uprightSlowDwellSteps))n.append(node('p',`${durationNumber(o.uprightSlowDwellSteps*Number(m.physicsDtNs)/1e9,2)} s consecutive upright and slow at the end`));if(o.semanticRate)n.append(node('p',`Native event: ${o.semanticRate}`));observations.append(n)}if(observations.childNodes.length)root.append(observations);if(paired)root.append(pairRounds(m));
- if(assets?.unavailable){root.append(node('p',assets.unavailable,'source-note'));const retry=node('button','Retry assets');retry.onclick=()=>{retry.disabled=true;if(fullReview)location.reload();else loadAssets(value,openGeneration)};root.append(retry)}
 
  const parentRun=relatedRun('parent');if(parentRun)root.append(parentRun);
- const actions=node('div',undefined,'actions'),again=node('button','Run the pinned simulation again','primary');again.disabled=!!currentTask;again.onclick=()=>fullReview?openLink(runUrl(value.report)):runAgain(repeatArguments(value));if(fullReview)again.textContent='Return to Simulation to run again';actions.append(again);if(assets?.controller)actions.append(link('Controller weights',assets.controller.viewUri));if(assets?.checkpoint)actions.append(link('Learned checkpoint',assets.checkpoint.viewUri));root.append(actions,derivedRuns(value));
+ const actions=node('div',undefined,'actions'),again=node('button','Run the pinned simulation again','primary');again.disabled=!!currentTask;again.onclick=()=>fullReview?location.assign(new URL(runsWorkspaceUrl(value.report),fullReview.hubOrigin).href):runAgain(repeatArguments(value));if(fullReview)again.textContent='Return to Simulation to run again';actions.append(again);if(assets?.controller)actions.append(link('Controller weights',assets.controller.viewUri));if(assets?.checkpoint)actions.append(link('Learned checkpoint',assets.checkpoint.viewUri));root.append(actions,derivedRuns(value));
  const sameDefinition=definition?relatedScenarioRuns([...rows.values()],definition).filter(item=>item.report!==value.report):[];
  if(sameDefinition.length){const related=node('div',undefined,'related');related.append(node('h3','Other runs of this definition'));const other=node('div',undefined,'related-list');for(const item of sameDefinition.slice(0,4)){const b=node('button',[item.participant,human(item.scenario),item.outcome||'retained',when(item.createdAt)].filter(Boolean).join(' · '));b.onclick=()=>selectListedReport(item);other.append(b)}related.append(other);root.append(related);}
- const technical=node('details',undefined,'technical');technical.append(node('summary','Source pins and technical details'));technical.append(node('p',row?when(row.createdAt):'Retained run report'));technical.append(detail('Verified selected assets',selection),detail('Execution and cleanup',{execution:p?.executionOutcome,infrastructureError:r.infrastructureError||p?.infrastructureError,workerCleanup:p?.workerCleanup,workerExitSuccess:p?.workerExitSuccess,executionGateClosed:r.executionGateClosed}),detail('Replay inputs',{arguments:value.replayArguments,requiresCurrentInputGrants:true,bitwiseGpuReplayQualified:false}),detail('Output members',r.outputs),detail('Original report and SHA-256 '+value.sha256,r));root.append(technical);
+ const technical=node('details',undefined,'technical');technical.append(node('summary','Source pins and technical details'));technical.append(node('p',row?when(row.createdAt):'Retained run report'));const selectedDetails=detail('Verified selected assets',selection);selectedDetails.className='selected-asset-detail';technical.append(selectedDetails,detail('Execution and cleanup',{execution:p?.executionOutcome,infrastructureError:r.infrastructureError||p?.infrastructureError,workerCleanup:p?.workerCleanup,workerExitSuccess:p?.workerExitSuccess,executionGateClosed:r.executionGateClosed}),detail('Replay inputs',{arguments:value.replayArguments,requiresCurrentInputGrants:true,bitwiseGpuReplayQualified:false}),detail('Output members',r.outputs),detail('Original report and SHA-256 '+value.sha256,r));root.append(technical);
 }
+
+function selectedAssetPanels(value){
+ const r=value.document,m=missionFor(value),selection=assets?.selection;
+ const paired=Array.isArray(r.physical?.mission?.trials),pairIdentity=paired||!!r.selection?.participants?.red||!!r.selection?.participants?.blue;
+ const panel=node('section',undefined,'selected-asset-panels');
+ const visuals=node('div',undefined,pairIdentity?'paired-visuals':'visuals');if(pairIdentity){const robots=node('div',undefined,'paired-robots');for(const team of ['red','blue']){const model=assets?.participants?.[team],card=robotContext(model,!!assets,team);card.prepend?.(node('h3',team==='red'?'Red participant':'Blue participant'));if(!model)card.append(node('p',r.selection?.participants?.[team]?.name||'Selected model','source-note'));const evidenceRun=relatedRun(team);if(evidenceRun)card.append(evidenceRun);robots.append(card)}visuals.append(robots,pairScene(m,selection));}else visuals.append(robotContext(selection),sceneContext(m,selection));panel.append(visuals,sourceContext(selection,paired?'Vector environment seed':'Seed'));const library=libraryNavigation(assets?.library);if(library)panel.append(library);
+ if(assets?.unavailable){panel.append(node('p',assets.unavailable,'source-note'));const retry=node('button','Retry assets');retry.onclick=()=>{retry.disabled=true;if(fullReview?.assetsDeferred){fullReview.assets=null;loadAssets(value,openGeneration)}else if(fullReview)location.reload();else loadAssets(value,openGeneration)};panel.append(retry)}
+ if(fullReview?.assetsDeferred){const links=node('div',undefined,'asset-links');if(assets?.controller)links.append(link('Controller weights',assets.controller.viewUri));if(assets?.checkpoint)links.append(link('Learned checkpoint',assets.checkpoint.viewUri));if(assets?.definition?.viewUri)links.append(link('Original pinned source',assets.definition.viewUri));panel.append(links);const parent=relatedRun('parent');if(parent)panel.append(parent)}
+ return panel;
+}
+function hydrateAssets(value){
+ if(selected!==value)return;
+ const target=$('inspection').querySelector('.selected-asset-panels');
+ if(target)target.replaceChildren(...selectedAssetPanels(value).childNodes);
+ const details=$('inspection').querySelector('.selected-asset-detail')?.querySelector('pre');
+ if(details)details.textContent=JSON.stringify(assets?.selection,null,2);
+}
+
 function robotContext(selection,loaded=!!selection||!!assets,slot='robot'){
  const pane=node('section',undefined,'robot-context');
  if(selection?.thumbnailDataUri){const image=node('img');image.className='robot-image';image.src=selection.thumbnailDataUri;image.alt=selection.robot.name+' static source-model preview';if(selection.model){const b=node('button',undefined,'robot-image-button');b.setAttribute('aria-label','Open '+selection.robot.name+' in the 3D viewer');b.onclick=()=>openLink(selection.model.viewUri);b.append(image);pane.append(b)}else pane.append(image)}else if(!loaded)pane.append(node('div','Reading the selected robot…','robot-empty'));else pane.className+=' without-preview';
@@ -1721,10 +1794,10 @@ function retryRecording(element){
 function playbackFor(value){
  if(!fullReview)return null;
  if(activePlayer?.report===value.report&&activePlayer.trial===selectedTrial)return activePlayer.element;
- const element=node('section'),title=node('h2','Recorded simulation'),status=node('p',undefined,'source-note');element.style.marginBottom='24px';element.append(title);
+ const element=node('section',undefined,'recording-panel'),status=node('p',undefined,'recording-clock');element.setAttribute('aria-label','Original simulation recording');status.setAttribute('aria-live','polite');
  const media=fullReview.media;
  if(!media){const report=value.document,recorded=report?.outputs?.video?.artifact||report?.outputs?.frameTimeMap?.artifact||report?.outputs?.trials?.some(trial=>trial.video?.artifact||trial.frameTimeMap?.artifact);if(!recorded&&!fullReview.pointUnavailable&&!fullReview.semanticOnly)return null;element.append(node('p',fullReview.pointUnavailable?'The requested native point could not be opened. No recording frame was selected. Other retained evidence remains available.':fullReview.semanticOnly?'This native branch has no matching retained recording. Its semantic history remains inspectable below.':'The recording or frame map is not currently readable. Other retained evidence remains below.','muted'));if(!fullReview.pointUnavailable&&!fullReview.semanticOnly)retryRecording(element);return element}
- const video=node('video');video.controls=true;video.preload='metadata';video.src=media.video;video.style.cssText='display:block;width:100%;max-height:540px;background:#090d13;border-radius:2px;margin-top:8px';video.setAttribute('aria-label','Same-invocation native simulation recording');video.onerror=()=>{status.textContent='Playback is unavailable. Access to the report and media is checked on each request.';const summary=$('inspection').querySelector('.recording-status');if(summary){summary.textContent='Playback is currently unavailable. Retry recording to check current access.';summary.className='recording-status warning'}retryRecording(element)};element.append(video,status);activePlayer={report:value.report,trial:selectedTrial,element,video,status};return element;
+ const video=node('video');video.controls=true;video.preload='metadata';video.src=media.video;video.className='original-recording';video.setAttribute('aria-label','Same-invocation native simulation recording');video.onerror=()=>{status.textContent='Playback is unavailable. Access to the report and media is checked on each request.';const summary=$('inspection').querySelector('.recording-status');if(summary){summary.textContent='Playback is currently unavailable. Retry recording to check current access.';summary.className='recording-status warning'}retryRecording(element)};element.append(video,status);activePlayer={report:value.report,trial:selectedTrial,element,video,status,media,programmaticSeek:null,videoSelectedStep:null};const player=activePlayer;for(const event of ['timeupdate','seeked'])video.addEventListener(event,()=>videoSelection(player));return element;
 }
 /* observation-mapping:start */
 function pairObservationStep(history, round, team) {
@@ -1735,17 +1808,42 @@ function observationStep(history,sequence){
 }
 /* observation-mapping:end */
 function chooseObservation(sequence){if(!activeHistory?.data)return;const step=observationStep(activeHistory,sequence);if(step!==null)window.SimNativeHistory.choose(activeHistory.element,step)}
-function nativeSelection(history,event){
- if(!fullReview||!activePlayer||!history.data)return;
- const observations=missionFor(selected)?.observations||[];
- const paired=Array.isArray(selected.document.physical?.mission?.trials);const observation=observations.find(o=>paired?['red','blue'].some(team=>pairObservationStep(history,o.physical?.round,team)===event.step):observationStep(history,o.sequence)===event.step);
- const url=new URL(location.href);url.searchParams.set('point',event.point);window.history.replaceState(null,'',url);
- if(!observation){activePlayer.status.textContent='Select an accepted observation to align its measured physics time with a recorded frame.';return}
- const cue=fullReview.media?.cues?.find(c=>c.sequence===(observation.physical?.sequence??observation.sequence));
- if(!cue||cue.videoTimeSeconds===null){activePlayer.status.textContent='This observation is outside the retained partial recording.';return}
- const seek=()=>{activePlayer.video.currentTime=cue.videoTimeSeconds};if(activePlayer.video.readyState>=1)seek();else activePlayer.video.addEventListener('loadedmetadata',seek,{once:true});
- activePlayer.status.textContent=`Observed at ${cue.observedTimeSeconds.toFixed(3)} simulated seconds (step ${cue.observedPhysicsStep}). Showing captured step ${cue.capturedPhysicsStep} at ${cue.capturedTimeSeconds.toFixed(3)} simulated seconds; video ${cue.videoTimeSeconds.toFixed(3)} s.`;
+/* single-recording-selection:start */
+function singleProjection(history){return {report:selected,trial:selectedTrial,history:history.data,media:activePlayer?.media,semanticOnly:fullReview?.semanticOnly}}
+function videoSelection(player){
+ if(activePlayer!==player||activeHistory?.report!==player.report||activeHistory?.trial!==player.trial||!activeHistory?.data)return;
+ const time=player.video.currentTime;
+ if(player.programmaticSeek!==null&&Math.abs(time-player.programmaticSeek)<=Math.max(.002,(player.media.framePeriodSeconds||0)/2))return;
+ player.programmaticSeek=null;
+ const frame=player.media.frames?.filter(frame=>Number.isFinite(frame[1])&&frame[1]<=time).at(-1);
+ if(!frame)return;
+ const event=comparisonEvents(singleProjection(activeHistory)).filter(event=>event.seekable&&event.cue.capturedPhysicsStep<=frame[0]).at(-1);
+ const step=event?.step??0,dt=Number(missionFor(selected)?.physicsDtNs);
+ player.status.textContent=`Recorded frame at ${frame[1].toFixed(3)} media seconds${Number.isSafeInteger(dt)&&dt>0?' · '+(frame[0]*dt/1e9).toFixed(3)+' simulated seconds':''}. Native step ${step}.`;
+ if(player.selectedNativeStep===step)return;
+ player.videoSelectedStep=step;
+ window.SimNativeHistory.choose(activeHistory.element,step);
 }
+function nativeSelection(history,event){
+ if(!fullReview||activeHistory!==history||history.report!==selected?.report||history.trial!==selectedTrial||!history.data)return;
+ const url=new URL(location.href);url.searchParams.set('point',event.point);window.history.replaceState(null,'',url);
+ requestedPoint=event.point;
+ const player=activePlayer;if(!player)return;
+ player.selectedNativeStep=event.step;player.selectedPoint=event.point;
+ if(player.videoSelectedStep===event.step){player.videoSelectedStep=null;return}
+ player.videoSelectedStep=null;
+ const native=comparisonEvents(singleProjection(history)).find(candidate=>candidate.step===event.step);
+ const cue=event.step===0?player.media.initialFrame:native?.cue;
+ if(!cue||!Number.isFinite(cue.videoTimeSeconds)||!Number.isFinite(cue.capturedPhysicsStep)){
+  player.programmaticSeek=null;
+  player.status.textContent=native?.mapping==='outside-recording'?'This observation is outside the retained partial recording.':'This native step has no matching recorded frame. The recording stays at its current time.';
+  return;
+ }
+ const seek=()=>{if(activePlayer!==player||player.selectedPoint!==event.point)return;player.programmaticSeek=cue.videoTimeSeconds;player.video.currentTime=cue.videoTimeSeconds};
+ if(player.video.readyState>=1)seek();else player.video.addEventListener('loadedmetadata',seek,{once:true});
+ player.status.textContent=`Observed at ${cue.observedTimeSeconds.toFixed(3)} simulated seconds (step ${cue.observedPhysicsStep}). Showing captured step ${cue.capturedPhysicsStep} at ${cue.capturedTimeSeconds.toFixed(3)} simulated seconds; video ${cue.videoTimeSeconds.toFixed(3)} s.`;
+}
+/* single-recording-selection:end */
 
 function taskView(t){$('task').hidden=false;$('task-status').textContent=human(t.status);$('task-detail').textContent=JSON.stringify(t,null,2);$('cancel').hidden=!currentTask}
 async function runAgain(args){
@@ -2007,7 +2105,7 @@ if(fullReview){canonicalReviewTrial();$('view-projects').hidden=true;$('view-run
 $('cancel').onclick=()=>cancelAndRetain(currentTask);
 $('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(false,!selected);$('more').onclick=()=>listing(true,!selected);$('open').onclick=()=>selectReport($('report-id').value.trim());$('report-id').onkeydown=e=>{if(e.key==='Enter')selectReport($('report-id').value.trim())};$('library').onclick=()=>openLink('/apps/artifact/library');
 if(!fullReview){comparisonButton=node('button','Compare selected runs (0/2)','comparison-start');comparisonButton.disabled=true;comparisonButton.onclick=openComparison;document.querySelector('.sidebar').append(comparisonButton)}
-if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to Simulation');back.onclick=()=>location.assign(new URL(runUrl(fullReview.report.report),fullReview.hubOrigin));document.querySelector('.app-nav').append(back)}
+if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to runs');back.onclick=()=>location.assign(new URL(runsWorkspaceUrl(),fullReview.hubOrigin).href);document.querySelector('.app-nav').append(back)}
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.body.scrollHeight})).observe(document.body);
 (async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedSource)openSourceEntry();else if(requestedProjects){projects.mode(true);projects.repositories();}const initialSelectionGeneration=openGeneration;await listing(false,!requestedSource&&!requestedProjects);if(pushedReport&&openGeneration===initialSelectionGeneration)await open(pushedReport,nativeEntry)}catch(e){error(e)}})();
 })();

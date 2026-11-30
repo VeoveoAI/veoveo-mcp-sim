@@ -35,6 +35,7 @@ pub(crate) fn routes(hub: url::Url, http: reqwest::Client) -> Router {
     Router::new()
         .route("/review/{report}", get(review))
         .route("/review/{report}/video", get(video))
+        .route("/review/{report}/assets", get(selected_assets))
         .with_state(Service { hub, http })
 }
 #[derive(Default, Deserialize)]
@@ -78,6 +79,74 @@ fn client(
         http.clone(),
     ))
 }
+/// Installed origin only; no source/project URL chooses the review destination.
+pub(crate) fn canonical_uri(origin: Option<&str>, report: ArtifactId) -> Option<String> {
+    let mut url = url::Url::parse(origin?).ok()?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    url.set_path(&format!("/review/{report}"));
+    Some(url.into())
+}
+
+async fn selected_assets(
+    State(service): State<Service>,
+    Path(id): Path<String>,
+    Query(selection): Query<MediaSelection>,
+    Extension(identity): Extension<HubInternalIdentity>,
+    Extension(bearer): Extension<ForwardedBearer>,
+    Extension(calls): Extension<ServerCalls>,
+) -> Response {
+    let result = tokio::time::timeout(std::time::Duration::from_secs(40), async {
+        let artifacts = client(&calls, &identity, &bearer, &service.http)?;
+        let report = crate::runs::inspect_report(ArtifactId::parse(id)?, &artifacts)
+            .await
+            .map_err(|_| anyhow::anyhow!("report refused"))?;
+        let reader = Reader::new(
+            service.hub,
+            service.http,
+            calls.for_request(&identity, &bearer)?,
+            identity.profile,
+        );
+        let assets = crate::assets::inspect_report_trial(
+            report,
+            reader,
+            &artifacts,
+            selection.trial.as_deref(),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("selected assets refused"))?;
+        let body = serde_json::to_vec(&assets)?;
+        ensure!(
+            body.len() <= 16 * 1024 * 1024,
+            "assets exceed bounded projection"
+        );
+        Ok::<_, anyhow::Error>(
+            (
+                [
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::CACHE_CONTROL, "private, no-store"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                body,
+            )
+                .into_response(),
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(response)) => response,
+        _ => refused(),
+    }
+}
+
 async fn review(
     State(service): State<Service>,
     Path(id): Path<String>,
@@ -98,10 +167,10 @@ async fn review(
             grid_projection(id, selection.point.as_deref(), selection.trial.as_deref(), reader, &artifacts).await?
         } else {
         let (left,right)=tokio::join!(
-            review_projection(id,selection.point.as_deref(),selection.trial.as_deref(),reader.clone(),&artifacts),
+            review_projection(id,selection.point.as_deref(),selection.trial.as_deref(),reader.clone(),&artifacts,other.is_none()),
             async {
                 match other {
-                    Some(id)=>Some(review_projection(id,selection.compare_point.as_deref(),selection.compare_trial.as_deref(),reader,&artifacts).await),
+                    Some(id)=>Some(review_projection(id,selection.compare_point.as_deref(),selection.compare_trial.as_deref(),reader,&artifacts,false).await),
                     None=>None,
                 }
             }
@@ -119,12 +188,12 @@ async fn review(
         let payload = serde_json::to_string(&bootstrap)?.replace('<', "\\u003c");
         ensure!(payload.len() <= 16 * 1024 * 1024, "review exceeds bounded projection");
         let html = crate::mcp::app::source_document()
-            .replace("img-src data:", "img-src data:; media-src 'self'")
+            .replace("img-src data:", "img-src data:; media-src 'self'; connect-src 'self'")
             .replacen("<head>", &format!("<head><script id=\"sim-review-data\" type=\"application/json\">{payload}</script>"), 1);
         Ok::<_, anyhow::Error>(([
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "private, no-store"),
-            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src 'self'; base-uri 'none'; frame-ancestors 'none'"),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"),
             (header::REFERRER_POLICY, "no-referrer"),
         ], html).into_response())
     }.await;
@@ -257,6 +326,7 @@ async fn review_projection(
     trial: Option<&str>,
     reader: Reader,
     artifacts: &ArtifactClient,
+    defer_assets: bool,
 ) -> Result<Value> {
     ensure!(
         point.is_none_or(|point| point.len() <= 160),
@@ -281,12 +351,20 @@ async fn review_projection(
         async {
             if point.is_none() {
                 Some(tokio::join!(
-                    crate::assets::inspect_report_trial(
-                        report.clone(),
-                        reader.clone(),
-                        artifacts,
-                        requested_trial.as_deref()
-                    ),
+                    async {
+                        if defer_assets {
+                            None
+                        } else {
+                            crate::assets::inspect_report_trial(
+                                report.clone(),
+                                reader.clone(),
+                                artifacts,
+                                requested_trial.as_deref(),
+                            )
+                            .await
+                            .ok()
+                        }
+                    },
                     async {
                         recording(&report, artifacts, requested_trial.as_deref())
                             .await
@@ -316,12 +394,20 @@ async fn review_projection(
         initial
     } else {
         tokio::join!(
-            crate::assets::inspect_report_trial(
-                report.clone(),
-                reader,
-                artifacts,
-                trial.as_deref()
-            ),
+            async {
+                if defer_assets {
+                    None
+                } else {
+                    crate::assets::inspect_report_trial(
+                        report.clone(),
+                        reader,
+                        artifacts,
+                        trial.as_deref(),
+                    )
+                    .await
+                    .ok()
+                }
+            },
             async {
                 if recorded_trajectory {
                     recording(&report, artifacts, trial.as_deref()).await.ok()
@@ -331,7 +417,7 @@ async fn review_projection(
             }
         )
     };
-    let mut assets = assets.ok();
+    let mut assets = assets;
     if !recorded_trajectory && let Some(assets) = assets.as_mut() {
         assets.video = None;
         assets.review_uri = None;
@@ -344,7 +430,7 @@ async fn review_projection(
             .position(|at| at == point)
     });
     Ok(
-        json!({"report":report,"trial":trial,"assets":assets,"history":history,"media":media,"focusNativeStep":focus_step,
+        json!({"report":report,"trial":trial,"assets":assets,"assetsDeferred":defer_assets,"history":history,"media":media,"focusNativeStep":focus_step,
         "semanticOnly":point.is_some() && history.is_some() && !recorded_trajectory,"pointUnavailable":point.is_some() && history.is_none()}),
     )
 }
@@ -797,6 +883,25 @@ fn byte_range(headers: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn canonical_review_is_bound_to_installed_https_origin_and_exact_report() {
+        let id = ArtifactId::new();
+        assert_eq!(
+            canonical_uri(Some("https://review.example"), id),
+            Some(format!("https://review.example/review/{id}"))
+        );
+        for origin in [
+            None,
+            Some("http://review.example"),
+            Some("https://user@review.example"),
+            Some("https://review.example/path"),
+            Some("https://review.example?token=unused"),
+            Some("https://review.example/#fragment"),
+        ] {
+            assert!(canonical_uri(origin, id).is_none());
+        }
+    }
+
     #[test]
     fn same_batch_comparison_requires_two_distinct_canonical_recorded_trials() {
         let subject =

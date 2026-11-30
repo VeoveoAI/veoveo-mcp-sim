@@ -193,6 +193,7 @@ mod tests {
     fn inspection(artifact: ArtifactId) -> RunInspection {
         // Synthetic authorized-reader DTO. Real producer validation is owned by runs::inspect_report.
         RunInspection {
+            review_uri: None,
             report: artifact,
             name: "synthetic report.json".into(),
             created_at: "2026-11-24T00:00:00Z".into(),

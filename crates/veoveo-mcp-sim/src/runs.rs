@@ -714,6 +714,7 @@ pub(crate) async fn inspect_report(
         })?;
         replay_arguments.parent_report = Some(report);
         Ok(RunInspection {
+            review_uri: None,
             report,
             name: identified.name,
             created_at: identified.created_at,
@@ -1140,6 +1141,7 @@ mod tests {
     ) -> RunInspection {
         // Synthetic verified-reader DTO, not an Artifact byte or authorization proof.
         RunInspection {
+            review_uri: None,
             report: id,
             name: "synthetic report".into(),
             created_at: "2026-11-24T00:00:00Z".into(),

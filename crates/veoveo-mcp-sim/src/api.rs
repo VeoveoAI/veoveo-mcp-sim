@@ -180,6 +180,9 @@ pub struct RunInspection {
     /// Actual retained report, with exact economic quantities represented as strings.
     pub document: serde_json::Value,
     pub replay_arguments: RunRequest,
+    /// Canonical authenticated App-origin review, bound after this report read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_uri: Option<String>,
 }
 
 /// Inspect the original native semantic store referenced by this report.

@@ -1629,6 +1629,46 @@ explicit parent and checkpoint/model checks permit evaluation on the sealed main
 worker. Match qualification compares its walking evidence with the actual match
 worker; it does not equate the training-parent image with either execution.
 
+## Opening a report at its authenticated review
+
+An explicit saved `/apps/sim/runs?report=…` entry opens its authorized original
+report through the normal App bridge, then uses Hub's current-tab `ui/open-link`
+contract to reach the canonical native review URI supplied with that report read.
+The URI is bound to the inspected report and trusted installed App origin. Explicit
+trial, point and supported review-layout selections are retained; the native
+review reauthorizes and resolves them. Missing media still opens the real report
+summary and evidence, never another trial's film. A denied or stale report read
+cannot navigate. The App shows a compact opening/error state during this handoff.
+
+Reportless Projects and automatic Recent-runs selection/refresh do not navigate.
+Explicit `view=runs` keeps the embedded browse/compare/rerun workspace, including a
+selected report; derived/model browsing also stays there. Native review has a
+same-tab Back to runs entry without a report and a separate selected-report return
+for rerun, so neither loops back into automatic review. Existing saved links remain
+valid. No movie bytes, data URLs, browser tokens or new media capabilities travel
+through MCP, and the opaque App's CSP and bridge remain unchanged.
+
+Browser Back across a recreated opaque host is a qualification boundary, not a
+replacement-history guarantee; the explicit reportless browse controls remain
+available during a delayed or failed handoff and on the native report.
+
+The primary native report presents measured outcome and original recording first,
+with the expanded native Timeline immediately below. Optional pinned model/source
+previews do not delay that first response: single-report review loads them through
+its authenticated same-origin assets endpoint after bootstrap. Hydration replaces only selected-source panels and disclosure
+content, never detaching or moving the attached original player or Timeline. That
+endpoint uses
+the same current-caller report and exact selected-source readers as asset inspection.
+Only the native page permits same-origin connections; the opaque App remains fully
+self-contained. Loading or unavailable previews stay distinct and compact.
+
+Selecting a native event seeks only its recorded request/observation frame; ordinary
+video play or manual seeking selects the latest accepted event at or before that
+actual mapped frame. Equal-time exchanges keep their native order, while an explicit
+selection remains selected during its programmatic seek. Initial state, unmapped
+exchanges, partial recordings and semantic-only branches remain truthful. These
+presentation controls change no report, native ancestry, clock or simulation.
+
 ## Standalone recording projection state
 
 Standalone review describes playback availability from its verified media projection
