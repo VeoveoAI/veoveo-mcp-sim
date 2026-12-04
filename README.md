@@ -1,13 +1,16 @@
 # Simulation mission component
 
-The first library implements the native Axionomy/Rhai request and observation seam
-for one Go2 A → B → dock mission. It compiles the actual mission source, uses a
-private native store and live-ref CAS, validates bounded physical reports and
-retains terminal failures. It does not emulate physics. The server source wires
-Hub SDK hosting, Tasks, private process execution and Artifact publishing. Hosted
-qualification evidence is recorded in the
-[Go2 inspection release](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-22-go2-inspection-release.md). See
-[the owning design](crates/veoveo-mcp-sim/DESIGN.md).
+Simulation executes source-pinned Rhai missions as caller-authorized `sim__run`
+Tasks, using the installed native physics worker and original policy inputs.
+Supported projects include the original MicroDuck cone course, with its walking
+and obstacle-avoidance policies and measured horizontal goal distance, and the
+Warehouse Go2 A → B → dock mission. Authored mission rules accept the worker's real
+observations; a timeout or physical failure is not reported as an arrival.
+
+Each run records accepted requests and observations in the native Axionomy store.
+Its original same-run camera recording and verified frame-time map are retained
+through Artifact for review alongside the outcome and exact source inputs.
+Terminal failures remain explicit. See [the owning design](crates/veoveo-mcp-sim/DESIGN.md).
 
 All Axionomy crates resolve from one immutable Git revision. Tests require the
 separate content project, supplied explicitly rather than a workstation path:
