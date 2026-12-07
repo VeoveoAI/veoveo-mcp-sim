@@ -108,7 +108,7 @@ impl DurableTaskService for SimTasks {
             .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
         let admitted: Admitted = self
             .work
-            .admit(run, caller.client.clone(), caller.identity.profile.clone())
+            .admit(run, caller.client.clone())
             .await
             .map_err(admission_error)?;
         let created = self

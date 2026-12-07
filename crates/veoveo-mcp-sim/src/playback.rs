@@ -113,7 +113,6 @@ async fn selected_assets(
             service.hub,
             service.http,
             calls.for_request(&identity, &bearer)?,
-            identity.profile,
         );
         let assets = crate::assets::inspect_report_trial(
             report,
@@ -159,7 +158,7 @@ async fn review(
         let id = ArtifactId::parse(id)?;
         let artifacts = client(&calls, &identity, &bearer, &service.http)?;
         let reader=Reader::new(service.hub.clone(),service.http.clone(),
-            calls.for_request(&identity,&bearer)?,identity.profile.clone());
+            calls.for_request(&identity,&bearer)?);
         let other=selection.compare.map(ArtifactId::parse).transpose()?;
 
         let mut bootstrap = if matches!(selection.view, Some(ReviewLayout::Trials)) {

@@ -64,12 +64,10 @@ impl SimMcp {
         context: &RequestContext<RoleServer>,
     ) -> Result<crate::admission::Reader, ErrorData> {
         use veoveo_hub_sdk::hosting::ClientContext as _;
-        let identity = veoveo_hub_sdk::hosting::hub_identity(context)?;
         Ok(crate::admission::Reader::new(
             self.hub.clone(),
             self.http.clone(),
             context.client()?,
-            identity.profile,
         ))
     }
 }

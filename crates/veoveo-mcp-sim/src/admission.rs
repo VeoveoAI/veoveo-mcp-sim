@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 use tokio::io::AsyncReadExt as _;
-use veoveo_hub_sdk::{HubProfileId, client::HubClient};
+use veoveo_hub_sdk::client::HubClient;
 use veoveo_mcp_artifact::client::ArtifactClient;
 
 const MAX_FILES: usize = 4096;
@@ -1352,22 +1352,11 @@ pub struct Reader {
     base: url::Url,
     http: reqwest::Client,
     caller: HubClient,
-    profile: HubProfileId,
 }
 
 impl Reader {
-    pub fn new(
-        base: url::Url,
-        http: reqwest::Client,
-        caller: HubClient,
-        profile: HubProfileId,
-    ) -> Self {
-        Self {
-            base,
-            http,
-            caller,
-            profile,
-        }
+    pub fn new(base: url::Url, http: reqwest::Client, caller: HubClient) -> Self {
+        Self { base, http, caller }
     }
 
     fn route(
@@ -1383,14 +1372,7 @@ impl Reader {
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Hub origin has no path"))?
             .clear()
-            .extend([
-                "lore",
-                self.profile.as_str(),
-                "repositories",
-                repository.as_str(),
-                kind,
-                revision,
-            ])
+            .extend(["lore", "repositories", repository.as_str(), kind, revision])
             .extend(path.split('/').filter(|part| !part.is_empty()));
         Ok(url)
     }
@@ -1402,7 +1384,7 @@ impl Reader {
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Hub origin has no path"))?
             .clear()
-            .extend(["lore", self.profile.as_str(), "repositories"]);
+            .extend(["lore", "repositories"]);
         url.query_pairs_mut()
             .append_pair("metadataKey", SIM_PROJECT_KEY)
             .append_pair("metadataText", "true");
@@ -1430,7 +1412,7 @@ impl Reader {
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Hub origin has no path"))?
             .clear()
-            .extend(["lore", self.profile.as_str(), "repositories"]);
+            .extend(["lore", "repositories"]);
         let (_, bytes) = self.get(url, ReadPhase::Repositories, 1024 * 1024).await?;
         let result: Repositories = serde_json::from_slice(&bytes)?;
         ensure!(

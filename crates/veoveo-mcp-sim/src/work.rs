@@ -14,7 +14,6 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use veoveo_hub_sdk::{
-    HubProfileId,
     client::HubClient,
     definition::Product,
     durable_tasks::{TaskContext, TaskStop, mcp_task_completion},
@@ -68,12 +67,7 @@ pub struct Work {
 }
 
 impl Work {
-    pub async fn admit(
-        &self,
-        mut request: RunRequest,
-        caller: HubClient,
-        profile: HubProfileId,
-    ) -> Result<Admitted> {
+    pub async fn admit(&self, mut request: RunRequest, caller: HubClient) -> Result<Admitted> {
         if self.gpu.is_closed() {
             return Err(ExecutionUnavailable.into());
         }
@@ -84,7 +78,7 @@ impl Work {
         )
         .await?;
         let root = tempfile::tempdir_in(&self.root)?;
-        let source = Reader::new(self.hub.clone(), self.http.clone(), caller, profile)
+        let source = Reader::new(self.hub.clone(), self.http.clone(), caller)
             .prepare_admission(&request, root.path(), &self.facts)
             .await?;
         let materialized = match source {
@@ -147,7 +141,6 @@ impl Work {
             .admit(admitted.request.expected_runtime.as_ref())?;
         let task = ctx.task_id();
         let caller = ctx.client()?;
-        let profile = HubProfileId::parse(ctx.task().owner.surface.as_str())?;
         // No worker exists while this bounded prototype waits for its one GPU slot.
         let permit = loop {
             ctx.checkpoint().await?;
@@ -202,7 +195,7 @@ impl Work {
                 &ArtifactClient::new(caller.clone(), self.http.clone()),
             )
             .await?;
-            let reader=Reader::new(self.hub.clone(),self.http.clone(),caller.clone(),profile);
+            let reader=Reader::new(self.hub.clone(),self.http.clone(),caller.clone());
             let materialized=if let Some(plan)=&admitted.episode_plan {
                 tokio::select! {
                     value=reader.materialize_planned(&admitted.request,&source_root,plan,&self.facts)=>value?,
