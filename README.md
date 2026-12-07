@@ -12,15 +12,19 @@ Its original same-run camera recording and verified frame-time map are retained
 through Artifact for review alongside the outcome and exact source inputs.
 Terminal failures remain explicit. See [the owning design](crates/veoveo-mcp-sim/DESIGN.md).
 
-All Axionomy crates resolve from one immutable Git revision. Tests require the
-separate content project, supplied explicitly rather than a workstation path:
+All Axionomy crates resolve from one immutable Git revision. The check runs formatting,
+Clippy with every feature, and the tests of the default features and of `server`, which
+the factory builds and the default features do not compile:
 
 ```sh
-cargo test --workspace --all-targets
+docker build --target check .
+```
+
+The mission fixtures require the separate content project, supplied explicitly rather
+than a workstation path:
+
+```sh
 VEOVEO_SIM_MISSION_SOURCE=../bioma-sim-inspection/missions/visit-stations cargo test --features mission-fixtures --test mission
-cargo fmt --all -- --check
-cargo check --all-features --all-targets
-cargo clippy --all-features --all-targets -- -D warnings
 ```
 
 Observation fixtures are synthetic: passing them proves native package compilation,

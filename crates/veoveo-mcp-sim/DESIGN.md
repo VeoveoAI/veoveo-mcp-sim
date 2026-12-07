@@ -618,7 +618,9 @@ toolchain. The factory builds only that image context; it does not receive the
 server source through a second container or launcher. Native Lore fetches the
 reviewed server tree into `/sandbox/src`, then executable `openshell/run` builds
 the server with its committed Cargo lock and `server` feature and replaces itself
-with that binary. The runtime is a private child in the same GPU sandbox.
+with that binary. The runtime is a private child in the same GPU sandbox. The root
+`Dockerfile` stays the check build, the gate before a push: it tests the `server` feature the
+factory builds as well as the default features, which compile none of the server's modules.
 
 The run script keeps deployment keys under `/sandbox/state/keys` and finite-run
 scratch under `/sandbox/state/sim/runs`, outside each child's admitted subtree.
