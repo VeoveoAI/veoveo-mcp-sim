@@ -8,7 +8,9 @@ mission state. The adapter keeps no second authoritative mission state machine.
 The `server` feature hosts the `sim` MCP service through the Hub SDK. Its `run`
 tool requires native Task support and creates an owner-scoped finite Task with
 `InterruptedIndeterminate` recovery. It uses core's Task store directly and owns
-no PostgreSQL domain tables. The semantic library remains usable
+no PostgreSQL domain tables. The server installs the SDK's
+[TLS profile](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#tls-profile)
+first at startup. The semantic library remains usable
 without server hosting. The `engine` feature owns the native Studio API point codec
 used to put an accepted semantic point on the worker presentation boundary;
 `server` inherits it through `engine`. This is the same native point spelling used

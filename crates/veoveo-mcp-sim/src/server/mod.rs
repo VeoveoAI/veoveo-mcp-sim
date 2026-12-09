@@ -20,7 +20,7 @@ use veoveo_hub_sdk::{
 use veoveo_task::{TaskRuntime, TaskRuntimeConfig};
 
 pub async fn run() -> Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    veoveo_hub_sdk::tls::install().context("installing the Veoveo TLS profile")?;
     let args = config::Args::parse();
     let deployment = args.public_deployment()?;
     let declaration = mcp::registration(&deployment, args.deployment_id)?;

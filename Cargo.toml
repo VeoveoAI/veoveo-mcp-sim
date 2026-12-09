@@ -20,7 +20,7 @@ axionomy-studio-api = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a
 axionomy-store = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
 rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "no_time", "serde", "internals", "metadata"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 thiserror = "=2.0.21"
 uuid = { version = "=1.25.0", features = ["serde", "v4"] }
 tempfile = "=3.27.0"
@@ -30,22 +30,21 @@ schemars = { version = "1.2.3", features = ["uuid1"] }
 sha2 = "=0.11.0"
 hex = "=0.4.3"
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "json"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustix = { version = "=1.1.6", features = ["process", "fs"] }
 secrecy = "0.10.3"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = "0.7.20"
 tracing = "0.1.44"
 url = "=2.5.9"
-veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "2ae51d84ae066f0de12f285aa662da9c15b79e4f", default-features = false }
-veoveo-task = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-skills = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-mcp-repo = { git = "https://github.com/VeoveoAI/veoveo-mcp-repo", rev = "003f1f54dede595fa5cb890b49995c571cb7b441", default-features = false }
-veoveo-mcp-thumb = { git = "https://github.com/VeoveoAI/veoveo-mcp-thumb", rev = "1f67d5b3e484ed457acead185d761e60095f1e88", default-features = false }
-veoveo-mcp-usd = { git = "https://github.com/VeoveoAI/veoveo-mcp-usd", rev = "fdb678e784c02940874af66bef2a0adc315e8b70", default-features = false }
-veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "71f6b56885a9082b7b4ff1dc71d07b82b2554fd8", default-features = false }
-rmcp = { version = "=3.11.0", git = "https://github.com/VeoveoAI/rust-sdk", rev = "1e7caf018db7eb3bed2e81023e10fc0ce58af8a5", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
+veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "32f1ed3ec21b04f3d90528c85e6e712515937c59", default-features = false }
+veoveo-task = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "559157ce1223890edf94b581446b611431d9b0a1" }
+veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "559157ce1223890edf94b581446b611431d9b0a1" }
+veoveo-skills = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "559157ce1223890edf94b581446b611431d9b0a1" }
+veoveo-mcp-repo = { git = "https://github.com/VeoveoAI/veoveo-mcp-repo", rev = "ee74d60109b37876d466475a2fc77ec1fa5da8d3", default-features = false }
+veoveo-mcp-thumb = { git = "https://github.com/VeoveoAI/veoveo-mcp-thumb", rev = "960a410d4c1cd9d2d061285db32555a0c30315ee", default-features = false }
+veoveo-mcp-usd = { git = "https://github.com/VeoveoAI/veoveo-mcp-usd", rev = "4093e5be38895302dfc5d3e497a751006ff61762", default-features = false }
+veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "9af7ed5105cb81dfd1d32d36eb923c1ca8db1cec", default-features = false }
+rmcp = { version = "=3.12.1", git = "https://github.com/VeoveoAI/rust-sdk", rev = "8aef998adaaad529fe6445df22e2a7bb141fd5a9", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
