@@ -151,7 +151,11 @@ neither function. See the ABI table for the shapes and physical units.
 
 Rhai setup can call `describe_vehicle(url)` to read the same descriptor
 projection exposed by `inspect_vehicle` and `list_scenario_vehicles`.
-Rhai exposes a property's numeric default as `default_value`.
+It provides `abi_version`, `sha256`, `name`, `version`, `description`,
+`controls`, `observations`, `documentation`, `properties` and `skills`.
+Control and observation names use the MCP descriptor spellings. A documentation
+entry exposes its `title` and `markdown`. A property's numeric default is
+`default_value`, and its `tunable` flag describes whether it can be changed.
 Each lookup reads the explicit model or scenario as the current caller.
 Discovery validates the descriptor and required ABI export signatures without
 instantiating a vehicle, invoking guest code or allocating a GPU world. Discovery
