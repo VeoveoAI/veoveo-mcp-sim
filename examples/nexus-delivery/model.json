@@ -1,0 +1,18 @@
+{
+  "abiVersion": 1,
+  "name": "Ground delivery rover",
+  "version": "0.1.0",
+  "description": "A ground chassis with a controllable longitudinal traction response.",
+  "controls": ["tractionNewtons", "yawTorqueNewtonMetres"],
+  "observations": ["tick", "stepSeconds", "distanceMetres", "forwardMetresPerSecond",
+    "cruiseMetresPerSecond", "headingErrorRadians", "yawRadiansPerSecond"],
+  "properties": [
+    {"slot": 1, "key": "traction_gain", "name": "Traction gain", "unit": "N/(m/s)", "access": "tunable",
+      "default": 24.0, "min": 10.0, "max": 60.0},
+    {"slot": 2, "key": "mass_kg", "name": "Chassis mass", "unit": "kg", "access": "readOnly",
+      "default": 12.0, "min": 12.0, "max": 12.0}
+  ],
+  "documentation": [
+    {"title": "Traction and steering", "markdown": "Traction is proportional to the error between observed forward speed and the target. The target falls as the rover approaches the stop point. Yaw torque uses the observed heading error and yaw rate. The host applies the wrench and Nexus solves motion and ground contact."}
+  ]
+}

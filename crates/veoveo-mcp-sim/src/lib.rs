@@ -35,6 +35,8 @@ pub mod facts;
 pub mod history;
 #[cfg(feature = "server")]
 pub mod mcp;
+#[cfg(feature = "nexus")]
+mod nexus;
 #[cfg(feature = "server")]
 mod playback;
 #[cfg(feature = "server")]

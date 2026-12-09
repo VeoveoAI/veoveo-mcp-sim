@@ -1,4 +1,7 @@
 //! Hosted run contract. Source and execution identities remain distinct.
+#[cfg(feature = "nexus")]
+pub mod vehicle;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -68,6 +71,34 @@ pub struct RunRequest {
     /// Replay constraints from a retained report; any mismatch fails before physics.
     #[serde(default)]
     pub expected_runtime: Option<ExpectedRuntime>,
+}
+
+/// Arguments accepted by the run tool on the Nexus branch.
+#[cfg(feature = "nexus")]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = veoveo_hub_sdk::definition::Product<RunCompleted>, name = "run", task = true)]
+pub struct RunCall {
+    #[serde(flatten)]
+    pub source: RunSource,
+}
+
+#[cfg(not(feature = "nexus"))]
+pub type RunCall = RunRequest;
+
+#[cfg(feature = "nexus")]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum RunSource {
+    Nexus(NexusRunRequest),
+    Legacy(RunRequest),
+}
+
+#[cfg(feature = "nexus")]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NexusRunRequest {
+    /// An ordinary HTTP(S) URL to the Rhai delivery scenario.
+    pub scenario_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

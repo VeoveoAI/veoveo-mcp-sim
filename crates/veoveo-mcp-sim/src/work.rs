@@ -136,6 +136,10 @@ impl Work {
             ctx.task().recovery_class == veoveo_task::RecoveryClass::InterruptedIndeterminate,
             "physical work cannot use resumable recovery"
         );
+        #[cfg(feature = "nexus")]
+        if ctx.task().request.get("nexus").is_some() {
+            return crate::nexus::run(&self, ctx).await;
+        }
         let admitted: Admitted = serde_json::from_value(ctx.task().request.clone())?;
         self.facts
             .admit(admitted.request.expected_runtime.as_ref())?;
@@ -571,7 +575,7 @@ pub(crate) fn release_scratch(parent: &std::path::Path) -> Result<()> {
 
 pub(crate) fn output_name(task: TaskId, kind: &str) -> Result<ArtifactName> {
     let extension = match kind {
-        "report" => "json",
+        "report" | "recording" => "json",
         "worker-log" => "txt",
         "semantic" => "redb",
         "video" => "mp4",

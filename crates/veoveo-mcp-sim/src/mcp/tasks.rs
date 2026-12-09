@@ -1,6 +1,6 @@
 use crate::{
-    api::RunRequest,
-    work::{Admitted, RUN, Work},
+    api::{RunCall, RunRequest},
+    work::{RUN, Work},
 };
 use rmcp::{
     ErrorData as McpError, RoleServer,
@@ -41,6 +41,24 @@ pub struct SimTasks {
 impl SimTasks {
     pub fn new(runtime: TaskRuntime, work: Arc<Work>) -> Self {
         Self { runtime, work }
+    }
+
+    async fn admit_legacy(
+        &self,
+        run: RunRequest,
+        caller: &Caller,
+    ) -> Result<serde_json::Value, McpError> {
+        self.work
+            .facts
+            .admit(run.expected_runtime.as_ref())
+            .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+        serde_json::to_value(
+            self.work
+                .admit(run, caller.client.clone())
+                .await
+                .map_err(admission_error)?,
+        )
+        .map_err(internal)
     }
 }
 
@@ -98,19 +116,26 @@ impl DurableTaskService for SimTasks {
             }
         }
         let pins = retention_pins(request.meta.as_ref())?;
-        let run: RunRequest = serde_json::from_value(serde_json::Value::Object(
+        let run: RunCall = serde_json::from_value(serde_json::Value::Object(
             request.arguments.unwrap_or_default(),
         ))
         .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
-        self.work
-            .facts
-            .admit(run.expected_runtime.as_ref())
-            .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
-        let admitted: Admitted = self
-            .work
-            .admit(run, caller.client.clone())
-            .await
-            .map_err(admission_error)?;
+        #[cfg(feature = "nexus")]
+        let admitted = match run.source {
+            crate::api::RunSource::Nexus(request) => {
+                let input =
+                    crate::nexus::admit(self.work.hub.clone(), caller.client.clone(), &request)
+                        .await
+                        .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+                serde_json::to_value(crate::nexus::Admitted {
+                    nexus: crate::nexus::AdmittedNexus { request, input },
+                })
+                .map_err(internal)?
+            }
+            crate::api::RunSource::Legacy(request) => self.admit_legacy(request, caller).await?,
+        };
+        #[cfg(not(feature = "nexus"))]
+        let admitted = self.admit_legacy(run, caller).await?;
         let created = self
             .runtime
             .create(CreateTask {
@@ -118,7 +143,7 @@ impl DurableTaskService for SimTasks {
                 owner: task_owner(&caller.identity)?,
                 server: self.runtime.server().clone(),
                 task_type: RUN,
-                request: serde_json::to_value(admitted).map_err(internal)?,
+                request: admitted,
                 recovery_class: RecoveryClass::InterruptedIndeterminate,
                 idempotency_key: None,
                 ttl_ms: None,

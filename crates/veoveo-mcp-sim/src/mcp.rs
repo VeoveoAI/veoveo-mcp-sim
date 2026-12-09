@@ -3,7 +3,7 @@ pub(crate) mod app;
 mod tasks;
 use crate::api::{
     InspectAssetsRequest, InspectRunRequest, InspectScenarioRequest, InspectTimelineRequest,
-    ListProjectsRequest, ListRunsRequest, RunCompleted, RunRequest, SimPermission, SimProvider,
+    ListProjectsRequest, ListRunsRequest, RunCall, RunCompleted, SimPermission, SimProvider,
     SimScope,
 };
 use rmcp::{
@@ -133,14 +133,34 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |_, request, context| async move { crate::history::inspect(request, context).await },
         )
-        .task::<RunRequest, _, _>(
-            "Run the selected finite simulation from exact caller-authorized project inputs as a Task. A from-scratch train_velocity definition omits controller inputs; ordinary motion and native policy episodes require an authorized controller and digest; native episode source bytes are verified under the Task before physics; virtual_tag requires two exact participant controller/evidence bindings. Retained reports are Artifact products; use native Task methods for progress and cancellation.",
+        .task::<RunCall, _, _>(
+            "Run a finite simulation as a Task. On the Nexus branch, scenarioUrl selects a caller-authorized HTTP(S) Rhai scenario. Legacy runs use the selected caller-authorized project inputs. A from-scratch train_velocity definition omits controller inputs; ordinary motion and native policy episodes require an authorized controller and digest; native episode source bytes are verified under the Task before physics; virtual_tag requires two exact participant controller/evidence bindings. Retained reports are Artifact products; use native Task methods for progress and cancellation.",
             RoutePolicy::permission(SimPermission::RunsRun).expect("simulation run permission"),
             |_, _, _: RequestContext<RoleServer>| async move {
                 Err::<Product<RunCompleted>, _>(ErrorData::missing_required_client_capability(ClientCapabilities::builder().enable_tasks().build()).into())
             },
         )
         ;
+    #[cfg(feature = "nexus")]
+    let routes = routes
+        .tool::<crate::api::vehicle::InspectVehicleRequest, _, _>(
+            "Read the descriptor of a vehicle module the caller can access. This does not instantiate a vehicle or allocate a GPU world.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
+            |domain, request, context| async move {
+                use veoveo_hub_sdk::hosting::ClientContext as _;
+                crate::nexus::inspect_model(domain.hub, context.client()?, &request.model_url)
+                    .await.map_err(|error| ErrorData::invalid_params(error.to_string(), None).into())
+            },
+        )
+        .tool::<crate::api::vehicle::ScenarioVehiclesRequest, _, _>(
+            "List the models and effective numeric properties in an explicit caller-readable scenario, before starting physics.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
+            |domain, request, context| async move {
+                use veoveo_hub_sdk::hosting::ClientContext as _;
+                crate::nexus::list_models(domain.hub, context.client()?, &request.scenario_url)
+                    .await.map_err(|error| ErrorData::invalid_params(error.to_string(), None).into())
+            },
+        );
     app::register(routes)
         .app_tools(
             &app::uri(),
@@ -151,7 +171,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 InspectRunRequest::TOOL,
                 InspectTimelineRequest::TOOL,
                 InspectAssetsRequest::TOOL,
-                RunRequest::TOOL,
+                RunCall::TOOL,
             ],
             &[UiVisibility::Model, UiVisibility::App],
         )

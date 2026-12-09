@@ -17,6 +17,90 @@ used to put an accepted semantic point on the worker presentation boundary;
 by retained snapshots and review, without requiring browser or server hosting.
 External Bioma package fixtures use an explicit test feature.
 
+## Bevy and Nexus delivery runs
+
+The selectable `bevy-nexus` branch serves the same `sim` service and
+`sim__run` Task entry point. A delivery run names an ordinary HTTP(S)
+`scenarioUrl`. Rust reads the bounded Rhai scenario and resolves its relative
+vehicle URL against the scenario response's final URL. The run needs no
+particular repository or package layout. A Hub URL can traverse Lore's
+repository links as the caller. Sim sends the caller's Hub credential only
+to the configured Hub origin and never follows redirects from that origin.
+Other URLs are read without credentials. OpenShell owns network reachability.
+Admission records the SHA-256 of each exact input. Task execution uses its own
+renewable caller authority and verifies the same bytes before starting physics.
+Reports carry source digests; they do not carry signed URLs or credentials.
+
+Rhai describes one to four vehicles in a shared world, gives each vehicle its
+route, and supplies the delivery condition and optional WGS84 frame.
+Its bounded UTF-8 entry points are `scenario()` and
+`delivered(distance_m, speed_mps, settled_ticks)`. A script's `fetch(url)`
+reads bounded UTF-8 setup data as the caller. Each successful input is recorded
+by digest. Fetching ends before the first tick. Each vehicle's separately
+published core WebAssembly module has its own interpreter instance. Authors can
+compile Rust for `wasm32-unknown-unknown` and serve the bytes wherever the
+caller can read them. The ground-vehicle ABI uses scalar exports, no host
+imports, and bounded memory, tables, stack and instruction fuel. Validation
+happens during admission before the Task starts. The required exports are:
+
+- `vehicle_abi_version()` returns 1 as an i32.
+- `vehicle_half_extent_m(axis)` returns the distance in metres from the
+  chassis centre to the face perpendicular to axis 0 (+X), 1 (+Y) or 2 (+Z).
+- `vehicle_mass_kg()` returns chassis mass in kilograms.
+- `vehicle_traction_n(tick, dt_s, distance_m, forward_mps, cruise_mps)`
+  returns the forward force in newtons. The chassis's forward is local −Z.
+- `vehicle_yaw_torque_nm(tick, dt_s, heading_error_rad, yaw_rad_s)`
+  returns torque in newton-metres around world +Y.
+
+Each tick is i32 and the remaining dynamic values are f32. The host rejects
+model outputs outside the supported per-mass effort limits. It passes the
+resulting wrench through Nexus's multibody force API. The free chassis has a
+rigidly attached cargo link and makes contact with a fixed ground collider.
+The model receives only the declared values. It owns no solver memory, file,
+network or Hub capability.
+
+Bevy's fixed schedule commands and steps Nexus, reads back poses and velocities,
+and checks arrival against those measurements. Physics uses a local metre
+frame, with east +X, up +Y and north −Z for a geographic scene. A viewer may
+consume the same recorded entity, tick and pose independently of the solver's
+schedule. A qualified delivery consumes an Axionomy cargo asset and produces a
+delivered asset. The run records the stable rover identifier, event, exact
+physics tick, native point and receipt. The native store atomically binds the event identity and
+measurement to the exchange. Reopening this store can return the original
+point and receipt. Reusing the identity with changed facts fails. Artifact retains the native history and
+portable recording alongside the report. A route that exhausts its physics
+budget without a valid arrival has no delivery receipt.
+
+### Model discovery and tuning
+
+A ground-vehicle module has exactly one `ai.veoveo.vehicle` WebAssembly custom
+section. Its UTF-8 JSON descriptor has `abiVersion: 1`, the model's name,
+version and description, the fixed ABI control and observation sets, and a
+list of properties. Model identity is the SHA-256 of the complete module.
+Names and versions are display data within the authorized package. The same
+name may occur in multiple packages.
+
+Properties have unique, author-chosen machine keys and integer ABI slots.
+A descriptor names each property's type, unit, access, default and inclusive
+bounds. ABI 1 supports finite f32 numeric properties. A scenario supplies
+overrides as `properties: [{key, value}]` on an individual vehicle. The host
+resolves keys through the descriptor and applies defaults and allowed
+overrides through `vehicle_set_property(slot, value)` before solving. The module must accept each
+setting and return the effective value through `vehicle_property(slot)`. For a
+read-only property the host verifies its declared default through the same
+getter and refuses a scenario override. A module with no properties needs
+neither function. See the ABI table for the shapes and physical units.
+
+Rhai setup can call `describe_vehicle(url)` to read the same descriptor
+projection exposed by `inspect_vehicle` and `list_scenario_vehicles`.
+Each lookup reads the explicit model or scenario as the current caller.
+Discovery validates the descriptor and required ABI export signatures without
+instantiating a vehicle, invoking guest code or allocating a GPU world. Discovery
+includes declared documentation. Optional `skill://` links point to existing
+Veoveo skills whose own content readers apply their grants. A model cannot
+create a global MCP tool, resource, skill, model listing or permission by
+declaring it.
+
 ## Authored simulation definitions
 
 An ordinary simulation definition is a project-owned UTF-8 Rhai expression in

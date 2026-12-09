@@ -1,0 +1,273 @@
+//! Bounded static model metadata, shared by Rhai, MCP and admission.
+use super::{fetch::Source, vehicle};
+use crate::api::vehicle::{
+    ModelDescriptor, NumericProperty, PropertyAccess, PropertyValue, VehicleControl, VehicleModel,
+    VehicleObservation,
+};
+use anyhow::{Context, Result, ensure};
+use rhai::{Array, Dynamic, Engine};
+use std::collections::{BTreeMap, BTreeSet};
+use wasmi::{Config, Engine as WasmEngine, ExternType, Module, ValType};
+
+const SECTION: &str = "ai.veoveo.vehicle";
+const MAX_DESCRIPTOR_BYTES: usize = 32 * 1024;
+pub(super) const MAX_PROPERTIES: usize = 32;
+
+pub(super) struct Compiled {
+    pub info: VehicleModel,
+    pub module: Module,
+}
+
+pub(super) fn compile(source: Source) -> Result<Compiled> {
+    let bytes = &source.bytes;
+    ensure!(
+        bytes.starts_with(b"\0asm") && bytes.len() <= vehicle::MAX_MODULE_BYTES,
+        "vehicle must be a bounded binary WebAssembly module"
+    );
+    let mut config = Config::default();
+    config
+        .consume_fuel(true)
+        .allow_start_fn(false)
+        .set_max_recursion_depth(32)
+        .set_max_stack_height(128 * 1024);
+    let engine = WasmEngine::new(&config);
+    let module = Module::new(&engine, bytes)?;
+    ensure!(
+        module.imports().next().is_none(),
+        "vehicle modules cannot import host functions or data"
+    );
+    let mut sections = module
+        .custom_sections()
+        .filter(|section| section.name() == SECTION);
+    let section = sections
+        .next()
+        .context("vehicle module is missing its descriptor")?;
+    ensure!(
+        section.data().len() <= MAX_DESCRIPTOR_BYTES && sections.next().is_none(),
+        "vehicle module must have one bounded descriptor"
+    );
+    let descriptor: ModelDescriptor = serde_json::from_slice(section.data())
+        .map_err(|_| anyhow::anyhow!("vehicle descriptor is malformed"))?;
+    check_descriptor(&descriptor, &module)?;
+    Ok(Compiled {
+        info: VehicleModel {
+            sha256: source.digest(),
+            descriptor,
+        },
+        module,
+    })
+}
+
+fn check_descriptor(descriptor: &ModelDescriptor, module: &Module) -> Result<()> {
+    use ValType::{F32, I32};
+    use VehicleControl::*;
+    use VehicleObservation::*;
+    ensure!(
+        descriptor.abi_version == 1,
+        "vehicle descriptor uses an unsupported ABI"
+    );
+    ensure!(
+        plain(&descriptor.name, 80)
+            && plain(&descriptor.version, 40)
+            && !descriptor.description.trim().is_empty()
+            && descriptor.description.len() <= 2048,
+        "invalid vehicle model name, version or description"
+    );
+    let controls = [TractionNewtons, YawTorqueNewtonMetres];
+    let observations = [
+        Tick,
+        StepSeconds,
+        DistanceMetres,
+        ForwardMetresPerSecond,
+        CruiseMetresPerSecond,
+        HeadingErrorRadians,
+        YawRadiansPerSecond,
+    ];
+    let exact = |actual: &[VehicleControl]| {
+        actual.len() == controls.len() && controls.iter().all(|control| actual.contains(control))
+    };
+    ensure!(
+        exact(&descriptor.controls)
+            && descriptor.observations.len() == observations.len()
+            && observations
+                .iter()
+                .all(|observation| descriptor.observations.contains(observation)),
+        "descriptor's controls or observations do not match vehicle ABI 1"
+    );
+    sig(module, "vehicle_abi_version", &[], I32)?;
+    sig(module, "vehicle_half_extent_m", &[I32], F32)?;
+    sig(module, "vehicle_mass_kg", &[], F32)?;
+    sig(
+        module,
+        "vehicle_traction_n",
+        &[I32, F32, F32, F32, F32],
+        F32,
+    )?;
+    sig(module, "vehicle_yaw_torque_nm", &[I32, F32, F32, F32], F32)?;
+    ensure!(
+        descriptor.properties.len() <= MAX_PROPERTIES,
+        "too many vehicle properties"
+    );
+    if !descriptor.properties.is_empty() {
+        sig(module, "vehicle_property", &[I32], F32)?;
+    }
+    if descriptor
+        .properties
+        .iter()
+        .any(|property| property.access == PropertyAccess::Tunable)
+    {
+        sig(module, "vehicle_set_property", &[I32, F32], I32)?;
+    }
+    let mut slots = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    for property in &descriptor.properties {
+        ensure!(
+            property.slot > 0
+                && property.slot <= i32::MAX as u32
+                && slots.insert(property.slot)
+                && !property.key.is_empty()
+                && property.key.len() <= 40
+                && property
+                    .key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+                && keys.insert(&property.key)
+                && plain(&property.name, 80)
+                && plain(&property.unit, 32)
+                && property.min.is_finite()
+                && property.max.is_finite()
+                && (property.min..=property.max).contains(&property.default),
+            "invalid vehicle property descriptor"
+        );
+    }
+    ensure!(
+        descriptor.documentation.len() <= 8
+            && descriptor.documentation.iter().all(|document| {
+                plain(&document.title, 80)
+                    && !document.markdown.trim().is_empty()
+                    && document.markdown.len() <= 8192
+            }),
+        "invalid model documentation"
+    );
+    ensure!(
+        descriptor.skills.len() <= 8
+            && descriptor.skills.iter().all(|uri| {
+                url::Url::parse(uri.as_str()).is_ok_and(|url| {
+                    url.scheme() == "skill"
+                        && url.host_str().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                })
+            }),
+        "declared skills must be ordinary skill resource addresses"
+    );
+    Ok(())
+}
+
+fn plain(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
+}
+
+fn sig(module: &Module, name: &str, params: &[ValType], result: ValType) -> Result<()> {
+    let Some(ExternType::Func(signature)) = module.get_export(name) else {
+        anyhow::bail!("vehicle is missing the required {name} export");
+    };
+    ensure!(
+        signature.params() == params && signature.results() == [result],
+        "vehicle export {name} has the wrong signature"
+    );
+    Ok(())
+}
+
+pub(super) fn effective(
+    descriptor: &ModelDescriptor,
+    requested: &[PropertyValue],
+) -> Result<Vec<PropertyValue>> {
+    ensure!(
+        requested.len() <= MAX_PROPERTIES,
+        "too many requested vehicle properties"
+    );
+    let mut overrides = BTreeMap::new();
+    for property in requested {
+        ensure!(
+            overrides.insert(&property.key, property.value).is_none(),
+            "duplicate vehicle property"
+        );
+    }
+    let mut result = Vec::with_capacity(descriptor.properties.len());
+    for property in &descriptor.properties {
+        let value = match overrides.remove(&property.key) {
+            Some(value) => {
+                ensure!(
+                    property.access == PropertyAccess::Tunable,
+                    "vehicle property {} is read-only",
+                    property.key
+                );
+                ensure!(
+                    (property.min..=property.max).contains(&value),
+                    "vehicle property {} is outside its declared bounds",
+                    property.key
+                );
+                value
+            }
+            None => property.default,
+        };
+        result.push(PropertyValue {
+            key: property.key.clone(),
+            value,
+        });
+    }
+    ensure!(
+        overrides.is_empty(),
+        "vehicle property is not declared by the model"
+    );
+    Ok(result)
+}
+
+pub(super) fn register(engine: &mut Engine) {
+    engine
+        .register_type_with_name::<VehicleModel>("VehicleModel")
+        .register_get("sha256", |model: &mut VehicleModel| {
+            model.sha256.as_str().to_owned()
+        })
+        .register_get("name", |model: &mut VehicleModel| {
+            model.descriptor.name.clone()
+        })
+        .register_get("version", |model: &mut VehicleModel| {
+            model.descriptor.version.clone()
+        })
+        .register_get("description", |model: &mut VehicleModel| {
+            model.descriptor.description.clone()
+        })
+        .register_get("properties", |model: &mut VehicleModel| {
+            model
+                .descriptor
+                .properties
+                .iter()
+                .cloned()
+                .map(Dynamic::from)
+                .collect::<Array>()
+        })
+        .register_type_with_name::<NumericProperty>("NumericProperty")
+        .register_get("key", |property: &mut NumericProperty| property.key.clone())
+        .register_get("name", |property: &mut NumericProperty| {
+            property.name.clone()
+        })
+        .register_get("unit", |property: &mut NumericProperty| {
+            property.unit.clone()
+        })
+        .register_get("min", |property: &mut NumericProperty| {
+            f64::from(property.min)
+        })
+        .register_get("max", |property: &mut NumericProperty| {
+            f64::from(property.max)
+        })
+        .register_get("default", |property: &mut NumericProperty| {
+            f64::from(property.default)
+        })
+        .register_get("tunable", |property: &mut NumericProperty| {
+            property.access == PropertyAccess::Tunable
+        });
+}

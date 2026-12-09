@@ -11,6 +11,13 @@ repository = "https://github.com/VeoveoAI/veoveo-mcp-sim"
 publish = false
 
 [workspace.dependencies]
+bevy_app = "=0.20.1"
+bevy_ecs = "=0.20.1"
+khal = { version = "0.4", features = ["webgpu"] }
+nexus3d = { git = "https://github.com/VeoveoAI/nexus", rev = "050715e927a9eda0dcde57d5f85582d05bf38a37", features = ["rbd"] }
+pollster = "0.4.0"
+wgpu = { version = "30", default-features = false }
+wasmi = { version = "=2.0.5", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"] }
 axum = "=0.8.9"
 base64 = "0.22.1"
 axionomy = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
@@ -54,3 +61,11 @@ all = { level = "warn", priority = -1 }
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+[patch.crates-io]
+khal = { git = "https://github.com/dimforge/khal", tag = "v0.4.0" }
+khal-derive = { git = "https://github.com/dimforge/khal", tag = "v0.4.0" }
+khal-std = { git = "https://github.com/dimforge/khal", tag = "v0.4.0" }
+khal-builder = { git = "https://github.com/dimforge/khal", tag = "v0.4.0" }
+vortx = { git = "https://github.com/dimforge/vortx", tag = "v0.5.0" }
+vortx-shaders = { git = "https://github.com/dimforge/vortx", tag = "v0.5.0" }

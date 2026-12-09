@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+nexus = ["server", "dep:bevy_app", "dep:bevy_ecs", "dep:khal", "dep:nexus3d", "dep:pollster", "dep:wasmi", "dep:wgpu"]
 default = ["engine"]
 engine = ["dep:rhai", "dep:axionomy", "dep:axionomy-engine", "dep:axionomy-store", "dep:axionomy-studio-api"]
 contract = ["dep:schemars", "dep:veoveo-hub-sdk", "veoveo-hub-sdk/contract", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "veoveo-mcp-artifact/contract"]
@@ -18,6 +19,13 @@ mission-fixtures = ["engine"]
 server = ["dep:axionomy-authoring", "dep:veoveo-mcp-repo", "veoveo-mcp-repo/contract", "dep:axum","dep:veoveo-mcp-thumb", "veoveo-mcp-thumb/contract", "dep:veoveo-mcp-usd", "veoveo-mcp-usd/contract", "dep:base64", "engine", "contract", "veoveo-hub-sdk/server", "veoveo-mcp-artifact/client", "dep:anyhow", "dep:clap", "dep:schemars", "dep:sha2", "dep:reqwest", "dep:rustix", "dep:secrecy", "dep:tokio", "dep:tokio-util", "dep:tracing", "dep:url", "dep:veoveo-hub-sdk", "dep:veoveo-task", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "dep:rmcp", "dep:tempfile"]
 
 [dependencies]
+bevy_app = { workspace = true, optional = true }
+bevy_ecs = { workspace = true, optional = true }
+khal = { workspace = true, optional = true }
+nexus3d = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+wasmi = { workspace = true, optional = true }
 veoveo-mcp-repo = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 veoveo-mcp-thumb = { workspace = true, optional = true }

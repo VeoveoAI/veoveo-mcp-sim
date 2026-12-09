@@ -25,6 +25,8 @@ pub(crate) const FINAL: &str = "report-final.json";
 pub(crate) const RECEIPT: &str = "report-artifact-id";
 pub(crate) const LOCK: &str = "report-publication.lock";
 pub(crate) const LOG: &str = "worker-diagnostic.txt";
+pub(crate) const NEXUS_RECORDING: &str = "nexus-recording.json";
+pub(crate) const NEXUS_RECORDING_LIMIT: usize = 16 * 1024 * 1024;
 const REPORT_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +228,10 @@ pub(crate) async fn ready(parent: &Path, task: TaskId) -> Result<Option<Value>> 
 }
 
 pub(crate) fn stopped(report: &Value) -> bool {
+    if report["backend"] == "nexus" {
+        return report["executionGateClosed"] == false && report["nexusStopped"] == true;
+    }
+
     if report["physical"].is_null()
         && crate::runs::retained_outcome(report) == Some("cancelled")
         && report["executionGateClosed"] == false
@@ -452,6 +458,13 @@ where
         // and idempotency on every retry, publishing the containing report last.
         for (field, kind, media, file, limit) in [
             (
+                "recording",
+                "recording",
+                "application/json",
+                NEXUS_RECORDING,
+                NEXUS_RECORDING_LIMIT,
+            ),
+            (
                 "checkpoint",
                 "checkpoint",
                 "application/octet-stream",
@@ -504,6 +517,7 @@ where
                                 &mut report,
                                 match field {
                                     "checkpoint" => "checkpoint publication failed",
+                                    "recording" => "recording publication failed",
                                     "video" => "video publication failed",
                                     _ => "frame-map publication failed",
                                 },
@@ -520,6 +534,7 @@ where
                         &mut report,
                         match field {
                             "checkpoint" => "frozen checkpoint unavailable",
+                            "recording" => "frozen recording unavailable",
                             "video" => "frozen video unavailable",
                             _ => "frozen frame map unavailable",
                         },

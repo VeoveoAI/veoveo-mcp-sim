@@ -1,0 +1,195 @@
+//! One native Axionomy transaction records an event, exchange and receipt.
+use anyhow::{Context, Result, ensure};
+use axionomy::{Quantity, basket, path, paths};
+use axionomy_store::{Checkpoints, Durability, Point, State, Store, StoreError, Target};
+use serde::Serialize;
+use std::path::Path;
+use veoveo_types::TaskId;
+
+pub(super) struct Ledger {
+    store: Store,
+    task: TaskId,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Delivery {
+    entity: String,
+    event: String,
+    tick: u32,
+    point: Point,
+    receipt: paths::Receipt,
+}
+
+impl Ledger {
+    pub fn open(
+        file: &Path,
+        task: TaskId,
+        entities: impl IntoIterator<Item = String>,
+    ) -> Result<Self> {
+        let store = Store::open(file)?;
+        let live = format!("runs/{task}/head").parse()?;
+        if store.read()?.reference(&live)?.is_none() {
+            let mut economy = paths::EconomyBuilder::new().rate(
+                path!("deliver"),
+                paths::Rate::new()
+                    .consume(path!("rover"), basket([(path!("cargo"), 1)]))
+                    .produce(path!("rover"), basket([(path!("delivered"), 1)])),
+            );
+            for entity in entities {
+                economy = economy.account(
+                    account(&entity)?,
+                    paths::Account::from(basket([(path!("cargo"), 1)])),
+                );
+            }
+            let state = State::new(economy.build()?);
+            let run = store.mint_run();
+            let first = Point { run, step: 0 };
+            let result = store
+                .transact(Durability::Immediate, move |txn| {
+                    txn.compare_and_set_ref(&live, None, Some(Target::Step(first)))?;
+                    txn.create_run::<paths::Paths>(
+                        run,
+                        None,
+                        0,
+                        &state.tree,
+                        Checkpoints::EveryStep,
+                    )?;
+                    txn.finish(first, None)
+                })
+                .wait();
+            match result {
+                Ok(()) | Err(StoreError::Moved { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(Self { store, task })
+    }
+
+    pub fn post(
+        &self,
+        entity: &str,
+        tick: u32,
+        pose_and_velocity: &impl Serialize,
+    ) -> Result<Delivery> {
+        let event = format!("delivery/{entity}");
+        let root = format!("runs/{}", self.task);
+        let key: axionomy_store::RefPath = format!("{root}/{event}").parse()?;
+        let fact_key = format!("{root}/{event}/observation").parse()?;
+        let live = format!("{root}/head").parse()?;
+        let facts = serde_json::to_vec(&(tick, pose_and_velocity))?;
+        loop {
+            let reader = self.store.read()?;
+            if let Some(Target::Step(point)) = reader.reference(&key)? {
+                ensure!(
+                    reader.definition(&fact_key)?.as_deref() == Some(facts.as_slice()),
+                    "delivery identity was already used for a different observation"
+                );
+                let before = Point {
+                    run: point.run,
+                    step: point.step.checked_sub(1).context("invalid receipt point")?,
+                };
+                let mut state = reader
+                    .state::<paths::Paths>(before)?
+                    .context("missing receipt predecessor")?;
+                let receipt = reader
+                    .replay(&mut state, point.run, before.step, point.step)?
+                    .pop()
+                    .context("missing delivery receipt")?;
+                return Ok(Delivery {
+                    entity: entity.to_owned(),
+                    event,
+                    tick,
+                    point,
+                    receipt,
+                });
+            }
+            let Some(Target::Step(from)) = reader.reference(&live)? else {
+                anyhow::bail!("delivery run is missing its native head");
+            };
+            let mut state = reader
+                .state::<paths::Paths>(from)?
+                .context("delivery head lacks its native state")?;
+            drop(reader);
+            let before = state.tree.clone();
+            let receipt = state.apply(
+                paths::Exchange::new(path!("deliver"), Quantity::new(1))
+                    .bind(path!("rover"), account(entity)?),
+            )?;
+            let run = self.store.mint_run();
+            let point = Point {
+                run,
+                step: from.step + 1,
+            };
+            let recorded = receipt.clone();
+            let (live, key, fact_key, facts) =
+                (live.clone(), key.clone(), fact_key.clone(), facts.clone());
+            let result = self
+                .store
+                .transact(Durability::Immediate, move |txn| {
+                    txn.compare_and_set_ref(
+                        &live,
+                        Some(Target::Step(from)),
+                        Some(Target::Step(point)),
+                    )?;
+                    txn.compare_and_set_ref(&key, None, Some(Target::Step(point)))?;
+                    txn.create_run::<paths::Paths>(
+                        run,
+                        Some(from),
+                        from.step,
+                        &before,
+                        Checkpoints::EveryStep,
+                    )?;
+                    txn.put_step(point, &recorded, Some(&state.tree))?;
+                    txn.define(&fact_key, Some(&facts))?;
+                    txn.finish(point, None)
+                })
+                .wait();
+            match result {
+                Ok(()) => {
+                    return Ok(Delivery {
+                        entity: entity.to_owned(),
+                        event,
+                        tick,
+                        point,
+                        receipt,
+                    });
+                }
+                Err(StoreError::Moved { .. }) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+fn account(entity: &str) -> Result<axionomy::AccountPath> {
+    Ok(format!("rover/{entity}").parse()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopening_returns_the_original_point_and_receipt_and_refuses_conflicting_facts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("delivery.redb");
+        let task = TaskId::new();
+        let original = {
+            let ledger = Ledger::open(&path, task, ["rover".into()]).unwrap();
+            ledger.post("rover", 42, &[1.0, 2.0, 3.0]).unwrap()
+        };
+        let ledger = Ledger::open(&path, task, ["rover".into()]).unwrap();
+        let retry = ledger.post("rover", 42, &[1.0, 2.0, 3.0]).unwrap();
+        assert_eq!(retry.point, original.point);
+        assert_eq!(
+            serde_json::to_vec(&retry.receipt).unwrap(),
+            serde_json::to_vec(&original.receipt).unwrap()
+        );
+        assert!(ledger.post("rover", 43, &[1.0, 2.0, 3.0]).is_err());
+        assert!(ledger.post("rover", 42, &[1.0, 2.0, 4.0]).is_err());
+        let reader = ledger.store.read().unwrap();
+        assert_eq!(reader.last_step(retry.point.run).unwrap(), Some(1));
+        reader.verify::<paths::Paths>(retry.point.run).unwrap();
+    }
+}
