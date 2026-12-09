@@ -1,9 +1,15 @@
 //! Fixed-step Bevy host. Nexus owns the integrated physical state.
 use super::{
-    GeographicAnchor, InputDigests, Loaded, Rover, Rules, Scenario,
+    InputDigests, Loaded, Rover, Rules, Scenario,
     ledger::{Delivery, Ledger},
+    live::{Command, Reply, RunLease, TICKS_PER_SECOND},
     vehicle,
 };
+use crate::api::live::{
+    AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame, ObservedVehicle,
+    PoseObservation,
+};
+use crate::api::replay::RECORDING_FORMAT;
 use anyhow::{Context, Result, ensure};
 use bevy_app::{App, FixedUpdate};
 use bevy_ecs::system::NonSendMut;
@@ -14,10 +20,14 @@ use nexus3d::{
     rbd::math::{Pose, Vec3},
 };
 use serde::Serialize;
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 use tokio_util::sync::CancellationToken;
 
-const DT_S: f32 = 1.0 / 60.0;
+const DT_S: f32 = 1.0 / TICKS_PER_SECOND as f32;
+const MAX_COMMANDS: usize = 128;
 const MAX_SETTLED_SPEED_MPS: f32 = 0.18;
 const GROUND_TOP_M: f32 = 0.0;
 const GRAVITY_MPS2: f32 = 9.81;
@@ -25,12 +35,15 @@ const GRAVITY_MPS2: f32 = 9.81;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Recording {
+    format: &'static str,
+    frame: &'static str,
     pub invocation: veoveo_types::TaskId,
     ticks_per_second: u32,
     pub input_digests: InputDigests,
     geographic_anchor: Option<GeographicAnchor>,
     vehicles: Vec<VehicleDescription>,
-    pub frames: Vec<Frame>,
+    pub frames: Vec<ObservationFrame>,
+    reroutes: Vec<AppliedReroute>,
     pub deliveries: Vec<Delivery>,
     pub mission_outcome: &'static str,
 }
@@ -44,34 +57,26 @@ struct VehicleDescription {
     mass_kg: f32,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Frame {
-    pub tick: u32,
-    poses: Vec<Observation>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Observation {
-    entity: String,
-    translation_m: [f32; 3],
-    rotation_xyzw: [f32; 4],
-    velocity_mps: [f32; 3],
-}
-
 pub(super) fn run(
     loaded: Loaded,
     task: veoveo_types::TaskId,
     store_path: &Path,
     stop: &CancellationToken,
+    live: Option<RunLease>,
 ) -> Result<Recording> {
-    let task_state = Simulation::new(loaded, task, store_path)?;
+    let mut task_state = Simulation::new(loaded, task, store_path)?;
+    task_state.live = live;
+    task_state.publish();
     let mut app = App::new();
     app.insert_non_send(task_state)
         .add_systems(FixedUpdate, step);
+    let period = Duration::from_secs_f64(1.0 / f64::from(TICKS_PER_SECOND));
     while !stop.is_cancelled() && !app.world().non_send::<Simulation>().finished() {
+        let started = Instant::now();
         app.world_mut().run_schedule(FixedUpdate);
+        if app.world().non_send::<Simulation>().live.is_some() {
+            std::thread::sleep(period.saturating_sub(started.elapsed()));
+        }
     }
     let mut state = app
         .world_mut()
@@ -107,6 +112,7 @@ struct Simulation {
     max_ticks: u32,
     tick: u32,
     error: Option<anyhow::Error>,
+    live: Option<RunLease>,
 }
 
 struct Vehicle {
@@ -119,7 +125,7 @@ struct Vehicle {
     velocity: Vec3,
     yaw_rate: f32,
     settled: u32,
-    delivered: bool,
+    delivered_tick: Option<u32>,
 }
 
 impl Simulation {
@@ -238,13 +244,15 @@ impl Simulation {
                     velocity: Vec3::ZERO,
                     yaw_rate: 0.0,
                     settled: 0,
-                    delivered: false,
+                    delivered_tick: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
         let recording = Recording {
+            format: RECORDING_FORMAT,
+            frame: NEXUS_FRAME,
             invocation: task,
-            ticks_per_second: 60,
+            ticks_per_second: TICKS_PER_SECOND,
             input_digests: digests,
             geographic_anchor,
             vehicles: active
@@ -257,6 +265,7 @@ impl Simulation {
                 .collect(),
             frames: vec![frame(0, &active)],
             deliveries: Vec::with_capacity(active.len()),
+            reroutes: Vec::new(),
             mission_outcome: "running",
         };
         let ledger = Ledger::open(
@@ -275,6 +284,7 @@ impl Simulation {
             max_ticks,
             tick: 0,
             error: None,
+            live: None,
         })
     }
 
@@ -285,6 +295,11 @@ impl Simulation {
     }
 
     fn tick(&mut self) -> Result<()> {
+        let command = self
+            .live
+            .as_mut()
+            .and_then(|live| live.commands.try_recv().ok());
+        let applied = command.and_then(|command| self.begin_reroute(command));
         let rbd = self
             .state
             .rbd
@@ -311,7 +326,7 @@ impl Simulation {
                 .get(vehicle.slot)
                 .context("Nexus omitted a rover pose")?;
             vehicle.observe(pose)?;
-            if vehicle.delivered || !vehicle.may_deliver(&self.rules)? {
+            if vehicle.delivered_tick.is_some() || !vehicle.may_deliver(&self.rules)? {
                 continue;
             }
             let observation = observe(vehicle);
@@ -320,10 +335,92 @@ impl Simulation {
                 self.tick,
                 &observation,
             )?);
-            vehicle.delivered = true;
+            vehicle.delivered_tick = Some(self.tick);
         }
         self.recording.frames.push(frame(self.tick, &self.vehicles));
+        self.publish();
+        if let Some((applied, reply)) = applied {
+            self.recording.reroutes.push(applied.clone());
+            let _ = reply.send(Ok(applied));
+        }
         Ok(())
+    }
+
+    fn begin_reroute(&mut self, command: Command) -> Option<(AppliedReroute, Reply)> {
+        let Command { request, reply } = command;
+        if reply.is_closed() {
+            return None;
+        }
+        if let Some(previous) = self
+            .recording
+            .reroutes
+            .iter()
+            .find(|entry| entry.command_id == request.command_id)
+        {
+            let outcome = if previous.entity == request.entity
+                && previous.destination_xz_m == request.destination_xz_m
+            {
+                Ok(previous.clone())
+            } else {
+                Err("the command ID already names a different reroute")
+            };
+            let _ = reply.send(outcome);
+            return None;
+        }
+        if self.recording.reroutes.len() == MAX_COMMANDS {
+            let _ = reply.send(Err("the simulation run has reached its reroute limit"));
+            return None;
+        }
+        let Some(vehicle) = self
+            .vehicles
+            .iter_mut()
+            .find(|vehicle| vehicle.rover.entity == request.entity)
+        else {
+            let _ = reply.send(Err("unknown rover"));
+            return None;
+        };
+        if vehicle.delivered_tick.is_some() {
+            let _ = reply.send(Err("the rover has already delivered"));
+            return None;
+        }
+        vehicle.rover.destination_xz_m = request.destination_xz_m;
+        vehicle.settled = 0;
+        Some((
+            AppliedReroute {
+                run: request.run,
+                command_id: request.command_id,
+                entity: request.entity,
+                destination_xz_m: request.destination_xz_m,
+                effective_tick: self.tick + 1,
+            },
+            reply,
+        ))
+    }
+
+    fn publish(&self) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let vehicles = self
+            .vehicles
+            .iter()
+            .map(|vehicle| ObservedVehicle {
+                entity: vehicle.rover.entity.clone(),
+                half_extents_m: vehicle.model.half_extents,
+                start_xz_m: vehicle.rover.start_xz_m,
+                destination_xz_m: vehicle.rover.destination_xz_m,
+                delivered_tick: vehicle.delivered_tick,
+            })
+            .collect();
+        live.publish(
+            self.recording.geographic_anchor.clone(),
+            vehicles,
+            self.recording
+                .frames
+                .last()
+                .expect("initial physics frame")
+                .clone(),
+        );
     }
 }
 
@@ -340,7 +437,7 @@ impl Vehicle {
     }
 
     fn effort(&mut self, tick: u32) -> Result<(Vec3, Vec3)> {
-        if self.delivered || !self.grounded() {
+        if self.delivered_tick.is_some() || !self.grounded() {
             return Ok((Vec3::ZERO, Vec3::ZERO));
         }
         let distance_m = self.distance();
@@ -409,15 +506,15 @@ fn angle_delta(target: f32, current: f32) -> f32 {
     diff.sin().atan2(diff.cos())
 }
 
-fn frame(tick: u32, vehicles: &[Vehicle]) -> Frame {
-    Frame {
+fn frame(tick: u32, vehicles: &[Vehicle]) -> ObservationFrame {
+    ObservationFrame {
         tick,
         poses: vehicles.iter().map(observe).collect(),
     }
 }
 
-fn observe(vehicle: &Vehicle) -> Observation {
-    Observation {
+fn observe(vehicle: &Vehicle) -> PoseObservation {
+    PoseObservation {
         entity: vehicle.rover.entity.clone(),
         translation_m: vehicle.pose.translation.to_array(),
         rotation_xyzw: vehicle.pose.rotation.to_array(),

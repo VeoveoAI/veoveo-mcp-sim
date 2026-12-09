@@ -77,6 +77,50 @@ point and receipt. Reusing the identity with changed facts fails. Artifact retai
 portable recording alongside the report. A route that exhausts its physics
 budget without a valid arrival has no delivery receipt.
 
+### Live observations and control
+
+For a Nexus Task, `tasks/get` supplies the live resource in
+`_meta["ai.veoveo/sim-live"]`. `sim://runs/{task}/observations` carries the
+run, metre frame, geographic anchor if present, current routes and up to 120
+consecutive sampled ticks. A viewer can join at the newest sample. A recorder
+can compare the inclusive first and last tick with prior reads to identify
+missing samples. Artifact retains the full recording. The live resource is
+private with no cache lifetime. A subscription signals when to read again.
+
+Reads and subscriptions require `sim.runs.read`, and route control requires
+`sim.runs.control`. Sim checks the native Task owner, data labels, profile and
+deployment on every operation. A different selected deployment cannot read or
+control the Task. Waiting and stopped Tasks have an empty live window.
+
+`reroute_vehicle` puts a command in a bounded run-owned inbox. The solver
+accepts a command before a fixed step and replies after observing that step
+with the effective tick. The command is retained with the poses. A reroute
+resets the rover's settled counter. A delivered rover stays settled. An
+identical command ID can recover its receipt while the run is active.
+Closing a run resolves pending calls. A live run advances at up to its
+nominal tick rate independently of viewer playback and camera controls.
+
+Two Nexus jobs can advance independently under the default per-process limit.
+Each has its own physics state, guests, observations, inbox, native Task
+cancellation and Axionomy history. The legacy worker has a separate gate.
+
+### Pose recording and replay
+
+The Nexus pose attachment uses format
+`https://veoveo.ai/formats/simulation-recording` and names the run and its
+fixed metre frame. It records the original routes, measured chassis poses,
+applied reroutes and delivery receipts. Tick zero is the initial observation.
+`api::replay` validates this format and exposes common posed entities, routes
+at a selected tick and delivery events to consumers. It requires no solver.
+
+The optional `nexus-replay` Bevy desktop program opens the caller's downloaded
+recording in local metres. Its paused, playing and seek states control only
+the displayed tick. It draws the recorded chassis dimensions, routes and
+endpoints and reports the original delivery tick. Geographic consumers use
+Earth's geographic anchor and floating-origin placement with the same pose
+recording. The viewer's authorization for any downloaded data is the source's
+existing Artifact grant.
+
 ### Model discovery and tuning
 
 A ground-vehicle module has exactly one `ai.veoveo.vehicle` WebAssembly custom

@@ -64,6 +64,10 @@ pub struct Work {
     pub facts: Option<Arc<RuntimeFacts>>,
     /// Per-process bounded prototype execution, not a new placement scheduler.
     pub gpu: Arc<Semaphore>,
+    #[cfg(feature = "nexus")]
+    pub nexus_gpu: Arc<Semaphore>,
+    #[cfg(feature = "nexus")]
+    pub(crate) live: Arc<crate::nexus::live::LiveRuns>,
 }
 
 impl Work {

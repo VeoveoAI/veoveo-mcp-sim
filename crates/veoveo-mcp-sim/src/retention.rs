@@ -26,7 +26,7 @@ pub(crate) const RECEIPT: &str = "report-artifact-id";
 pub(crate) const LOCK: &str = "report-publication.lock";
 pub(crate) const LOG: &str = "worker-diagnostic.txt";
 pub(crate) const NEXUS_RECORDING: &str = "nexus-recording.json";
-pub(crate) const NEXUS_RECORDING_LIMIT: usize = 16 * 1024 * 1024;
+pub(crate) const NEXUS_RECORDING_LIMIT: usize = crate::api::replay::MAX_RECORDING_BYTES;
 const REPORT_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,0 +1,349 @@
+//! Run-owned observations and command inboxes, exposed only after native Task admission.
+use crate::{
+    api::{SimPermission, live::*},
+    work::RUN,
+};
+use rmcp::{ErrorData, RoleServer, service::RequestContext};
+use std::{
+    collections::{BTreeMap, VecDeque, btree_map::Entry},
+    future::poll_fn,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{mpsc, oneshot};
+use veoveo_hub_sdk::{
+    SubscriptionHub,
+    durable_tasks::{TaskContext, authorized_snapshot, task_owner},
+    hosting::{ResourceSubscriptions, RoutePolicy, hub_identity},
+};
+use veoveo_task::{TaskRuntime, TaskSnapshot, TaskStatus};
+use veoveo_types::{ResourceAddress, TaskId};
+
+const WINDOW: usize = 120;
+const INBOX: usize = 16;
+pub(super) const TICKS_PER_SECOND: u32 = 60;
+
+#[derive(Default)]
+pub(crate) struct LiveRuns {
+    active: Mutex<BTreeMap<TaskId, ActiveRun>>,
+    updates: SubscriptionHub,
+}
+
+#[derive(Clone)]
+struct ActiveRun {
+    commands: mpsc::Sender<Command>,
+    window: Arc<Mutex<Window>>,
+}
+
+#[derive(Default)]
+struct Window {
+    frames: VecDeque<ObservationFrame>,
+    vehicles: Vec<ObservedVehicle>,
+    anchor: Option<GeographicAnchor>,
+}
+
+impl Window {
+    fn push(&mut self, frame: ObservationFrame) {
+        if self.frames.len() == WINDOW {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(frame);
+    }
+}
+
+pub(super) type Reply = oneshot::Sender<Result<AppliedReroute, &'static str>>;
+pub(super) struct Command {
+    pub request: RerouteVehicle,
+    pub reply: Reply,
+}
+
+pub(super) struct RunLease {
+    runs: Arc<LiveRuns>,
+    run: TaskId,
+    window: Arc<Mutex<Window>>,
+    pub commands: mpsc::Receiver<Command>,
+}
+
+impl LiveRuns {
+    pub(super) fn start(self: &Arc<Self>, run: TaskId) -> anyhow::Result<RunLease> {
+        let mut active = self.active.lock().expect("live runs");
+        let Entry::Vacant(entry) = active.entry(run) else {
+            anyhow::bail!("this simulation Task already has a running world");
+        };
+        let (send, commands) = mpsc::channel(INBOX);
+        let window = Arc::new(Mutex::new(Window::default()));
+        entry.insert(ActiveRun {
+            commands: send,
+            window: window.clone(),
+        });
+        Ok(RunLease {
+            runs: self.clone(),
+            run,
+            window,
+            commands,
+        })
+    }
+
+    pub(super) fn watch_completion(self: &Arc<Self>, ctx: &TaskContext, limit: Duration) {
+        let query = ctx.runtime().for_owner(&ctx.task().owner).of_type(RUN);
+        let task = ctx.task_id();
+        let runs = self.clone();
+        tokio::spawn(async move {
+            let watch = async {
+                let mut subscription = query.subscribe(&[task]).await?;
+                if !subscription.accepted_task_ids.contains(&task) {
+                    return Ok::<_, veoveo_task::TaskError>(());
+                }
+                while let Some(next) =
+                    poll_fn(|cx| subscription.updates.as_mut().poll_next(cx)).await
+                {
+                    if next?.is_terminal() {
+                        runs.changed(task);
+                        break;
+                    }
+                }
+                Ok(())
+            };
+            if !matches!(tokio::time::timeout(limit, watch).await, Ok(Ok(()))) {
+                tracing::warn!(%task, "simulation task observation ended without terminal notification");
+            }
+        });
+    }
+
+    fn active(&self, run: TaskId) -> Option<ActiveRun> {
+        self.active.lock().expect("live runs").get(&run).cloned()
+    }
+
+    pub(super) async fn enqueue(
+        &self,
+        request: RerouteVehicle,
+    ) -> Result<AppliedReroute, ErrorData> {
+        let active = self
+            .active(request.run)
+            .ok_or_else(|| refused("the run is not advancing"))?;
+        let (reply, wait) = oneshot::channel();
+        active
+            .commands
+            .try_send(Command { request, reply })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => refused("the run command queue is full"),
+                mpsc::error::TrySendError::Closed(_) => refused("the simulation run has stopped"),
+            })?;
+        wait.await
+            .map_err(|_| refused("the run stopped before the solver confirmed the command"))?
+            .map_err(refused)
+    }
+
+    #[cfg(test)]
+    pub(super) fn window_ticks(&self, run: TaskId) -> Option<(u32, u32)> {
+        let active = self.active(run)?;
+        let window = active.window.lock().expect("live observation window");
+        Some((window.frames.front()?.tick, window.frames.back()?.tick))
+    }
+
+    pub(crate) fn changed(&self, run: TaskId) {
+        let uri = LiveResource::Observations(run)
+            .to_uri()
+            .expect("typed live resource");
+        pollster::block_on(self.updates.notify_resource_updated(uri.to_string()));
+    }
+}
+
+impl RunLease {
+    pub(super) fn publish(
+        &self,
+        anchor: Option<GeographicAnchor>,
+        vehicles: Vec<ObservedVehicle>,
+        frame: ObservationFrame,
+    ) {
+        let mut window = self.window.lock().expect("live observation window");
+        window.anchor = anchor;
+        window.vehicles = vehicles;
+        window.push(frame);
+        drop(window);
+        self.runs.changed(self.run);
+    }
+}
+
+impl Drop for RunLease {
+    fn drop(&mut self) {
+        self.runs
+            .active
+            .lock()
+            .expect("live runs")
+            .remove(&self.run);
+        self.commands.close();
+        self.runs.changed(self.run);
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct LiveRoutes {
+    runtime: TaskRuntime,
+    runs: Arc<LiveRuns>,
+}
+
+impl LiveRoutes {
+    pub(crate) fn new(runtime: TaskRuntime, runs: Arc<LiveRuns>) -> Self {
+        Self { runtime, runs }
+    }
+
+    async fn authorize_run(
+        &self,
+        run: TaskId,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<TaskSnapshot, ErrorData> {
+        let identity = hub_identity(context)?;
+        let owner = task_owner(&identity)?;
+        let query = self.runtime.for_owner(&owner).of_type(RUN);
+        let task = authorized_snapshot(&query, &run.to_string()).await?;
+        if task.server != *self.runtime.server()
+            || task.deployment != self.runtime.deployment()
+            || task.request.get("nexus").is_none()
+        {
+            return Err(ErrorData::resource_not_found(
+                "unknown simulation run",
+                None,
+            ));
+        }
+        Ok(task)
+    }
+
+    pub(crate) async fn read(
+        &self,
+        run: TaskId,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<RunObservations, ErrorData> {
+        let task = self.authorize_run(run, context).await?;
+        let mut view = RunObservations {
+            run,
+            frame: NEXUS_FRAME.to_owned(),
+            state: if task.is_terminal() {
+                ObservationState::Stopped
+            } else {
+                ObservationState::Waiting
+            },
+            ticks_per_second: TICKS_PER_SECOND,
+            geographic_anchor: None,
+            vehicles: Vec::new(),
+            first_tick: None,
+            last_tick: None,
+            frames: Vec::new(),
+        };
+        if !task.is_terminal()
+            && let Some(active) = self.runs.active(run)
+        {
+            let current = active.window.lock().expect("live observation window");
+            if let Some(latest) = current.frames.back() {
+                view.state = ObservationState::Advancing;
+                view.first_tick = current.frames.front().map(|frame| frame.tick);
+                view.last_tick = Some(latest.tick);
+                view.geographic_anchor = current.anchor.clone();
+                view.vehicles = current.vehicles.clone();
+                view.frames = current.frames.iter().cloned().collect();
+            }
+        }
+        Ok(view)
+    }
+
+    pub(crate) async fn reroute(
+        &self,
+        request: RerouteVehicle,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<AppliedReroute, ErrorData> {
+        let run = request.run;
+        let task = self.authorize_run(run, context).await?;
+        if task.is_terminal() || task.status == TaskStatus::CancelRequested {
+            return Err(refused("the simulation run has stopped or is stopping"));
+        }
+        if !request.destination_xz_m.into_iter().all(super::in_arena) {
+            return Err(refused("the destination is outside the simulation arena"));
+        }
+        self.runs.enqueue(request).await
+    }
+}
+
+fn refused(reason: &'static str) -> ErrorData {
+    ErrorData::invalid_request(reason, None)
+}
+
+impl ResourceSubscriptions for LiveRoutes {
+    type Address = LiveResource;
+
+    async fn authorize(
+        &self,
+        addresses: Vec<LiveResource>,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        RoutePolicy::permission(SimPermission::RunsRead)
+            .expect("runs read permission")
+            .check(context)?;
+        for LiveResource::Observations(run) in addresses {
+            self.authorize_run(run, context).await?;
+        }
+        Ok(())
+    }
+
+    fn hub(&self) -> &SubscriptionHub {
+        &self.runs.updates
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn duplicate_start_preserves_the_original_run_and_end_resolves_queued_callers() {
+        let runs = Arc::new(LiveRuns::default());
+        let run = TaskId::new();
+        let lease = runs.start(run).unwrap();
+        assert!(runs.start(run).is_err());
+        lease.publish(
+            None,
+            Vec::new(),
+            ObservationFrame {
+                tick: 0,
+                poses: Vec::new(),
+            },
+        );
+        assert_eq!(runs.window_ticks(run), Some((0, 0)));
+        let submission = runs.enqueue(RerouteVehicle {
+            run,
+            command_id: uuid::Uuid::new_v4(),
+            entity: "rover".to_owned(),
+            destination_xz_m: [1.0, 2.0],
+        });
+        let mut submission = std::pin::pin!(submission);
+        assert!(
+            poll_fn(|cx| std::task::Poll::Ready(submission.as_mut().poll(cx).is_pending())).await
+        );
+        assert_eq!(lease.commands.len(), 1);
+        drop(lease);
+        let error = submission.await.unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("stopped before the solver confirmed")
+        );
+        assert_eq!(runs.window_ticks(run), None);
+    }
+
+    #[test]
+    fn live_window_names_the_earliest_and_latest_held_tick_after_eviction() {
+        let runs = Arc::new(LiveRuns::default());
+        let run = TaskId::new();
+        let lease = runs.start(run).unwrap();
+        for tick in 0..200 {
+            lease.publish(
+                None,
+                Vec::new(),
+                ObservationFrame {
+                    tick,
+                    poses: Vec::new(),
+                },
+            );
+        }
+        assert_eq!(runs.window_ticks(run), Some((80, 199)));
+    }
+}

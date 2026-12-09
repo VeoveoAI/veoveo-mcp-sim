@@ -1,4 +1,6 @@
 //! Hosted run contract. Source and execution identities remain distinct.
+pub mod live;
+pub mod replay;
 #[cfg(feature = "nexus")]
 pub mod vehicle;
 
@@ -467,6 +469,8 @@ pub enum SimPermission {
     RunsRead,
     #[vocabulary(rename = "sim.runs.run")]
     RunsRun,
+    #[vocabulary(rename = "sim.runs.control")]
+    RunsControl,
 }
 impl SimPermission {
     pub fn name(self) -> PermissionName {
@@ -480,7 +484,7 @@ impl PermissionDefinition for SimPermission {
     fn access(self) -> Access {
         match self {
             Self::RunsRead => Access::Read,
-            Self::RunsRun => Access::Write,
+            Self::RunsRun | Self::RunsControl => Access::Write,
         }
     }
     fn risks(self) -> &'static [Risk] {

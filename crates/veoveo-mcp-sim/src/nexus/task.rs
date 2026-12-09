@@ -47,7 +47,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     let permit = loop {
         ctx.checkpoint().await?;
         tokio::select! {
-            permit = work.gpu.clone().acquire_owned() => break permit.map_err(|_| ExecutionUnavailable)?,
+            permit = work.nexus_gpu.clone().acquire_owned() => break permit.map_err(|_| ExecutionUnavailable)?,
             () = tokio::time::sleep(Duration::from_millis(250)) => {},
         }
     };
@@ -77,10 +77,17 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
             }
         })
     };
+    work.live
+        .watch_completion(&ctx, work.program.wall_timeout + Duration::from_secs(180));
     let result = {
         let store_path = store_path.clone();
         let stop = stop.clone();
-        tokio::task::spawn_blocking(move || physics::run(verified, task, &store_path, &stop)).await
+        let live = work.live.clone();
+        tokio::task::spawn_blocking(move || {
+            let lease = live.start(task)?;
+            physics::run(verified, task, &store_path, &stop, Some(lease))
+        })
+        .await
     };
     monitor_end.cancel();
     monitor.await?;

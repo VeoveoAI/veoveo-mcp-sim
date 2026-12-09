@@ -11,6 +11,7 @@ repository = "https://github.com/VeoveoAI/veoveo-mcp-sim"
 publish = false
 
 [workspace.dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = ["default_app", "bevy_winit", "bevy_pbr", "bevy_gizmos_render", "bevy_ui_render", "default_font", "x11"] }
 bevy_app = "=0.20.1"
 bevy_ecs = "=0.20.1"
 khal = { version = "0.4", features = ["webgpu"] }

@@ -60,6 +60,10 @@ pub(super) struct Args {
     #[cfg(feature = "nexus")]
     #[arg(long, env = "VEOVEO_SIM_NEXUS_ONLY", default_value_t = false)]
     pub nexus_only: bool,
+    /// Maximum simultaneous Nexus worlds in this process.
+    #[cfg(feature = "nexus")]
+    #[arg(long, env = "VEOVEO_SIM_NEXUS_GPU_JOBS", default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=4))]
+    pub nexus_gpu_jobs: u8,
     #[arg(
         long,
         env = "VEOVEO_SIM_PYTHON",

@@ -110,8 +110,14 @@ async fn serve(
         root: args.runs_directory.clone(),
         facts,
         gpu: Arc::new(tokio::sync::Semaphore::new(1)),
+        #[cfg(feature = "nexus")]
+        nexus_gpu: Arc::new(tokio::sync::Semaphore::new(args.nexus_gpu_jobs.into())),
+        #[cfg(feature = "nexus")]
+        live: Arc::default(),
     });
     let tasks = SimTasks::new(runtime.clone(), work.clone());
+    #[cfg(feature = "nexus")]
+    let live = crate::nexus::live::LiveRoutes::new(runtime.clone(), work.live.clone());
     let stop = CancellationToken::new();
     let mut working = {
         let stop = stop.clone();
@@ -131,6 +137,8 @@ async fn serve(
             .app_origin()
             .map(|origin| origin.as_str().to_owned()),
     );
+    #[cfg(feature = "nexus")]
+    let domain = domain.with_live(live.clone());
     let playback = crate::playback::routes(
         args.hub_issuer.clone().context("Hub issuer is required")?,
         http.clone(),
@@ -140,7 +148,11 @@ async fn serve(
         .allowed_hosts(args.allowed_hosts.iter().cloned())
         .internal_trust(registration.access_tokens(), http)?
         .handler(move || {
-            Hosted::new(domain.clone()).with_tasks(DurableTasks::tasks_only(tasks.clone()))
+            #[cfg(feature = "nexus")]
+            let task_support = DurableTasks::with_resources(tasks.clone(), live.clone());
+            #[cfg(not(feature = "nexus"))]
+            let task_support = DurableTasks::tasks_only(tasks.clone());
+            Hosted::new(domain.clone()).with_tasks(task_support)
         })
         .calls(calls)
         .app_origin(registration.app_origin().cloned())

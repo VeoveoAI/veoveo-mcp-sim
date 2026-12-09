@@ -1,6 +1,7 @@
 //! Caller-authorized Nexus scenarios and per-vehicle WebAssembly.
 mod fetch;
 mod ledger;
+pub(crate) mod live;
 mod model;
 mod physics;
 mod task;
@@ -9,6 +10,7 @@ mod vehicle;
 
 use crate::api::{
     Digest, NexusRunRequest,
+    live::GeographicAnchor,
     vehicle::{PropertyValue, ScenarioVehicle, ScenarioVehicles, VehicleModel},
 };
 use anyhow::{Result, bail, ensure};
@@ -33,14 +35,6 @@ pub(crate) struct InputDigests {
     scenario: Digest,
     vehicles: Vec<Digest>,
     setup_data: Vec<Digest>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct GeographicAnchor {
-    latitude: f64,
-    longitude: f64,
-    ellipsoid_height_m: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,6 +90,10 @@ impl Scenario {
     }
 }
 
+fn in_arena(value: f32) -> bool {
+    (-100.0..=100.0).contains(&value)
+}
+
 impl Rover {
     fn validate(&self) -> Result<()> {
         ensure!(
@@ -110,7 +108,7 @@ impl Rover {
             self.start_xz_m
                 .into_iter()
                 .chain(self.destination_xz_m)
-                .all(|value| (-100.0..=100.0).contains(&value)),
+                .all(in_arena),
             "route coordinates must be within 100 metres of the origin"
         );
         ensure!(
@@ -401,9 +399,10 @@ async fn verify(
 #[cfg(test)]
 mod gpu_integration {
     use super::*;
+    use crate::api::live::RerouteVehicle;
     use axum::{Router, response::IntoResponse, routing::get};
     use serde_json::Value;
-    use std::net::Ipv4Addr;
+    use std::{net::Ipv4Addr, time::Duration};
     use tokio_util::sync::CancellationToken;
     use veoveo_hub_sdk::client::StaticBearer;
     use veoveo_types::TaskId;
@@ -422,6 +421,10 @@ mod gpu_integration {
         .unwrap();
         let source = include_str!("../../../../examples/nexus-delivery/delivery.rhai");
         let too_short = source.replace("maxTicks: 900", "maxTicks: 1");
+        let long = source.replace("maxTicks: 900", "maxTicks: 3600").replace(
+            "distance_m <= 0.7 && speed_mps <= 0.18 && settled_ticks >= 12",
+            "false",
+        );
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -434,6 +437,13 @@ mod gpu_integration {
                         "/short.rhai",
                         get(move || {
                             let body = too_short.clone();
+                            async move { body }
+                        }),
+                    )
+                    .route(
+                        "/long.rhai",
+                        get(move || {
+                            let body = long.clone();
                             async move { body }
                         }),
                     )
@@ -466,12 +476,25 @@ mod gpu_integration {
                 .unwrap();
             let store = directory.path().join(format!("{name}.redb"));
             let recording = tokio::task::spawn_blocking(move || {
-                physics::run(loaded, TaskId::new(), &store, &CancellationToken::new())
+                physics::run(
+                    loaded,
+                    TaskId::new(),
+                    &store,
+                    &CancellationToken::new(),
+                    None,
+                )
             })
             .await
             .unwrap()
             .unwrap();
-            serde_json::to_value(recording).unwrap()
+            let bytes = serde_json::to_vec(&recording).unwrap();
+            let replay = crate::api::replay::Replay::read(&bytes).unwrap();
+            assert_eq!(replay.last_tick(), recording.frames.last().unwrap().tick);
+            if let Some(path) = std::env::var_os("VEOVEO_NEXUS_TEST_RECORDING_DIRECTORY") {
+                let path = std::path::PathBuf::from(path).join(format!("{name}.json"));
+                tokio::fs::write(path, &bytes).await.unwrap();
+            }
+            serde_json::from_slice::<Value>(&bytes).unwrap()
         };
         let completed = run("delivery").await;
         assert_eq!(completed["missionOutcome"], "completed");
@@ -498,6 +521,102 @@ mod gpu_integration {
         assert_eq!(miss["missionOutcome"], "failed");
         assert_eq!(miss["frames"].as_array().unwrap().len(), 2);
         assert!(miss["deliveries"].as_array().unwrap().is_empty());
+        eprintln!(
+            "delivery run {} measured {} frames; x positions at tick 60 are {east:.6} m and {west:.6} m; delivery ticks {} and {}",
+            completed["invocation"],
+            frames.len(),
+            deliveries[0]["tick"],
+            deliveries[1]["tick"]
+        );
+        tokio::time::timeout(
+            Duration::from_secs(180),
+            overlapping_worlds(&origin, hub, caller, directory.path()),
+        )
+        .await
+        .unwrap();
         publisher.abort();
+    }
+
+    async fn overlapping_worlds(
+        origin: &str,
+        hub: url::Url,
+        caller: HubClient,
+        directory: &std::path::Path,
+    ) {
+        let request = NexusRunRequest {
+            scenario_url: format!("{origin}/long.rhai"),
+        };
+        let input = admit(hub.clone(), caller.clone(), &request).await.unwrap();
+        let (left, right) = tokio::join!(
+            verify(hub.clone(), caller.clone(), &request, &input),
+            verify(hub, caller, &request, &input),
+        );
+        let runs = Arc::new(live::LiveRuns::default());
+        let a = TaskId::new();
+        let b = TaskId::new();
+        let stop_a = CancellationToken::new();
+        let stop_b = CancellationToken::new();
+        let launch = |run, loaded, stop: CancellationToken| {
+            let lease = runs.start(run).unwrap();
+            let path = directory.join(format!("{run}.redb"));
+            tokio::task::spawn_blocking(move || {
+                physics::run(loaded, run, &path, &stop, Some(lease))
+            })
+        };
+        let left = launch(a, left.unwrap(), stop_a.clone());
+        let right = launch(b, right.unwrap(), stop_b.clone());
+        let (overlap_a, overlap_b) = loop {
+            assert!(
+                !left.is_finished() && !right.is_finished(),
+                "both runs must stay active"
+            );
+            if let Some((_, a_tick)) = runs.window_ticks(a)
+                && let Some((_, b_tick)) = runs.window_ticks(b)
+                && a_tick >= 10
+                && b_tick >= 10
+            {
+                break (a_tick, b_tick);
+            }
+            tokio::time::sleep(Duration::from_millis(16)).await;
+        };
+        let request = RerouteVehicle {
+            run: a,
+            command_id: uuid::Uuid::new_v4(),
+            entity: "rover-east".to_owned(),
+            destination_xz_m: [30.0, -1.5],
+        };
+        let receipt = runs.enqueue(request.clone()).await.unwrap();
+        assert_eq!(receipt.run, a);
+        assert!(receipt.effective_tick > overlap_a);
+        assert_eq!(runs.enqueue(request.clone()).await.unwrap(), receipt);
+        let conflict = RerouteVehicle {
+            destination_xz_m: [31.0, -1.5],
+            ..request
+        };
+        assert!(runs.enqueue(conflict).await.is_err());
+        stop_b.cancel();
+        let left_tick = runs.window_ticks(a).unwrap().1;
+        let right = serde_json::to_value(right.await.unwrap().unwrap()).unwrap();
+        assert_eq!(right["missionOutcome"], "cancelled");
+        assert!(right["reroutes"].as_array().unwrap().is_empty());
+        assert_eq!(runs.window_ticks(b), None);
+        let (first, last) = loop {
+            assert!(!left.is_finished());
+            let (first, last) = runs.window_ticks(a).unwrap();
+            if first > 0 && last > left_tick {
+                break (first, last);
+            }
+            tokio::time::sleep(Duration::from_millis(16)).await;
+        };
+        assert_eq!(last - first + 1, 120);
+        stop_a.cancel();
+        let left = serde_json::to_value(left.await.unwrap().unwrap()).unwrap();
+        assert_eq!(left["missionOutcome"], "cancelled");
+        assert_eq!(left["reroutes"], serde_json::json!([receipt]));
+        assert_eq!(runs.window_ticks(a), None);
+        eprintln!(
+            "overlapping runs {a} and {b} reached ticks {overlap_a} and {overlap_b}; reroute used tick {}; surviving window was {first}..={last}",
+            receipt.effective_tick
+        );
     }
 }

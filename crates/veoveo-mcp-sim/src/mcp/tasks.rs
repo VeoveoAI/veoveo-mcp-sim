@@ -161,14 +161,35 @@ impl DurableTaskService for SimTasks {
         caller: &Caller,
         request: GetTaskParams,
     ) -> Result<GetTaskResult, McpError> {
-        cancelled_report_locator(
-            get_durable_task(
-                &self.runtime,
-                &self.runtime.for_owner(&task_owner(&caller.identity)?),
-                request,
-            )
-            .await,
-        )
+        let query = self.runtime.for_owner(&task_owner(&caller.identity)?);
+        #[cfg(feature = "nexus")]
+        let snapshot = authorized_snapshot(&query, &request.task_id).await?;
+        let result =
+            cancelled_report_locator(get_durable_task(&self.runtime, &query, request).await);
+        #[cfg(not(feature = "nexus"))]
+        return result;
+        #[cfg(feature = "nexus")]
+        {
+            let mut result = result?;
+            if snapshot.request.get("nexus").is_some()
+                && caller
+                    .identity
+                    .grants(&crate::api::SimPermission::RunsRead.name())
+            {
+                use crate::api::live::{LIVE_RESOURCE_META, LiveResource};
+                let uri = LiveResource::Observations(snapshot.task_id)
+                    .to_uri()
+                    .map_err(internal)?;
+                result
+                    .meta
+                    .get_or_insert_with(rmcp::model::MetaObject::new)
+                    .insert(
+                        LIVE_RESOURCE_META.to_owned(),
+                        serde_json::json!({"uri":uri}),
+                    );
+            }
+            Ok(result)
+        }
     }
     async fn update_task(
         &self,
@@ -189,6 +210,13 @@ impl DurableTaskService for SimTasks {
         let original = authorized_snapshot(&query, &task_id).await?;
         // Stop first. Publication never delays issuing native cancellation.
         cancel_durable_task(&query, task_id).await?;
+        #[cfg(feature = "nexus")]
+        if original.request.get("nexus").is_some()
+            && let Some(current) = query.get(original.task_id).await.map_err(internal)?
+            && current.is_terminal()
+        {
+            self.work.live.changed(original.task_id);
+        }
         tokio::time::timeout(
             std::time::Duration::from_secs(35),
             self.work

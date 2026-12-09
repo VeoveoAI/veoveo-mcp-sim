@@ -1,5 +1,6 @@
 [package]
 name = "veoveo-mcp-sim"
+default-run = "veoveo-mcp-sim"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+replay-viewer = ["contract", "dep:bevy"]
 scoped-skills = ["nexus", "dep:percent-encoding"]
 nexus = ["server", "dep:bevy_app", "dep:bevy_ecs", "dep:khal", "dep:nexus3d", "dep:pollster", "dep:wasmi", "dep:wgpu"]
 default = ["engine"]
@@ -20,6 +22,7 @@ mission-fixtures = ["engine"]
 server = ["dep:axionomy-authoring", "dep:veoveo-mcp-repo", "veoveo-mcp-repo/contract", "dep:axum","dep:veoveo-mcp-thumb", "veoveo-mcp-thumb/contract", "dep:veoveo-mcp-usd", "veoveo-mcp-usd/contract", "dep:base64", "engine", "contract", "veoveo-hub-sdk/server", "veoveo-mcp-artifact/client", "dep:anyhow", "dep:clap", "dep:schemars", "dep:sha2", "dep:reqwest", "dep:rustix", "dep:secrecy", "dep:tokio", "dep:tokio-util", "dep:tracing", "dep:url", "dep:veoveo-hub-sdk", "dep:veoveo-task", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "dep:rmcp", "dep:tempfile"]
 
 [dependencies]
+bevy = { workspace = true, optional = true }
 bevy_app = { workspace = true, optional = true }
 bevy_ecs = { workspace = true, optional = true }
 khal = { workspace = true, optional = true }
@@ -92,3 +95,7 @@ required-features = ["mission-fixtures"]
 [[test]]
 name = "episode"
 required-features = ["mission-fixtures"]
+
+[[bin]]
+name = "nexus-replay"
+required-features = ["replay-viewer"]

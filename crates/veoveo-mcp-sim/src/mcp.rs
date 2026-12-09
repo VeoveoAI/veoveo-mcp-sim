@@ -46,6 +46,8 @@ pub struct SimMcp {
     hub: url::Url,
     http: reqwest::Client,
     app_origin: Option<String>,
+    #[cfg(feature = "nexus")]
+    live: Option<crate::nexus::live::LiveRoutes>,
 }
 impl SimMcp {
     pub fn new(hub: url::Url, http: reqwest::Client) -> Self {
@@ -53,11 +55,24 @@ impl SimMcp {
             hub,
             http,
             app_origin: None,
+            #[cfg(feature = "nexus")]
+            live: None,
         }
     }
     pub fn with_app_origin(mut self, origin: Option<String>) -> Self {
         self.app_origin = origin;
         self
+    }
+    #[cfg(feature = "nexus")]
+    pub(crate) fn with_live(mut self, live: crate::nexus::live::LiveRoutes) -> Self {
+        self.live = Some(live);
+        self
+    }
+    #[cfg(feature = "nexus")]
+    fn live(&self) -> Result<&crate::nexus::live::LiveRoutes, ErrorData> {
+        self.live
+            .as_ref()
+            .ok_or_else(|| ErrorData::internal_error("live simulation is unavailable", None))
     }
     fn reader(
         &self,
@@ -161,6 +176,23 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                     .await.map_err(|error| ErrorData::invalid_params(error.to_string(), None).into())
             },
         );
+    #[cfg(feature = "nexus")]
+    let routes = routes
+        .template::<crate::api::live::ReadObservations, _, _>(
+            veoveo_hub_sdk::hosting::ResourceBuilder::new("Current simulation observations")
+                .reader(|domain: SimMcp, request: crate::api::live::ReadObservations, context| async move {
+                    domain.live()?.read(request.run, &context).await
+                })
+                .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
+                .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
+        )
+        .tool::<crate::api::live::RerouteVehicle, _, _>(
+            "Ask a rover in your active simulation to drive to a new destination. Returns the measured tick that used the new route.",
+            RoutePolicy::permission(SimPermission::RunsControl).expect("simulation control permission"),
+            |domain, request, context| async move {
+                Ok::<_, veoveo_hub_sdk::hosting::ToolError>(domain.live()?.reroute(request, &context).await?)
+            },
+        );
     #[cfg(feature = "scoped-skills")]
     let routes = routes.scoped_skills(
         RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
@@ -215,11 +247,13 @@ impl McpServerContract for SimContract {
         &SKILLS
     }
     fn server_config() -> ServerConfig {
-        let mut capabilities = ServerCapabilities::builder()
+        let capabilities = ServerCapabilities::builder()
             .enable_tools()
             .enable_resources()
-            .enable_completions()
-            .build();
+            .enable_completions();
+        #[cfg(feature = "nexus")]
+        let capabilities = capabilities.enable_resources_subscribe();
+        let mut capabilities = capabilities.build();
         veoveo_hub_sdk::apps::extend_capabilities(&mut capabilities);
         capabilities.extensions.get_or_insert_default().insert(
             rmcp::model::TASKS_EXTENSION_ID.to_owned(),

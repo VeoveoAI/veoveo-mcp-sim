@@ -27,3 +27,14 @@ Both rovers have the same commanded cruise speed and route length. Each rover
 gets a private model instance with a different traction gain. The run report
 links the pose recording and its Axionomy database. It identifies each
 delivery by rover, event and exact physics tick.
+
+Download the pose recording from the run's Artifact outputs, then open it in
+the local Bevy viewer from the workspace root.
+
+```sh
+cargo run --locked --no-default-features --features replay-viewer --bin nexus-replay -- /path/to/recording.json
+```
+
+Space starts or pauses playback. Arrow keys step one tick. Page Up and Page
+Down seek one second. `D` jumps to the next delivered event, and Home and End
+show the first or last sample.
