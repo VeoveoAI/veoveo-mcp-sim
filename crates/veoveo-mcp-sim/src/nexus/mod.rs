@@ -4,6 +4,7 @@ mod ledger;
 pub(crate) mod live;
 mod model;
 mod physics;
+pub(crate) mod script;
 mod task;
 pub(crate) use task::{Admitted, AdmittedNexus, run};
 mod vehicle;
@@ -208,6 +209,20 @@ fn rhai_engine() -> Engine {
     engine
 }
 
+fn setup_engine(
+    fetch: impl Fn(ImmutableString) -> Result<String, Box<EvalAltResult>> + Send + Sync + 'static,
+    describe_vehicle: impl Fn(ImmutableString) -> Result<VehicleModel, Box<EvalAltResult>>
+    + Send
+    + Sync
+    + 'static,
+) -> Engine {
+    let mut engine = rhai_engine();
+    model::register(&mut engine);
+    engine.register_fn("fetch", fetch);
+    engine.register_fn("describe_vehicle", describe_vehicle);
+    engine
+}
+
 struct Setup {
     scenario: Scenario,
     rules: Rules,
@@ -230,20 +245,20 @@ async fn setup(hub: url::Url, caller: HubClient, scenario_url: &str) -> Result<S
     };
     tokio::task::spawn_blocking(move || {
         let source = std::str::from_utf8(&source.bytes)?;
-        let mut engine = rhai_engine();
-        model::register(&mut engine);
-        let reads = urls.clone();
-        engine.register_fn("fetch", move |relative: ImmutableString| {
-            reads.read(relative.as_str(), MAX_FETCH_BYTES, |source| {
-                Ok(String::from_utf8(source.bytes)?)
-            })
-        });
-        let reads = urls.clone();
-        engine.register_fn("describe_vehicle", move |relative: ImmutableString| {
-            reads.read(relative.as_str(), vehicle::MAX_MODULE_BYTES, |source| {
-                Ok(model::compile(source)?.info)
-            })
-        });
+        let fetch = urls.clone();
+        let models = urls.clone();
+        let engine = setup_engine(
+            move |relative| {
+                fetch.read(relative.as_str(), MAX_FETCH_BYTES, |source| {
+                    Ok(String::from_utf8(source.bytes)?)
+                })
+            },
+            move |relative| {
+                models.read(relative.as_str(), vehicle::MAX_MODULE_BYTES, |source| {
+                    Ok(model::compile(source)?.info)
+                })
+            },
+        );
         let ast = engine
             .compile(source)
             .map_err(|error| script_error("compilation", error.position()))?;

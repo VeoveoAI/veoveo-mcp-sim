@@ -1,6 +1,7 @@
 //! Hosted run contract. Source and execution identities remain distinct.
 pub mod live;
 pub mod replay;
+pub mod script;
 #[cfg(feature = "nexus")]
 pub mod vehicle;
 
@@ -140,6 +141,9 @@ pub struct RunCompleted {
     pub report: ArtifactId,
     pub report_uri: ResourceUri,
     pub members: Vec<ArtifactId>,
+    /// The retained Nexus pose recording used by replay viewers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose_recording: Option<ArtifactId>,
     pub mission_outcome: String,
 }
 
@@ -210,9 +214,13 @@ pub struct RunInspection {
     /// Native Artifact publication timestamp from the current authorized read.
     pub created_at: String,
     pub sha256: Digest,
-    /// Actual retained report, with exact economic quantities represented as strings.
+    /// Caller-readable projection of the retained report, with exact economic quantities as strings.
     pub document: serde_json::Value,
-    pub replay_arguments: RunRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_arguments: Option<RunRequest>,
+    /// The currently readable Nexus pose recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose_recording: Option<ArtifactId>,
     /// Canonical authenticated App-origin review, bound after this report read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_uri: Option<String>,

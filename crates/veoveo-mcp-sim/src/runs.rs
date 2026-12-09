@@ -412,15 +412,20 @@ pub(crate) fn retained_outcome(report: &Value) -> Option<&str> {
 }
 
 fn enrich_candidate(report: &mut RunCandidate, inspection: &RunInspection, retained_title: bool) {
-    report.source = recorded_scenario_path(&inspection.document).and_then(|scenario| {
-        serde_json::from_value(inspection.document["inputs"]["project"]["revision"].clone())
-            .ok()
-            .map(|revision| crate::api::SourceRunIdentity {
-                repository: inspection.replay_arguments.repository.clone(),
-                revision,
-                scenario: scenario.to_owned(),
-            })
+    report.source = inspection.replay_arguments.as_ref().and_then(|replay| {
+        let scenario = recorded_scenario_path(&inspection.document)?;
+        let revision =
+            serde_json::from_value(inspection.document["inputs"]["project"]["revision"].clone())
+                .ok()?;
+        Some(crate::api::SourceRunIdentity {
+            repository: replay.repository.clone(),
+            revision,
+            scenario: scenario.to_owned(),
+        })
     });
+    if inspection.document["backend"] == "nexus" {
+        report.scenario = "Nexus delivery".to_owned();
+    }
     report.outcome = Some(
         retained_outcome(&inspection.document)
             .unwrap_or("infrastructure_failed")
@@ -704,15 +709,24 @@ pub(crate) async fn inspect_report(
         if bytes.len() as u64 > REPORT_LIMIT {
             return Err(rejected("report exceeds the inspection limit"));
         }
-        let document: Value = serde_json::from_slice(&bytes)
+        let mut document: Value = serde_json::from_slice(&bytes)
             .inspect_err(|_| {
                 report_read_failed("decode", ReportReadFailure::class("response_validation"))
             })
             .map_err(|_| rejected("report does not contain valid JSON"))?;
-        let mut replay_arguments = validate(&document, &identified.task_id).inspect_err(|_| {
-            report_read_failed("binding", ReportReadFailure::class("report_contract"))
-        })?;
-        replay_arguments.parent_report = Some(report);
+        let (replay_arguments, pose_recording) = if document["backend"] == "nexus" {
+            let recording = authorize_nexus_recording(&mut document, &identified.task_id, |id| {
+                recording_member_readable(artifacts, id)
+            })
+            .await?;
+            (None, recording)
+        } else {
+            let mut replay = validate(&document, &identified.task_id).inspect_err(|_| {
+                report_read_failed("binding", ReportReadFailure::class("report_contract"))
+            })?;
+            replay.parent_report = Some(report);
+            (Some(replay), None)
+        };
         Ok(RunInspection {
             review_uri: None,
             report,
@@ -721,6 +735,7 @@ pub(crate) async fn inspect_report(
             sha256: crate::admission::digest(&bytes),
             document,
             replay_arguments,
+            pose_recording,
         })
     })
     .await
@@ -728,6 +743,57 @@ pub(crate) async fn inspect_report(
         report_read_failed("deadline", ReportReadFailure::class("inspection_timeout"));
         rejected("report inspection timed out")
     })?
+}
+
+async fn authorize_nexus_recording<F, Fut>(
+    document: &mut Value,
+    task: &str,
+    readable: F,
+) -> Result<Option<ArtifactId>, ToolError>
+where
+    F: FnOnce(ArtifactId) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let Some(id) = inspect_nexus_report(document, task)? else {
+        return Ok(None);
+    };
+    if readable(id).await {
+        return Ok(Some(id));
+    }
+    if let Some(recording) = document
+        .pointer_mut("/outputs/recording")
+        .and_then(Value::as_object_mut)
+    {
+        recording.remove("artifact");
+    }
+    Ok(None)
+}
+
+fn inspect_nexus_report(document: &Value, task: &str) -> Result<Option<ArtifactId>, ToolError> {
+    let invalid = || rejected("report identity or recording binding does not match the Nexus run");
+    let task_id = veoveo_types::TaskId::parse(task).map_err(|_| invalid())?;
+    if document["format"] != REPORT_FORMAT
+        || document["taskId"] != task
+        || document["invocationId"].as_str()
+            != Some(task_id.as_uuid().hyphenated().to_string().as_str())
+        || document["nexusStopped"] != true
+        || !document["outputs"].is_object()
+        || !browser_exact(document)
+    {
+        return Err(invalid());
+    }
+    let Some(recording) = document.pointer("/outputs/recording") else {
+        return Ok(None);
+    };
+    serde_json::from_value::<crate::api::Digest>(recording["sha256"].clone())
+        .map_err(|_| invalid())?;
+    recording["size"]
+        .as_u64()
+        .filter(|size| (1..=crate::api::replay::MAX_RECORDING_BYTES as u64).contains(size))
+        .ok_or_else(invalid)?;
+    serde_json::from_value(recording["artifact"].clone())
+        .map(Some)
+        .map_err(|_| invalid())
 }
 
 /// Defaults in a saved report are established by its own admitted identity, never
@@ -814,6 +880,35 @@ pub(crate) fn browser_exact(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn nexus_recording_locator_requires_the_current_member_grant() {
+        let task = veoveo_types::TaskId::new();
+        let recording = super::ArtifactId::new();
+        let original = serde_json::json!({
+            "format": super::REPORT_FORMAT, "taskId": task, "invocationId": task.as_uuid(),
+            "backend": "nexus", "nexusStopped": true,
+            "outputs": {"recording": {"artifact": recording, "sha256": "ab".repeat(32), "size": 16}}
+        });
+        let mut authorized = original.clone();
+        let visible =
+            super::authorize_nexus_recording(&mut authorized, &task.to_string(), |id| async move {
+                assert_eq!(id, recording);
+                true
+            })
+            .await
+            .unwrap();
+        assert_eq!(visible, Some(recording));
+        assert_eq!(authorized, original);
+        let mut revoked = original;
+        let hidden =
+            super::authorize_nexus_recording(&mut revoked, &task.to_string(), |_| async { false })
+                .await
+                .unwrap();
+        assert!(hidden.is_none());
+        assert!(revoked.pointer("/outputs/recording/artifact").is_none());
+        assert!(!revoked.to_string().contains(&recording.to_string()));
+    }
+
     #[test]
     fn historical_omitted_definition_follows_recorded_identity_not_new_default() {
         let project = serde_json::json!({"repository":"ab".repeat(16), "revision":"cd".repeat(32)});
@@ -1148,6 +1243,7 @@ mod tests {
             sha256: crate::api::Digest::try_from("ef".repeat(32)).unwrap(),
             document: json!({"parentReport":parent,"selection":{"missionName":"Measured locomotion","robot":{"name":"Selected robot"}},
                 "physical":{"mission":{"status":"completed"}},"outputs":{}}),
+            pose_recording: None,
             replay_arguments: serde_json::from_value(json!({"repository":"ab".repeat(16),
                 "revision":format!("@{}","cd".repeat(32)),"scenario":"scenarios/locomotion.json"}))
             .unwrap(),

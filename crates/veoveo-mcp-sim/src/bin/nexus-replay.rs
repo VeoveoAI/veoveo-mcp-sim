@@ -1,6 +1,12 @@
 //! Local metre-space rendering of a retained Nexus recording.
+#[path = "nexus-replay/follow.rs"]
+mod follow;
+
 use bevy::prelude::*;
+use clap::Parser;
+use follow::Follow;
 use std::{fs::File, io::Read, path::PathBuf};
+use veoveo_mcp_sim::api::live::{ObservationFrame, ObservationState};
 use veoveo_mcp_sim::api::replay::{MAX_RECORDING_BYTES, Replay};
 
 const ROVER_COLORS: [Color; 4] = [
@@ -10,21 +16,96 @@ const ROVER_COLORS: [Color; 4] = [
     Color::srgb(0.94, 0.53, 0.73),
 ];
 
+#[derive(Parser)]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["recording", "task"])))]
+struct Args {
+    /// A downloaded Nexus pose recording.
+    recording: Option<PathBuf>,
+    /// Follow a running canonical Hub Task instead of a downloaded recording.
+    #[arg(long)]
+    task: Option<String>,
+    /// The Hub whose CLI sign-in will be used for live follow.
+    #[arg(long, env = "VEOVEO_HUB")]
+    hub: Option<url::Url>,
+    /// The profile of the stored CLI sign-in.
+    #[arg(long, default_value = "local")]
+    profile: veoveo_hub_sdk::HubProfileId,
+}
+
 #[derive(Resource)]
-struct Playback {
-    replay: Replay,
+struct Display {
+    source: Source,
     sample: f64,
     playing: bool,
 }
 
-impl Playback {
+enum Source {
+    Recording(Replay),
+    Live(Follow),
+}
+
+struct Layout<'a> {
+    entity: &'a str,
+    half_extents_m: [f32; 3],
+    start_xz_m: [f32; 2],
+    destination_xz_m: [f32; 2],
+    delivered_tick: Option<u32>,
+}
+
+impl Display {
     fn tick(&self) -> u32 {
-        self.sample.floor() as u32
+        match &self.source {
+            Source::Recording(_) => self.sample.floor() as u32,
+            Source::Live(follow) => follow.observation.last_tick.expect("initial live frame"),
+        }
     }
 
-    fn seek(&mut self, tick: u32) {
+    fn seek(&mut self, tick: u32, last: u32) {
         self.playing = false;
-        self.sample = f64::from(tick.min(self.replay.last_tick()));
+        self.sample = f64::from(tick.min(last));
+    }
+
+    fn frame(&self) -> &ObservationFrame {
+        match &self.source {
+            Source::Recording(replay) => replay.frame(self.tick()),
+            Source::Live(follow) => follow
+                .observation
+                .frames
+                .last()
+                .expect("initial live frame"),
+        }
+    }
+
+    fn layouts(&self) -> Vec<Layout<'_>> {
+        match &self.source {
+            Source::Recording(replay) => replay
+                .vehicles
+                .iter()
+                .map(|vehicle| Layout {
+                    entity: &vehicle.entity,
+                    half_extents_m: vehicle.half_extents_m,
+                    start_xz_m: vehicle.start_xz_m,
+                    destination_xz_m: replay.destination(vehicle, self.tick()),
+                    delivered_tick: replay
+                        .deliveries
+                        .iter()
+                        .find(|event| event.entity == vehicle.entity)
+                        .map(|event| event.tick),
+                })
+                .collect(),
+            Source::Live(follow) => follow
+                .observation
+                .vehicles
+                .iter()
+                .map(|vehicle| Layout {
+                    entity: &vehicle.entity,
+                    half_extents_m: vehicle.half_extents_m,
+                    start_xz_m: vehicle.start_xz_m,
+                    destination_xz_m: vehicle.destination_xz_m,
+                    delivered_tick: vehicle.delivered_tick,
+                })
+                .collect(),
+        }
     }
 }
 
@@ -35,15 +116,21 @@ struct Rover(usize);
 struct Status;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .ok_or("usage: nexus-replay <recording.json>")?;
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_RECORDING_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    let replay = Replay::read(&bytes)?;
+    let args = Args::parse();
+    let source = if let Some(path) = args.recording {
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(MAX_RECORDING_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Source::Recording(Replay::read(&bytes)?)
+    } else {
+        let hub = args.hub.ok_or("--task requires --hub or VEOVEO_HUB")?;
+        Source::Live(Follow::open(
+            hub,
+            args.profile,
+            args.task.expect("one viewing source"),
+        )?)
+    };
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -53,8 +140,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
             ..default()
         }))
-        .insert_resource(Playback {
-            replay,
+        .insert_resource(Display {
+            source,
             sample: 0.0,
             playing: false,
         })
@@ -67,24 +154,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn setup(
     mut commands: Commands,
-    playback: Res<Playback>,
+    display: Res<Display>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let mut minimum = Vec2::splat(f32::INFINITY);
     let mut maximum = Vec2::splat(f32::NEG_INFINITY);
-    for position in playback
-        .replay
-        .vehicles
+    let layouts = display.layouts();
+    let reroutes = match &display.source {
+        Source::Recording(replay) => replay.reroutes.as_slice(),
+        _ => &[],
+    };
+    for position in layouts
         .iter()
         .flat_map(|vehicle| [vehicle.start_xz_m, vehicle.destination_xz_m])
-        .chain(
-            playback
-                .replay
-                .reroutes
-                .iter()
-                .map(|change| change.destination_xz_m),
-        )
+        .chain(reroutes.iter().map(|change| change.destination_xz_m))
     {
         let point = Vec2::from_array(position);
         minimum = minimum.min(point);
@@ -116,7 +200,7 @@ fn setup(
         MeshMaterial3d(materials.add(Color::srgb(0.12, 0.17, 0.19))),
         Transform::from_translation(target),
     ));
-    for (index, vehicle) in playback.replay.vehicles.iter().enumerate() {
+    for (index, vehicle) in layouts.iter().enumerate() {
         let half = Vec3::from_array(vehicle.half_extents_m);
         commands.spawn((
             Rover(index),
@@ -140,21 +224,22 @@ fn setup(
         BackgroundColor(Color::srgba(0.035, 0.06, 0.08, 0.95)),
         children![
             (Text::new(""), TextFont::from_font_size(18.0), TextColor(Color::WHITE), Status),
-            (Text::new("Space  Play/pause     ← / →  Step one tick     PgUp / PgDn  Seek one second\nHome / End  Start or end     D  Next delivery"),
+            (Text::new(match &display.source {
+                Source::Recording(_) => "Space  Play/pause     ← / →  Step one tick     PgUp / PgDn  Seek one second\nHome / End  Start or end     D  Next delivery",
+                Source::Live(_) => "",
+            }),
              TextFont::from_font_size(14.0), TextColor(Color::srgb(0.73, 0.81, 0.85))),
         ],
     ));
 }
 
-fn input(keys: Res<ButtonInput<KeyCode>>, mut playback: ResMut<Playback>) {
-    if keys.just_pressed(KeyCode::Space) {
-        if playback.tick() == playback.replay.last_tick() {
-            playback.seek(0);
-        }
-        playback.playing = !playback.playing;
-    }
-    let tick = playback.tick();
-    let second = playback.replay.ticks_per_second;
+fn input(keys: Res<ButtonInput<KeyCode>>, mut display: ResMut<Display>) {
+    let Source::Recording(replay) = &display.source else {
+        return;
+    };
+    let tick = display.tick();
+    let last = replay.last_tick();
+    let second = replay.ticks_per_second;
     let target = if keys.just_pressed(KeyCode::ArrowLeft) {
         Some(tick.saturating_sub(1))
     } else if keys.just_pressed(KeyCode::ArrowRight) {
@@ -166,92 +251,112 @@ fn input(keys: Res<ButtonInput<KeyCode>>, mut playback: ResMut<Playback>) {
     } else if keys.just_pressed(KeyCode::Home) {
         Some(0)
     } else if keys.just_pressed(KeyCode::End) {
-        Some(playback.replay.last_tick())
+        Some(last)
     } else if keys.just_pressed(KeyCode::KeyD) {
-        playback
-            .replay
+        replay
             .deliveries
             .iter()
-            .filter(|delivery| delivery.tick > tick)
-            .map(|delivery| delivery.tick)
+            .filter(|event| event.tick > tick)
+            .map(|event| event.tick)
             .min()
-            .or_else(|| {
-                playback
-                    .replay
-                    .deliveries
-                    .first()
-                    .map(|delivery| delivery.tick)
-            })
+            .or_else(|| replay.deliveries.first().map(|event| event.tick))
     } else {
         None
     };
-    if let Some(tick) = target {
-        playback.seek(tick);
+    if let Some(target) = target {
+        display.seek(target, last);
+    } else if keys.just_pressed(KeyCode::Space) {
+        if tick == last {
+            display.seek(0, last);
+        }
+        display.playing = !display.playing;
     }
 }
 
-fn advance(time: Res<Time>, mut playback: ResMut<Playback>) {
-    if playback.playing {
-        playback.sample += time.delta_secs_f64() * f64::from(playback.replay.ticks_per_second);
-        let last = playback.replay.last_tick();
-        if playback.sample >= f64::from(last) {
-            playback.seek(last);
+fn advance(time: Res<Time>, mut display: ResMut<Display>) {
+    let display = display.as_mut();
+    match &mut display.source {
+        Source::Live(follow) => follow.refresh(),
+        Source::Recording(replay) if display.playing => {
+            display.sample += time.delta_secs_f64() * f64::from(replay.ticks_per_second);
+            let last = replay.last_tick();
+            if display.sample >= f64::from(last) {
+                display.seek(last, last);
+            }
         }
+        Source::Recording(_) => {}
     }
 }
 
 fn draw(
-    playback: Res<Playback>,
-    mut rovers: Query<(&Rover, &mut Transform)>,
+    display: Res<Display>,
+    mut rovers: Query<(&Rover, &mut Transform, &mut Visibility)>,
     mut labels: Query<&mut Text, With<Status>>,
     mut gizmos: Gizmos,
 ) {
-    let tick = playback.tick();
-    let replay = &playback.replay;
-    let frame = replay.frame(tick);
-    for (rover, mut transform) in &mut rovers {
-        let pose = &frame.poses[rover.0];
+    let tick = display.tick();
+    let frame = display.frame();
+    let unavailable = matches!(&display.source, Source::Live(follow) if follow.unavailable);
+    for (rover, mut transform, mut visibility) in &mut rovers {
+        *visibility = if unavailable {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        let Some(pose) = frame.poses.get(rover.0) else {
+            continue;
+        };
         transform.translation = Vec3::from_array(pose.translation_m);
         transform.rotation = Quat::from_array(pose.rotation_xyzw);
     }
-    for (index, vehicle) in replay.vehicles.iter().enumerate() {
-        let [x, z] = replay.destination(vehicle, tick);
-        let [sx, sz] = vehicle.start_xz_m;
-        let color = ROVER_COLORS[index];
-        gizmos.line(Vec3::new(sx, 0.025, sz), Vec3::new(x, 0.025, z), color);
-        gizmos.line(Vec3::new(x, 0.025, z), Vec3::new(x, 0.48, z), color);
+    let vehicles = display.layouts();
+    if !unavailable {
+        for (index, vehicle) in vehicles.iter().enumerate() {
+            let [x, z] = vehicle.destination_xz_m;
+            let [sx, sz] = vehicle.start_xz_m;
+            let color = ROVER_COLORS[index];
+            gizmos.line(Vec3::new(sx, 0.025, sz), Vec3::new(x, 0.025, z), color);
+            gizmos.line(Vec3::new(x, 0.025, z), Vec3::new(x, 0.48, z), color);
+        }
     }
-    if !playback.is_changed() {
-        return;
-    }
-    let status = if playback.playing {
-        "Playing"
-    } else {
-        "Paused"
+    let (run, span, stopped) = match &display.source {
+        Source::Recording(replay) => {
+            let playing = if display.playing { "Playing" } else { "Paused" };
+            (
+                replay.invocation,
+                format!("{playing}     Tick {tick} / {}", replay.last_tick()),
+                tick == replay.last_tick(),
+            )
+        }
+        Source::Live(follow) => {
+            let stopped = follow.observation.state == ObservationState::Stopped;
+            let state = if stopped { "Stopped" } else { "Live" };
+            (
+                follow.observation.run,
+                format!("{state}     Tick {tick}"),
+                stopped,
+            )
+        }
     };
-    let deliveries = replay
-        .vehicles
+    let deliveries = vehicles
         .iter()
-        .map(|vehicle| {
-            match replay
-                .deliveries
-                .iter()
-                .find(|delivery| delivery.entity == vehicle.entity)
-            {
-                Some(delivery) if delivery.tick <= tick => {
-                    format!("{} delivered at {}", delivery.entity, delivery.tick)
-                }
-                _ if tick == replay.last_tick() => format!("{} stopped", vehicle.entity),
-                _ => format!("{} en route", vehicle.entity),
+        .map(|vehicle| match vehicle.delivered_tick {
+            Some(delivered) if delivered <= tick => {
+                format!("{} delivered at {delivered}", vehicle.entity)
             }
+            _ if stopped => format!("{} stopped", vehicle.entity),
+            _ => format!("{} en route", vehicle.entity),
         })
         .collect::<Vec<_>>()
         .join("   ");
+    let status = if unavailable {
+        "Live observations are unavailable".to_owned()
+    } else {
+        format!("{span}\nRun {run}\n{deliveries}")
+    };
     for mut label in &mut labels {
-        label.0 = format!(
-            "{status}     Tick {tick} / {}\nRun {}\n{deliveries}",
-            replay.last_tick(),
-            replay.invocation
-        );
+        if label.0 != status {
+            label.0.clone_from(&status);
+        }
     }
 }

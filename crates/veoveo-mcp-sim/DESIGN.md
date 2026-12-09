@@ -113,13 +113,21 @@ applied reroutes and delivery receipts. Tick zero is the initial observation.
 `api::replay` validates this format and exposes common posed entities, routes
 at a selected tick and delivery events to consumers. It requires no solver.
 
+A completed Nexus Task exposes its `poseRecording` Artifact ID in the
+existing result and its members. `inspect_run` validates the containing
+report as the caller and supplies the recording ID when its independent
+Artifact read is admitted. A Nexus inspection describes the retained run
+and has no pinned executable replay URL. The viewer replays the poses.
+
 The optional `nexus-replay` Bevy desktop program opens the caller's downloaded
-recording in local metres. Its paused, playing and seek states control only
-the displayed tick. It draws the recorded chassis dimensions, routes and
-endpoints and reports the original delivery tick. Geographic consumers use
-Earth's geographic anchor and floating-origin placement with the same pose
-recording. The viewer's authorization for any downloaded data is the source's
-existing Artifact grant.
+recording in local metres. It can also follow the active run using the person's
+stored Hub SDK CLI sign-in. For live follow it resolves the supplied canonical
+Task handle through `tasks/get` and subscribes to that Task's authorized live
+resource. The desktop retains the newest observed window. Playback and seek
+control only the selected recording tick. The renderer draws the recorded
+chassis dimensions, routes and endpoints and reports the original delivery
+or observed live tick. Geographic consumers use Earth's geographic anchor and
+floating-origin placement with the same observation and recording formats.
 
 ### Model discovery and tuning
 
@@ -151,6 +159,18 @@ includes declared documentation. Optional `skill://` links point to existing
 Veoveo skills whose own content readers apply their grants. A model cannot
 create a global MCP tool, resource, skill, model listing or permission by
 declaring it.
+
+### Rhai context discovery
+
+`sim://rhai/scenario` describes the actual registered Nexus setup engine.
+It uses the `ai.veoveo/rhai` pilot context shape to present types and
+functions from Rhai, entry points, phase-specific effects and the validation
+tool. `validate_scenario_script` compiles bounded supplied text and checks
+the `scenario` and `delivered` function arities without executing any script,
+reading a URL or allocating a world. The delivery callback's result type is
+checked by normal admission. Implicit module loading is unavailable. The
+optional tool `_meta` link awaits a generic SDK route hook. In this release
+the tool description names the ordinary resource.
 
 ### Published vehicle-package skills
 

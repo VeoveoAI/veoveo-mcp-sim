@@ -154,9 +154,8 @@ where
                 crate::assets::human_name(
                     report
                         .replay_arguments
-                        .scenario_path()
-                        .rsplit('/')
-                        .next()
+                        .as_ref()
+                        .and_then(|replay| replay.scenario_path().rsplit('/').next())
                         .unwrap_or("Simulation"),
                 )
             });
@@ -200,6 +199,7 @@ mod tests {
             sha256: digest(),
             document: json!({"selection":{"robot":{"name":"Selected test robot"}},
                 "physical":{"mission":{"status":"completed"}}}),
+            pose_recording: None,
             replay_arguments: serde_json::from_value(json!({
                 "repository":"ab".repeat(16),"revision":format!("@{}","cd".repeat(32)),
                 "scenario":"scenarios/walk.json"

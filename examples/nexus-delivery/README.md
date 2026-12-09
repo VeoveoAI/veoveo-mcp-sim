@@ -38,3 +38,11 @@ cargo run --locked --no-default-features --features replay-viewer --bin nexus-re
 Space starts or pauses playback. Arrow keys step one tick. Page Up and Page
 Down seek one second. `D` jumps to the next delivered event, and Home and End
 show the first or last sample.
+
+To follow a live run, use the canonical Task ID returned by `sim__run` after
+signing in with `veoveo-hub-sdk-cli login`. The viewer uses that stored sign-in.
+
+```sh
+cargo run --locked --no-default-features --features replay-viewer --bin nexus-replay -- \
+  --task "$SIM_TASK" --hub "$VEOVEO_HUB" --profile local
+```

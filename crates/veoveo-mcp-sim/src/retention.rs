@@ -694,6 +694,11 @@ async fn finish(
 }
 
 fn completed(id: ArtifactId, report: &Value) -> Result<Published> {
+    let pose_recording = report
+        .pointer("/outputs/recording/artifact")
+        .cloned()
+        .map(serde_json::from_value::<ArtifactId>)
+        .transpose()?;
     let mut members = Vec::new();
     for name in ["semanticSnapshot", "workerLog", "video", "frameTimeMap"] {
         if let Some(id) = report["outputs"]
@@ -703,6 +708,7 @@ fn completed(id: ArtifactId, report: &Value) -> Result<Published> {
             members.push(serde_json::from_value(id.clone())?);
         }
     }
+    members.extend(pose_recording);
     for trial in report["outputs"]["trials"].as_array().into_iter().flatten() {
         for field in ["video", "frameTimeMap"] {
             if let Some(id) = trial[field].get("artifact") {
@@ -715,6 +721,7 @@ fn completed(id: ArtifactId, report: &Value) -> Result<Published> {
             report: id,
             report_uri: ArtifactResource::artifact(id).to_uri()?,
             members,
+            pose_recording,
             mission_outcome: crate::runs::retained_outcome(report)
                 .unwrap_or("unavailable")
                 .to_owned(),
@@ -864,6 +871,58 @@ mod tests {
     }
     fn deadline() -> tokio::time::Instant {
         tokio::time::Instant::now() + Duration::from_secs(5)
+    }
+
+    #[tokio::test]
+    async fn nexus_task_result_names_the_artifact_that_received_the_pose_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let access = Access {
+            task: TaskId::new(),
+            labels: BTreeSet::new(),
+        };
+        let bytes = br#"{"synthetic":"pose publication fixture"}"#;
+        let report = json!({
+            "format":"https://veoveo.ai/formats/simulation-run", "taskId":access.task,
+            "invocationId":access.task.as_uuid(), "backend":"nexus", "nexusStopped":true,
+            "executionGateClosed":false,
+            "physical":{"mission":{"status":"completed"},"semanticSnapshotSha256":digest(SNAPSHOT)},
+            "outputs":{"recording":{"size":bytes.len(),"sha256":digest(bytes)}},
+            "incompleteOutputs":[]
+        });
+        atomic(
+            &directory.path().join(READY),
+            &serde_json::to_vec(&report).unwrap(),
+        )
+        .await
+        .unwrap();
+        atomic(&directory.path().join(NEXUS_RECORDING), bytes)
+            .await
+            .unwrap();
+        atomic(&directory.path().join("semantic-export.redb"), SNAPSHOT)
+            .await
+            .unwrap();
+        let provider = Arc::new(Provider::default());
+        let uploader = Fake::new(provider.clone(), "current-owner");
+        let result = publish(
+            directory.path(),
+            &access,
+            &uploader,
+            || std::future::ready(Ok(access.clone())),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        let records = provider.records.lock().unwrap();
+        let (recording, uploaded) = &records["recording"];
+        let report: Value = serde_json::from_slice(&records["report"].1).unwrap();
+        assert_eq!(uploaded, bytes);
+        assert_eq!(result.product.pose_recording, Some(*recording));
+        assert!(result.product.members.contains(recording));
+        assert_eq!(
+            report["outputs"]["recording"]["artifact"],
+            serde_json::to_value(recording).unwrap()
+        );
+        assert!(!result.incomplete);
     }
 
     #[test]

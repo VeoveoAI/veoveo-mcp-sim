@@ -127,7 +127,9 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move {
                 let mut report = crate::runs::inspect(request, context).await?;
-                report.review_uri = crate::playback::canonical_uri(domain.app_origin.as_deref(), report.report);
+                if report.replay_arguments.is_some() {
+                    report.review_uri = crate::playback::canonical_uri(domain.app_origin.as_deref(), report.report);
+                }
                 Ok::<_, veoveo_hub_sdk::hosting::ToolError>(report)
             },
         )
@@ -158,6 +160,22 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
         ;
     #[cfg(feature = "nexus")]
     let routes = routes
+        .singleton(
+            crate::api::script::ReadScriptContext,
+            veoveo_hub_sdk::hosting::ResourceBuilder::new("Nexus scenario Rhai context")
+                .reader(|_: SimMcp, _, _| async move {
+                    crate::nexus::script::context().map_err(|_| {
+                        ErrorData::internal_error("Rhai context is unavailable", None)
+                    })
+                })
+                .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
+                .cache(veoveo_hub_sdk::hosting::ReadCache::Private),
+        )
+        .tool::<crate::api::script::ValidateScript, _, _>(
+            "Compile a Nexus scenario script and check its entry points without evaluating it. The bindings are at sim://rhai/scenario.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"),
+            |_, request, _| async move { Ok(crate::nexus::script::validate(&request.script)) },
+        )
         .tool::<crate::api::vehicle::InspectVehicleRequest, _, _>(
             "Read the descriptor of a vehicle module the caller can access. This does not instantiate a vehicle or allocate a GPU world.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
@@ -168,7 +186,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<crate::api::vehicle::ScenarioVehiclesRequest, _, _>(
-            "List the models and effective numeric properties in an explicit caller-readable scenario, before starting physics.",
+            "List the models and effective numeric properties in an explicit caller-readable scenario, before starting physics. Read sim://rhai/scenario for its script context.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move {
                 use veoveo_hub_sdk::hosting::ClientContext as _;
