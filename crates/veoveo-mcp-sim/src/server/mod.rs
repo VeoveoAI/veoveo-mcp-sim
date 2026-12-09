@@ -41,8 +41,17 @@ pub async fn run() -> Result<()> {
         (10..=7200).contains(&args.wall_timeout_secs),
         "simulation wall timeout must be 10..7200 seconds"
     );
-    let facts =
-        Arc::new(RuntimeFacts::installed(&args.worker_runtime_root, &args.runtime_identity).await?);
+    #[cfg(feature = "nexus")]
+    let nexus_only = args.nexus_only;
+    #[cfg(not(feature = "nexus"))]
+    let nexus_only = false;
+    let facts = if nexus_only {
+        None
+    } else {
+        Some(Arc::new(
+            RuntimeFacts::installed(&args.worker_runtime_root, &args.runtime_identity).await?,
+        ))
+    };
     tokio::fs::create_dir_all(&args.runs_directory).await?;
     let registered = registration::register(&args, declaration).await?;
     let registration::Registered {
@@ -72,7 +81,7 @@ async fn serve(
     metadata: &veoveo_hub_sdk::registration::ClientMetadata,
     key: &veoveo_hub_sdk::registration::statement::ServerKeyPair,
     http: reqwest::Client,
-    facts: Arc<RuntimeFacts>,
+    facts: Option<Arc<RuntimeFacts>>,
 ) -> Result<()> {
     let grant = registration
         .database()

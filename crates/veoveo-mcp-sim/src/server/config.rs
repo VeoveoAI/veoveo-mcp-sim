@@ -56,6 +56,10 @@ pub(super) struct Args {
         value_parser = parse_allowed_host
     )]
     pub allowed_hosts: Vec<String>,
+    /// Serve the Nexus backend without loading legacy worker executables or identity files.
+    #[cfg(feature = "nexus")]
+    #[arg(long, env = "VEOVEO_SIM_NEXUS_ONLY", default_value_t = false)]
+    pub nexus_only: bool,
     #[arg(
         long,
         env = "VEOVEO_SIM_PYTHON",

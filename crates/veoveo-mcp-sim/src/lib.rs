@@ -37,6 +37,8 @@ pub mod history;
 pub mod mcp;
 #[cfg(feature = "nexus")]
 mod nexus;
+#[cfg(feature = "scoped-skills")]
+mod package_skills;
 #[cfg(feature = "server")]
 mod playback;
 #[cfg(feature = "server")]

@@ -252,7 +252,12 @@ async fn setup(hub: url::Url, caller: HubClient, scenario_url: &str) -> Result<S
         let value = engine
             .call_fn::<rhai::Map>(&mut Scope::new(), &ast, "scenario", ())
             .map_err(|error| script_error("scenario setup", error.position()))?;
-        let scenario: Scenario = rhai::serde::from_dynamic(&rhai::Dynamic::from_map(value))
+        // Rhai floats are f64. Decode the normal numeric representation before
+        // narrowing the physical fields to the solver's f32 contract.
+        let config =
+            rhai::serde::from_dynamic::<serde_json::Value>(&rhai::Dynamic::from_map(value))
+                .map_err(|_| anyhow::anyhow!("scenario() returned unsupported value types"))?;
+        let scenario: Scenario = serde_json::from_value(config)
             .map_err(|_| anyhow::anyhow!("scenario() returned an invalid configuration"))?;
         scenario.validate()?;
         let rules = Rules {
@@ -391,4 +396,108 @@ async fn verify(
         bail!("simulation input bytes changed after admission");
     }
     Ok(loaded)
+}
+
+#[cfg(test)]
+mod gpu_integration {
+    use super::*;
+    use axum::{Router, response::IntoResponse, routing::get};
+    use serde_json::Value;
+    use std::net::Ipv4Addr;
+    use tokio_util::sync::CancellationToken;
+    use veoveo_hub_sdk::client::StaticBearer;
+    use veoveo_types::TaskId;
+
+    /// Build the guest in examples/nexus-delivery with the documented rustc
+    /// command and pass its path as VEOVEO_NEXUS_TEST_MODULE.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires a native WebGPU device and the independently built Rust vehicle"]
+    async fn production_url_loader_runs_two_isolated_models_and_a_bounded_miss() {
+        veoveo_hub_sdk::tls::install().expect("install the test HTTP crypto provider");
+        let bytes = tokio::fs::read(
+            std::env::var_os("VEOVEO_NEXUS_TEST_MODULE")
+                .expect("an independently built wasm fixture"),
+        )
+        .await
+        .unwrap();
+        let source = include_str!("../../../../examples/nexus-delivery/delivery.rhai");
+        let too_short = source.replace("maxTicks: 900", "maxTicks: 1");
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let publisher = tokio::spawn(async move {
+            let app =
+                Router::new()
+                    .route("/delivery.rhai", get(move || async move { source }))
+                    .route(
+                        "/short.rhai",
+                        get(move || {
+                            let body = too_short.clone();
+                            async move { body }
+                        }),
+                    )
+                    .route(
+                        "/ground_rover.wasm",
+                        get(move || {
+                            let bytes = bytes.clone();
+                            async move {
+                                ([("content-type", "application/wasm")], bytes).into_response()
+                            }
+                        }),
+                    );
+            axum::serve(listener, app).await.unwrap();
+        });
+        let http = reqwest::Client::new();
+        let hub = url::Url::parse("http://unused.invalid/").unwrap();
+        let caller = HubClient::new(
+            hub.join("mcp/testing").unwrap(),
+            http,
+            StaticBearer::new("unused"),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let run = async |name: &str| {
+            let request = NexusRunRequest {
+                scenario_url: format!("{origin}/{name}.rhai"),
+            };
+            let admitted = admit(hub.clone(), caller.clone(), &request).await.unwrap();
+            let loaded = verify(hub.clone(), caller.clone(), &request, &admitted)
+                .await
+                .unwrap();
+            let store = directory.path().join(format!("{name}.redb"));
+            let recording = tokio::task::spawn_blocking(move || {
+                physics::run(loaded, TaskId::new(), &store, &CancellationToken::new())
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            serde_json::to_value(recording).unwrap()
+        };
+        let completed = run("delivery").await;
+        assert_eq!(completed["missionOutcome"], "completed");
+        let frames = completed["frames"].as_array().unwrap();
+        for (index, frame) in frames.iter().enumerate() {
+            assert_eq!(frame["tick"].as_u64(), Some(index as u64));
+        }
+        let east = frames[60]["poses"][0]["translationM"][0].as_f64().unwrap();
+        let west = frames[60]["poses"][1]["translationM"][0].as_f64().unwrap();
+        assert!(
+            west > east + 0.1,
+            "gain alters the measured trajectory, {east} vs {west}"
+        );
+        let deliveries = completed["deliveries"].as_array().unwrap();
+        assert_eq!(deliveries.len(), 2);
+        assert_eq!(deliveries[0]["entity"], "rover-west");
+        assert_eq!(deliveries[1]["entity"], "rover-east");
+        for (index, delivery) in deliveries.iter().enumerate() {
+            assert_eq!(delivery["point"]["step"].as_u64(), Some(index as u64 + 1));
+            assert_eq!(delivery["receipt"]["exchange"]["rate"], "deliver");
+        }
+        assert!(!completed.to_string().contains(&origin));
+        let miss: Value = run("short").await;
+        assert_eq!(miss["missionOutcome"], "failed");
+        assert_eq!(miss["frames"].as_array().unwrap().len(), 2);
+        assert!(miss["deliveries"].as_array().unwrap().is_empty());
+        publisher.abort();
+    }
 }

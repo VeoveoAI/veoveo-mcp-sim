@@ -20,7 +20,13 @@ External Bioma package fixtures use an explicit test feature.
 ## Bevy and Nexus delivery runs
 
 The selectable `bevy-nexus` branch serves the same `sim` service and
-`sim__run` Task entry point. A delivery run names an ordinary HTTP(S)
+`sim__run` Task entry point. Factory startup builds the checkout with
+`--locked --features scoped-skills` and runs the server with `--nexus-only`. It uses a
+Linux NVIDIA Vulkan adapter through WebGPU. The branch image installs Rust
+1.100.0, `cargo-gpu` 0.10.0 and the Rust-GPU compiler for its pinned Nexus
+shader crate. The server can start without the physics adapter. It requests
+an adapter when a Task starts a world. A legacy request on this branch
+receives an unsupported-backend error. A delivery run names an ordinary HTTP(S)
 `scenarioUrl`. Rust reads the bounded Rhai scenario and resolves its relative
 vehicle URL against the scenario response's final URL. The run needs no
 particular repository or package layout. A Hub URL can traverse Lore's
@@ -93,6 +99,7 @@ neither function. See the ABI table for the shapes and physical units.
 
 Rhai setup can call `describe_vehicle(url)` to read the same descriptor
 projection exposed by `inspect_vehicle` and `list_scenario_vehicles`.
+Rhai exposes a property's numeric default as `default_value`.
 Each lookup reads the explicit model or scenario as the current caller.
 Discovery validates the descriptor and required ABI export signatures without
 instantiating a vehicle, invoking guest code or allocating a GPU world. Discovery
@@ -100,6 +107,31 @@ includes declared documentation. Optional `skill://` links point to existing
 Veoveo skills whose own content readers apply their grants. A model cannot
 create a global MCP tool, resource, skill, model listing or permission by
 declaring it.
+
+### Published vehicle-package skills
+
+A private vehicle package repository can opt into native Skills discovery by
+publishing repository metadata `veoveo.sim.skills` with text `true`. Sim uses
+the caller-readable Lore collection with that exact metadata value. It pins the
+authorized default branch and finds authored `SKILL.md` files in the package
+tree. The directory can be nested, within the scoped key's encoded size limit.
+Sim omits a skill with an unrepresentable address or invalid manifest. Other
+skills in the same source remain available. The authored directory, YAML name
+and files retain the Agent Skills meaning. Discovery reads source data only.
+
+The scoped package key names the publisher repository, exact revision and
+parent directory of the authored skill directory. An exact skill or file
+read decodes that key, rechecks admission of the publishing source as the
+current caller, and reads the complete skill from the pinned native tree.
+A scenario grant by itself supplies no permission to its linked publisher.
+The namespace distinguishes unrelated publishers with the same authored
+skill name. The key has no credentials or URL query. Arbitrary external
+models remain inspectable by URL. A descriptor can refer to an existing
+`skill://` address or declare `.../SKILL.md` relative to its own package.
+For a relative published reference Sim uses only the trusted Hub's successful
+`Content-Location` to identify the contributing publisher and revision.
+The original scenario response URL remains the base for executable model
+references. Third-party hosts can supply relative documentation.
 
 ## Authored simulation definitions
 
@@ -697,25 +729,20 @@ mission.
 
 ## Factory source build
 
-This is one ordinary factory server. `openshell/image/Dockerfile` has one
-digest-pinned `FROM` of the trusted simulation runtime image, which contains its
-Python worker, exact native task dependencies, confinement binary and Rust
-toolchain. The factory builds only that image context; it does not receive the
-server source through a second container or launcher. Native Lore fetches the
-reviewed server tree into `/sandbox/src`, then executable `openshell/run` builds
-the server with its committed Cargo lock and `server` feature and replaces itself
-with that binary. The runtime is a private child in the same GPU sandbox. The root
-`Dockerfile` stays the check build, the gate before a push: it tests the `server` feature the
-factory builds as well as the default features, which compile none of the server's modules.
+This is one ordinary factory server. The factory builds the branch's
+`openshell/image/` context. It contains the pinned Rust and Rust-GPU toolchain
+and the libraries required for NVIDIA Vulkan. The shader compiler is prepared
+in that image so startup uses the pinned compiler. The repository's root check
+image uses the same shader toolchain setup, then checks the hosted and library
+features. Native Lore fetches the reviewed tree into `/sandbox/src`, and
+`openshell/run` builds the checkout with its committed Cargo.lock and serves
+Nexus through the normal MCP entry point.
 
-The run script keeps deployment keys under `/sandbox/state/keys` and finite-run
-scratch under `/sandbox/state/sim/runs`, outside each child's admitted subtree.
-Factory-supplied deployment, registration, Hub and port settings use the standard
-SDK contract. The runtime image opts in to the GPU through its NVIDIA environment;
-no new Kubernetes device claim, provider or credential is introduced. The branch
-uses the installation's existing base policy, including caller-bound native Lore
-mount reads and ordinary Artifact calls. A measured missing capability fails
-closed and is resolved at its owner, not through a local source or identity fallback.
+Deployment keys remain under `/sandbox/state/keys` and run scratch under
+`/sandbox/state/sim/runs`. Deployment, registration, Hub and port settings use
+the standard SDK contract. The image opts into the GPU through its NVIDIA
+environment. The branch uses the installation's existing base policy and
+reads native Lore and Artifact as the caller.
 
 
 ## Reviewing a recording with native events

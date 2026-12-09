@@ -161,6 +161,16 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                     .await.map_err(|error| ErrorData::invalid_params(error.to_string(), None).into())
             },
         );
+    #[cfg(feature = "scoped-skills")]
+    let routes = routes.scoped_skills(
+        RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
+        |domain, context| async move {
+            crate::package_skills::list(domain.reader(&context)?).await
+        },
+        |domain, address, context| async move {
+            crate::package_skills::get(domain.reader(&context)?, address).await
+        },
+    );
     app::register(routes)
         .app_tools(
             &app::uri(),

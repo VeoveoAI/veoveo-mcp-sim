@@ -7,8 +7,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates clang cmake git pkg-config \
     && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log \
     && rustup component add clippy rustfmt
-RUN useradd --create-home --uid 1000 --shell /bin/bash sandbox \
-    && chown -R sandbox:sandbox /usr/local/rustup /usr/local/cargo
+ENV XDG_CACHE_HOME=/var/cache/veoveo
+COPY openshell/image/install-nexus-toolchain.sh /tmp/install-nexus-toolchain.sh
+RUN sh /tmp/install-nexus-toolchain.sh \
+    && rm /tmp/install-nexus-toolchain.sh \
+    && useradd --create-home --uid 1000 --shell /bin/bash sandbox \
+    && chown -R sandbox:sandbox /var/cache/veoveo /usr/local/rustup /usr/local/cargo
 USER sandbox
 
 FROM dev AS source
@@ -16,14 +20,11 @@ WORKDIR /home/sandbox/src
 COPY --chown=sandbox:sandbox . .
 
 FROM source AS check
-# The default features compile none of the server's modules and the factory builds the `server`
-# feature, so the tests run with each. The mission fixtures need the separate content project
-# and run apart. Cargo's registry, Git checkouts and the target stay in BuildKit cache mounts of
-# the build host, owned by the sandbox user, so consecutive checks reuse compiled crates.
+# GPU tests and mission fixtures require their own platform or content and run separately.
 RUN --mount=type=cache,id=veoveo-mcp-sim-cargo-registry,target=/usr/local/cargo/registry,uid=1000,sharing=locked \
     --mount=type=cache,id=veoveo-mcp-sim-cargo-git,target=/usr/local/cargo/git,uid=1000,sharing=locked \
     --mount=type=cache,id=veoveo-mcp-sim-target,target=/home/sandbox/src/target,uid=1000,sharing=locked \
     cargo fmt --all -- --check \
     && cargo clippy --locked --all-targets --all-features -- -D warnings \
     && cargo test --locked --workspace --all-targets \
-    && cargo test --locked --features server --all-targets
+    && cargo test --locked --features scoped-skills --all-targets

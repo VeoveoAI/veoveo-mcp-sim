@@ -2,10 +2,9 @@
 # Native factory startup runs this exact checked-out server source.
 set -eu
 export CARGO_BUILD_JOBS=4
-cargo build --locked --release --features server --bin veoveo-mcp-sim
+cargo build --locked --release --features scoped-skills --bin veoveo-mcp-sim
 export VEOVEO_KEY_DIRECTORY=/sandbox/state/keys
 export VEOVEO_SIM_RUNS_DIRECTORY=/sandbox/state/sim/runs
-# Finite native learning can exceed the CLI default; the existing validated ceiling applies.
 export VEOVEO_SIM_WALL_TIMEOUT_SECS="${VEOVEO_SIM_WALL_TIMEOUT_SECS:-7200}"
 mkdir -p "$VEOVEO_KEY_DIRECTORY" "$VEOVEO_SIM_RUNS_DIRECTORY"
-exec target/release/veoveo-mcp-sim
+exec target/release/veoveo-mcp-sim --nexus-only

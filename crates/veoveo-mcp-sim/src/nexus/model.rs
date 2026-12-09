@@ -1,8 +1,8 @@
 //! Bounded static model metadata, shared by Rhai, MCP and admission.
 use super::{fetch::Source, vehicle};
 use crate::api::vehicle::{
-    ModelDescriptor, NumericProperty, PropertyAccess, PropertyValue, VehicleControl, VehicleModel,
-    VehicleObservation,
+    ModelDescriptor, ModelSkillReference, NumericProperty, PropertyAccess, PropertyValue,
+    VehicleControl, VehicleModel, VehicleObservation,
 };
 use anyhow::{Context, Result, ensure};
 use rhai::{Array, Dynamic, Engine};
@@ -49,10 +49,26 @@ pub(super) fn compile(source: Source) -> Result<Compiled> {
     let descriptor: ModelDescriptor = serde_json::from_slice(section.data())
         .map_err(|_| anyhow::anyhow!("vehicle descriptor is malformed"))?;
     check_descriptor(&descriptor, &module)?;
+    let skill_uris = descriptor
+        .skills
+        .iter()
+        .filter_map(|reference| match reference {
+            ModelSkillReference::Published(uri) => Some(uri.clone()),
+            ModelSkillReference::Relative { path } => {
+                #[cfg(feature = "scoped-skills")]
+                if let Some(model) = &source.native_lore {
+                    return crate::package_skills::reference(model, path);
+                }
+                let _ = path;
+                None
+            }
+        })
+        .collect();
     Ok(Compiled {
         info: VehicleModel {
             sha256: source.digest(),
             descriptor,
+            skill_uris,
         },
         module,
     })
@@ -151,17 +167,26 @@ fn check_descriptor(descriptor: &ModelDescriptor, module: &Module) -> Result<()>
     );
     ensure!(
         descriptor.skills.len() <= 8
-            && descriptor.skills.iter().all(|uri| {
-                url::Url::parse(uri.as_str()).is_ok_and(|url| {
-                    url.scheme() == "skill"
-                        && url.host_str().is_some()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                        && url.query().is_none()
-                        && url.fragment().is_none()
-                })
+            && descriptor.skills.iter().all(|reference| match reference {
+                ModelSkillReference::Published(uri) =>
+                    url::Url::parse(uri.as_str()).is_ok_and(|url| {
+                        url.scheme() == "skill"
+                            && url.host_str().is_some()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.query().is_none()
+                            && url.fragment().is_none()
+                            && url.path().ends_with("/SKILL.md")
+                    }),
+                ModelSkillReference::Relative { path } => {
+                    crate::admission::safe_relative(path).is_ok()
+                        && path
+                            .strip_suffix("/SKILL.md")
+                            .and_then(|parent| parent.rsplit('/').next())
+                            .is_some_and(veoveo_skills::valid_skill_name)
+                }
             }),
-        "declared skills must be ordinary skill resource addresses"
+        "declared skills must be native skill addresses or relative skill files"
     );
     Ok(())
 }
@@ -241,6 +266,13 @@ pub(super) fn register(engine: &mut Engine) {
         .register_get("description", |model: &mut VehicleModel| {
             model.descriptor.description.clone()
         })
+        .register_get("skills", |model: &mut VehicleModel| {
+            model
+                .skill_uris
+                .iter()
+                .map(|uri| Dynamic::from(uri.as_str().to_owned()))
+                .collect::<Array>()
+        })
         .register_get("properties", |model: &mut VehicleModel| {
             model
                 .descriptor
@@ -264,7 +296,7 @@ pub(super) fn register(engine: &mut Engine) {
         .register_get("max", |property: &mut NumericProperty| {
             f64::from(property.max)
         })
-        .register_get("default", |property: &mut NumericProperty| {
+        .register_get("default_value", |property: &mut NumericProperty| {
             f64::from(property.default)
         })
         .register_get("tunable", |property: &mut NumericProperty| {

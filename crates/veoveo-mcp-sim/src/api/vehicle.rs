@@ -24,6 +24,8 @@ pub struct ScenarioVehiclesRequest {
 pub struct VehicleModel {
     pub sha256: Digest,
     pub descriptor: ModelDescriptor,
+    /// Published references scoped to the descriptor or its native package.
+    pub skill_uris: Vec<ResourceUri>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
@@ -62,7 +64,14 @@ pub struct ModelDescriptor {
     #[serde(default)]
     pub documentation: Vec<ModelDocument>,
     #[serde(default)]
-    pub skills: Vec<ResourceUri>,
+    pub skills: Vec<ModelSkillReference>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ModelSkillReference {
+    Published(ResourceUri),
+    Relative { path: String },
 }
 
 #[derive(

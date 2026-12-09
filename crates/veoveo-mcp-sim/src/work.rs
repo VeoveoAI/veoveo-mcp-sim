@@ -61,17 +61,24 @@ pub struct Work {
     pub http: reqwest::Client,
     pub program: Program,
     pub root: PathBuf,
-    pub facts: Arc<RuntimeFacts>,
+    pub facts: Option<Arc<RuntimeFacts>>,
     /// Per-process bounded prototype execution, not a new placement scheduler.
     pub gpu: Arc<Semaphore>,
 }
 
 impl Work {
+    pub(crate) fn legacy_facts(&self) -> Result<&RuntimeFacts> {
+        self.facts
+            .as_deref()
+            .context("this Simulation deployment accepts Nexus scenarios")
+    }
+
     pub async fn admit(&self, mut request: RunRequest, caller: HubClient) -> Result<Admitted> {
         if self.gpu.is_closed() {
             return Err(ExecutionUnavailable.into());
         }
-        self.facts.admit(request.expected_runtime.as_ref())?;
+        let facts = self.legacy_facts()?;
+        facts.admit(request.expected_runtime.as_ref())?;
         let parent_report = crate::relationships::admit(
             request.parent_report,
             &ArtifactClient::new(caller.clone(), self.http.clone()),
@@ -79,7 +86,7 @@ impl Work {
         .await?;
         let root = tempfile::tempdir_in(&self.root)?;
         let source = Reader::new(self.hub.clone(), self.http.clone(), caller)
-            .prepare_admission(&request, root.path(), &self.facts)
+            .prepare_admission(&request, root.path(), facts)
             .await?;
         let materialized = match source {
             crate::admission::AdmissionSource::Materialized(value) => *value,
@@ -141,8 +148,8 @@ impl Work {
             return crate::nexus::run(&self, ctx).await;
         }
         let admitted: Admitted = serde_json::from_value(ctx.task().request.clone())?;
-        self.facts
-            .admit(admitted.request.expected_runtime.as_ref())?;
+        let facts = self.legacy_facts()?;
+        facts.admit(admitted.request.expected_runtime.as_ref())?;
         let task = ctx.task_id();
         let caller = ctx.client()?;
         // No worker exists while this bounded prototype waits for its one GPU slot.
@@ -202,12 +209,12 @@ impl Work {
             let reader=Reader::new(self.hub.clone(),self.http.clone(),caller.clone());
             let materialized=if let Some(plan)=&admitted.episode_plan {
                 tokio::select! {
-                    value=reader.materialize_planned(&admitted.request,&source_root,plan,&self.facts)=>value?,
+                    value=reader.materialize_planned(&admitted.request,&source_root,plan,facts)=>value?,
                     ()=stop.cancellation.cancelled()=>return Err(TaskStop::Cancelled.into()),
                     ()=stop.interruption.cancelled()=>anyhow::bail!("source verification interrupted before physics"),
                 }
             } else {
-                reader.materialize(&admitted.request,&source_root,Some(&admitted.inputs),&self.facts).await?
+                reader.materialize(&admitted.request,&source_root,Some(&admitted.inputs),facts).await?
             };
             report_inputs=materialized.inputs.clone();
             report_selection=Some(materialized.selection.clone());
@@ -318,7 +325,7 @@ impl Work {
             revision: format!("@{}", admitted.inputs.project.revision.as_str()),
             controller: admitted.request.controller,
             controller_sha256: admitted.request.controller_sha256.clone(),
-            expected_runtime: Some(self.facts.expectation()),
+            expected_runtime: Some(facts.expectation()),
         };
         let controller = admitted
             .request
@@ -334,7 +341,7 @@ impl Work {
             "prePhysicsOutcome":if pre_physics_cancelled {Some("cancelled")}else{None},
             "participants":admitted.request.participants, "participantEvidence":admitted.participant_evidence,
             "parentReport":admitted.parent_report, "dependentPolicies":admitted.dependent_policies,
-            "executables":*self.facts, "physical":physical.as_ref().ok(), "infrastructureError":infrastructure_error,
+            "executables":facts, "physical":physical.as_ref().ok(), "infrastructureError":infrastructure_error,
             "executionGateClosed":execution_gate_closed,
             "outputs":published, "incompleteOutputs":incomplete_outputs,
             "replay":{"tool":"sim__run","arguments":replay,"requiresCurrentInputGrants":true,"bitwiseGpuReplayQualified":false},

@@ -1,20 +1,14 @@
 # Simulation mission component
 
-Simulation executes source-pinned Rhai missions as caller-authorized `sim__run`
-Tasks, using the installed native physics worker and original policy inputs.
-Supported projects include the original MicroDuck cone course, with its walking
-and obstacle-avoidance policies and measured horizontal goal distance, and the
-Warehouse Go2 A → B → dock mission. Authored mission rules accept the worker's real
-observations; a timeout or physical failure is not reported as an arrival.
-
-Each run records accepted requests and observations in the native Axionomy store.
-Its original same-run camera recording and verified frame-time map are retained
-through Artifact for review alongside the outcome and exact source inputs.
-Terminal failures remain explicit. See [the owning design](crates/veoveo-mcp-sim/DESIGN.md).
+The `bevy-nexus` branch runs finite simulations as caller-authorized `sim__run`
+Tasks. A Rhai scenario names independently built Rust vehicle modules by URL.
+Bevy owns the fixed simulation schedule, Nexus solves vehicle motion and Axionomy
+records an exchange at each measured delivery. Artifact retains the poses, exact
+delivery ticks and native semantic store. See the [delivery example](examples/nexus-delivery/README.md)
+and [the owning design](crates/veoveo-mcp-sim/DESIGN.md).
 
 All Axionomy crates resolve from one immutable Git revision. The check runs formatting,
-Clippy with every feature, and the tests of the default features and of `server`, which
-the factory builds and the default features do not compile:
+Clippy with every feature and the library and hosted server tests:
 
 ```sh
 docker build --target check .
@@ -37,14 +31,13 @@ worker protocol is the typed contract in
 [`contract.rs`](crates/veoveo-mcp-sim/src/contract.rs). Captured steps are exact counts;
 the acceptance gates and timing belong to the bound physical task/controller.
 
-The factory builds the locked Rust server from its exact Lore checkout using
-executable [`openshell/run`](openshell/run). Its
-[`environment image`](openshell/image/Dockerfile) derives from one immutable
-simulation runtime image; the worker is a private child in that sandbox. Deployment
-and registration settings come from the factory's normal SDK contract. Keys and
-run scratch use separate directories under `/sandbox/state`; no project source
-supplies executable Python. Publishing source does not by itself establish that
-the controller, GPU confinement or physical mission has been qualified.
+The factory builds the locked Rust checkout with [`openshell/run`](openshell/run).
+Its [environment image](openshell/image/Dockerfile) supplies the pinned Rust and
+Rust-GPU toolchain and uses NVIDIA Vulkan. On a workstation with Rust 1.100.0,
+`cargo-gpu` 0.10.0 and the Nexus shader toolchain installed, the same entry point
+is `cargo run --locked --features scoped-skills -- --nexus-only`. Supply the usual
+Hub registration and deployment settings. Keys and scratch use separate
+directories under `/sandbox/state` in the factory.
 
 The native Simulation App is `ui://sim/runs` (Hub `/apps/sim/runs`). It discovers
 caller-readable retained reports through Artifact, inspects accepted observations

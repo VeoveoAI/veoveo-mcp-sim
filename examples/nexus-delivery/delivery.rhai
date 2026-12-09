@@ -7,7 +7,7 @@ fn scenario() {
             #{
                 vehicleUrl: model_url,
                 entity: "rover-east",
-                properties: [#{key: "traction_gain", value: tunables[0].default}],
+                properties: [#{key: "traction_gain", value: tunables[0].default_value}],
                 startXzM: [0.0, -1.5],
                 destinationXzM: [8.0, -1.5],
                 cruiseMps: 2.0,

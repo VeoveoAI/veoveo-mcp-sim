@@ -1312,10 +1312,9 @@ struct NativeProjectCatalog {
     metadata_filter: ProjectMetadataMatch,
 }
 
-fn project_catalog(bytes: &[u8]) -> Result<Vec<crate::api::ProjectRepository>> {
+fn project_catalog(bytes: &[u8], metadata: &str) -> Result<Vec<crate::api::ProjectRepository>> {
     let native: NativeProjectCatalog = serde_json::from_slice(bytes)?;
-    let matched =
-        |value: &ProjectMetadataMatch| value.key == SIM_PROJECT_KEY && value.text == "true";
+    let matched = |value: &ProjectMetadataMatch| value.key == metadata && value.text == "true";
     ensure!(
         matched(&native.metadata_filter),
         "native project metadata query was not verified"
@@ -1378,6 +1377,13 @@ impl Reader {
     }
 
     pub(crate) async fn project_repositories(&self) -> Result<Vec<crate::api::ProjectRepository>> {
+        self.published_repositories(SIM_PROJECT_KEY).await
+    }
+
+    pub(crate) async fn published_repositories(
+        &self,
+        metadata: &'static str,
+    ) -> Result<Vec<crate::api::ProjectRepository>> {
         let mut url = self.base.clone();
         url.set_query(None);
         url.set_fragment(None);
@@ -1386,13 +1392,13 @@ impl Reader {
             .clear()
             .extend(["lore", "repositories"]);
         url.query_pairs_mut()
-            .append_pair("metadataKey", SIM_PROJECT_KEY)
+            .append_pair("metadataKey", metadata)
             .append_pair("metadataText", "true");
         // At most 4096 records with bounded names/defaults and one short exact match.
         let (_, bytes) = self
             .get(url, ReadPhase::Repositories, 4 * 1024 * 1024)
             .await?;
-        project_catalog(&bytes)
+        project_catalog(&bytes, metadata)
     }
 
     /// Native, current-caller-readable repository names. This grants no source access.
@@ -1568,6 +1574,82 @@ impl Reader {
             "source tree exceeds file bound"
         );
         Ok((pinned, tree))
+    }
+
+    /// Find Agent Skills directories in one exact source tree. Every file remains
+    /// bound to the publisher's repository, revision and attributed content address.
+    #[cfg(feature = "scoped-skills")]
+    pub(crate) async fn package_skill_roots(
+        &self,
+        repository: &RepositoryId,
+        branch: &str,
+    ) -> Result<Vec<(SourceIdentity, String)>> {
+        let (revision, tree) = self.tree(repository, branch).await?;
+        let mut entries = std::collections::BTreeSet::new();
+        for entry in tree.entries {
+            if entry.kind != Kind::File {
+                continue;
+            }
+            let Some(skill_root) = entry.path.strip_suffix("/SKILL.md") else {
+                continue;
+            };
+            let (parent, name) = skill_root.rsplit_once('/').unwrap_or(("", skill_root));
+            if safe_relative(skill_root).is_ok() && veoveo_skills::valid_skill_name(name) {
+                entries.insert((parent.to_owned(), name.to_owned()));
+            }
+        }
+        Ok(entries
+            .into_iter()
+            .map(|(path, name)| {
+                (
+                    SourceIdentity {
+                        repository: repository.clone(),
+                        revision: revision.clone(),
+                        path: if path.is_empty() { "/".into() } else { path },
+                    },
+                    name,
+                )
+            })
+            .collect())
+    }
+
+    #[cfg(feature = "scoped-skills")]
+    pub(crate) async fn package_skill_files(
+        &self,
+        source: &SourceIdentity,
+        name: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        ensure!(veoveo_skills::valid_skill_name(name), SourceUnavailable);
+        let skill_root = if source.path == "/" {
+            name.to_owned()
+        } else {
+            format!("{}/{name}", source.path)
+        };
+        safe_relative(&skill_root)?;
+        let prefix = format!("{skill_root}/");
+        let exact = format!("@{}", source.revision.as_str());
+        let (_, tree) = self.tree(&source.repository, &exact).await?;
+        let mut files = Vec::new();
+        let mut total = 0;
+        for entry in tree.entries {
+            let Some(path) = entry.path.strip_prefix(&prefix) else {
+                continue;
+            };
+            if entry.kind == Kind::Directory {
+                continue;
+            }
+            ensure!(entry.kind == Kind::File, SourceUnavailable);
+            ensure!(files.len() < veoveo_skills::MAX_FILES, SourceUnavailable);
+            safe_relative(&entry.path)?;
+            let path = path.to_owned();
+            let (_, bytes) = self
+                .input_bytes(&(path.clone(), source.clone(), entry))
+                .await?;
+            total += bytes.len() as u64;
+            ensure!(total <= veoveo_skills::MAX_BYTES, SourceUnavailable);
+            files.push((path, bytes));
+        }
+        Ok(files)
     }
 
     /// Read one retained input at its recorded native address, with current caller authority.
@@ -3240,7 +3322,9 @@ mod tests {
         let listing = serde_json::json!({"metadataFilter":marker,"repositories":[{
             "id":"ab".repeat(16),"name":"A readable project","defaultBranch":"workspace",
             "matchedMetadata":marker}]});
-        let read = |value: &serde_json::Value| project_catalog(&serde_json::to_vec(value).unwrap());
+        let read = |value: &serde_json::Value| {
+            project_catalog(&serde_json::to_vec(value).unwrap(), SIM_PROJECT_KEY)
+        };
         let projects = read(&listing).unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].default_branch, "workspace");

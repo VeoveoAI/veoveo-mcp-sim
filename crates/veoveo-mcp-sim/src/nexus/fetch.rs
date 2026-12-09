@@ -17,6 +17,8 @@ pub(super) struct Reader {
 pub(super) struct Source {
     pub url: Url,
     pub bytes: Vec<u8>,
+    #[cfg(feature = "scoped-skills")]
+    pub native_lore: Option<crate::admission::SourceIdentity>,
 }
 
 impl Source {
@@ -53,7 +55,8 @@ impl Reader {
 
     pub async fn get(&self, url: Url, limit: usize) -> Result<Source> {
         checked(&url)?;
-        let request = if url.origin() == self.hub.origin() {
+        let on_hub = url.origin() == self.hub.origin();
+        let request = if on_hub {
             let token =
                 self.caller.hub_bearer().await.map_err(|_| {
                     anyhow::anyhow!("the Hub did not grant authority for this input")
@@ -75,6 +78,16 @@ impl Reader {
             status => bail!("simulation input returned HTTP {status}"),
         }
         let url = response.url().clone();
+        #[cfg(feature = "scoped-skills")]
+        let native_lore = if on_hub {
+            response
+                .headers()
+                .get(reqwest::header::CONTENT_LOCATION)
+                .and_then(|header| header.to_str().ok())
+                .and_then(|location| source_location(&self.hub, &url, location))
+        } else {
+            None
+        };
         ensure!(
             response
                 .content_length()
@@ -89,7 +102,12 @@ impl Reader {
             );
             bytes.extend_from_slice(&chunk);
         }
-        Ok(Source { url, bytes })
+        Ok(Source {
+            url,
+            bytes,
+            #[cfg(feature = "scoped-skills")]
+            native_lore,
+        })
     }
 }
 
@@ -104,4 +122,76 @@ pub(super) fn checked(url: &Url) -> Result<()> {
         "expected an HTTP(S) input URL without user information or a fragment"
     );
     Ok(())
+}
+
+#[cfg(feature = "scoped-skills")]
+fn source_location(
+    hub: &Url,
+    original: &Url,
+    location: &str,
+) -> Option<crate::admission::SourceIdentity> {
+    if original.origin() != hub.origin() || !location.starts_with('/') || location.starts_with("//")
+    {
+        return None;
+    }
+    let url = original.join(location).ok()?;
+    if url.origin() != hub.origin() || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let mut parts = url.path_segments()?;
+    (parts.next()? == "lore" && parts.next()? == "repositories").then_some(())?;
+    let repository = parts.next()?.to_owned().try_into().ok()?;
+    (parts.next()? == "files").then_some(())?;
+    let revision = parts
+        .next()?
+        .strip_prefix('@')?
+        .to_owned()
+        .try_into()
+        .ok()?;
+    let segments = parts
+        .map(|segment| percent_encoding::percent_decode_str(segment).decode_utf8())
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if segments.iter().any(|part| part.contains('/')) {
+        return None;
+    }
+    let path = segments.join("/");
+    crate::admission::safe_relative(&path).ok()?;
+    Some(crate::admission::SourceIdentity {
+        repository,
+        revision,
+        path,
+    })
+}
+
+#[cfg(all(test, feature = "scoped-skills"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_location_requires_the_hub_and_an_immutable_contributing_file() {
+        let hub = Url::parse("https://hub.example/").unwrap();
+        let original = hub
+            .join("/lore/repositories/root/files/main/link/rover.wasm")
+            .unwrap();
+        let header = format!(
+            "/lore/repositories/{}/files/@{}/nested/test%20%C3%A9/rover.wasm",
+            "34".repeat(16),
+            "ab".repeat(32)
+        );
+        let source = source_location(&hub, &original, &header).unwrap();
+        assert_eq!(source.repository.as_str(), "34".repeat(16));
+        assert_eq!(source.path, "nested/test é/rover.wasm");
+        assert!(
+            source_location(
+                &hub,
+                &original,
+                &header.replace(&format!("@{}", "ab".repeat(32)), "main")
+            )
+            .is_none()
+        );
+        let other = Url::parse("https://host.example/").unwrap();
+        assert!(source_location(&hub, &other, &header).is_none());
+        assert!(source_location(&hub, &original, &format!("//host.example{header}")).is_none());
+    }
 }

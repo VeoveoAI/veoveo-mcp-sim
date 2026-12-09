@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+scoped-skills = ["nexus", "dep:percent-encoding"]
 nexus = ["server", "dep:bevy_app", "dep:bevy_ecs", "dep:khal", "dep:nexus3d", "dep:pollster", "dep:wasmi", "dep:wgpu"]
 default = ["engine"]
 engine = ["dep:rhai", "dep:axionomy", "dep:axionomy-engine", "dep:axionomy-store", "dep:axionomy-studio-api"]
@@ -24,6 +25,7 @@ bevy_ecs = { workspace = true, optional = true }
 khal = { workspace = true, optional = true }
 nexus3d = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
+percent-encoding = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 wasmi = { workspace = true, optional = true }
 veoveo-mcp-repo = { workspace = true, optional = true }

@@ -49,7 +49,8 @@ impl SimTasks {
         caller: &Caller,
     ) -> Result<serde_json::Value, McpError> {
         self.work
-            .facts
+            .legacy_facts()
+            .map_err(|error| McpError::invalid_params(error.to_string(), None))?
             .admit(run.expected_runtime.as_ref())
             .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
         serde_json::to_value(
