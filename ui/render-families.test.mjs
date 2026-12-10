@@ -178,7 +178,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection'].includes(n.id)));
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
   const document = { body,getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
-  const projectCalls=[],heldTaskReads=[];
+  const projectCalls=[],heldTaskReads=[],pageTasks=new Set();
   const heldProjectLists=[];
   const heldModelReads=[];
   const heldListingReads=[];
@@ -191,11 +191,22 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     if(message.method==='tasks/cancel'){
      nativeCalls.push(message);if(cancelPermanent||cancelPending-->0){queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,error:{code:-32603,message:cancelPermanent?'Current owner refused':'retention pending',data:cancelPermanent?{}:{reason:'simulation_retention_pending'}}}}));return;}respond({});return;
     }
+    if(message.method==='resources/read'&&liveFamily){
+     nativeCalls.push(message);
+     const run=message.params.uri.split('/').at(-1);
+     const chosen=liveFamily.tasks?.[run]??(liveFamily.task?.taskId===run?liveFamily.task:null);
+     if(chosen){
+      const info=chosen._meta['ai.veoveo/sim-live'];
+      const projected={run,state:'running',observations:info.uri,lastTick:info.lastTick,point:info.point,moves:info.moves,canApply:info.canApply,pollIntervalMs:chosen.pollIntervalMs};
+      respond({contents:[{uri:message.params.uri,text:JSON.stringify(projected)}]});return;
+     }
+     queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,error:{code:-32002,message:'private Task'}}}));return;
+    }
     if(message.method==='tasks/get'){nativeCalls.push(message);
      if(liveFamily){
       const chosen=liveFamily.tasks?.[message.params.taskId]??(liveFamily.task?.taskId===message.params.taskId?liveFamily.task:null);
-      if(chosen&&liveFamily.holdTaskReads)heldTaskReads.push(()=>respond(chosen));
-      else if(chosen)respond(chosen);
+      if(chosen&&pageTasks.has(message.params.taskId)&&liveFamily.holdTaskReads)heldTaskReads.push(()=>respond(chosen));
+      else if(chosen&&pageTasks.has(message.params.taskId))respond(chosen);
       else queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,error:{code:-32602,message:'private Task'}}}));
       return;
      }
@@ -234,7 +245,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     if(name==='inspect_fork_moves'){respond({structuredContent:nexusTimeline.moveOffers,content:[]});return;}
     if(name==='run'){nativeCalls.push(message);if(refuseFirstRerun){
      refuseFirstRerun=false;respond({isError:true,content:[{text:'The original Task source is unavailable; supply a fresh scenario URL'}]});return;
-    }respond({resultType:'task',taskId:liveFamily?.launchIds?.shift()??'current-owner-opaque-task',pollIntervalMs:liveFamily?.launchDelay??500});return;}
+    }const id=liveFamily?.launchIds?.shift()??'current-owner-opaque-task';pageTasks.add(id);respond({resultType:'task',taskId:id,pollIntervalMs:liveFamily?.launchDelay??500});return;}
     if(name==='list_runs'&&message.params.arguments.model){
      if(deniedModel){respond({isError:true,content:[{text:'private source/provider details'}]});return;}
      const page=modelPages?.[message.params.arguments.cursor||'initial']??{reports:[],nextCursor:null};
@@ -2181,7 +2192,11 @@ test('the parent reopens an owned live child and applies to its refreshed native
  await find('Open live run ↗').onclick();
  assert.equal(app.nativeCalls.at(-1).params.url,'/apps/sim/runs?view=runs&task='+taskId);
  const open=id=>app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',task:id}});
+ // A new page has no page-scoped Tasks, even for the owner.
  open(taskId);await settle();
+ assert.equal(app.nativeCalls.filter(call=>call.method==='tasks/get').length,0);
+ assert.equal(app.nativeCalls.filter(call=>call.method==='resources/read').at(-1).params.uri,'sim://runs/'+taskId);
+ assert.equal(app.ids.get('cancel').hidden,true);
  assert.match(app.ids.get('task-native').textContent,/Observed tick 48/);
  assert.equal(app.ids.get('live-moves').hidden,false);
  await app.ids.get('live-moves').onclick();

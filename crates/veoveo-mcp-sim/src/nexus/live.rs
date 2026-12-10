@@ -19,6 +19,7 @@ use veoveo_hub_sdk::{
     durable_tasks::{TaskContext, authorized_snapshot, task_owner},
     hosting::{ClientContext, ResourceSubscriptions, RoutePolicy, hub_identity},
 };
+use veoveo_mcp_artifact::contract::{ArtifactId, ArtifactResource};
 use veoveo_task::{TaskOwner, TaskRuntime, TaskSnapshot, TaskStatus};
 use veoveo_types::{ResourceAddress, TaskId};
 
@@ -286,6 +287,60 @@ impl LiveRoutes {
         owned_run(&self.runtime, &owner, run).await
     }
 
+    pub(crate) async fn read_status(
+        &self,
+        run: TaskId,
+        http: reqwest::Client,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<RunStatus, ErrorData> {
+        let task = self.authorize_run(run, context).await?;
+        let state = match task.status {
+            TaskStatus::Queued | TaskStatus::Waiting => RunActivity::Waiting,
+            TaskStatus::Running => RunActivity::Running,
+            TaskStatus::CancelRequested => RunActivity::Stopping,
+            TaskStatus::Succeeded => RunActivity::Completed,
+            TaskStatus::Failed => RunActivity::Failed,
+            TaskStatus::Cancelled => RunActivity::Cancelled,
+        };
+        let mut report = None;
+        let mut observations = None;
+        let mut current = None;
+        if task.is_terminal() {
+            if let Some(candidate) = retained_report(&task) {
+                let artifacts =
+                    veoveo_mcp_artifact::client::ArtifactClient::new(context.client()?, http);
+                if let Ok(inspection) = crate::runs::inspect_report(candidate, &artifacts).await
+                    && inspection.document["backend"] == "nexus"
+                    && inspection.document["taskId"] == run.to_string()
+                {
+                    report = Some(inspection.report);
+                }
+            }
+        } else {
+            observations = Some(
+                LiveResource::Observations(run)
+                    .to_uri()
+                    .map_err(|_| refused("the observation address could not be encoded"))?,
+            );
+            current = self.runs.current_native(run);
+        }
+        let moves =
+            task.status == TaskStatus::Running && current.is_some_and(|(_, native)| native.moves);
+        let can_apply = moves && hub_identity(context)?.grants(&SimPermission::RunsControl.name());
+        Ok(RunStatus {
+            run,
+            state,
+            poll_interval_ms: task.poll_interval_ms,
+            observations,
+            last_tick: current.map(|(tick, _)| tick),
+            point: current
+                .map(|(_, native)| axionomy_studio_api::PointId::from(native.point).to_string()),
+            moves,
+            can_apply,
+            report,
+        })
+    }
+
     pub(crate) async fn read(
         &self,
         run: TaskId,
@@ -409,6 +464,24 @@ impl LiveRoutes {
             ));
         }
         self.runs.apply_move(request).await
+    }
+}
+
+fn retained_report(task: &TaskSnapshot) -> Option<ArtifactId> {
+    let uri = task
+        .result_uri
+        .as_ref()
+        .map(veoveo_types::ResourceUri::as_str)
+        .or_else(|| {
+            let failure = task
+                .error
+                .as_ref()
+                .filter(|failure| failure.code == "mission_failed")?;
+            failure.details.as_ref()?.get("report")?.as_str()
+        })?;
+    match ArtifactResource::parse(uri).ok()? {
+        ArtifactResource::Artifact(id) => Some(id),
+        _ => None,
     }
 }
 

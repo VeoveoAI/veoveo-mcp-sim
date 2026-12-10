@@ -2360,9 +2360,14 @@ Artifact edge and report digest checks. The active list reads the current
 owner's ordinary Sim Task pages and compares every task's admitted parent
 binding against that same currently readable report. It includes waiting
 and cancelling state where observed, with an exact solver tick and native
-point only once the matching world publishes them. A direct Task link
-rehydrates that one owned Task through `tasks/get`. Opening or closing its
-view leaves all other Tasks and their clocks running. The Task panel can return
+point only once the matching world publishes them. A direct Task link reads `sim://runs/{run}` as its current owner on the
+same Sim deployment. This read-only resource identifies the native Task
+state, current observations and any presently readable retained report.
+It uses the native Task snapshot and never returns the Task request.
+The Hub App bridge still reserves `tasks/get`, `tasks/update` and
+`tasks/cancel` for Tasks started by the current page. Reopening a run
+does not enable those operations. Opening or closing its view leaves
+all other Tasks and their clocks running. The Task panel can return
 to its known parent and start another child in the same tab; returning retires
 only that tab’s observer. Reruns have independent
 native roots. A fork records its selected parent point without fabricating a

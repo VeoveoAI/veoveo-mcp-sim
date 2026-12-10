@@ -2248,21 +2248,36 @@ function selectNexusTask(id){
  nativeEntry=null;nativeInput=null;requestedPoint=null;requestedTrial=null;acceptScenarioResult=false;
  if(initialized){projects?.mode(false);void openNexusTask(id);}
 }
+async function readReopenedTask(id){
+ const uri='sim://runs/'+id;
+ const result=await request('resources/read',{uri});
+ if(!Array.isArray(result.contents)||result.contents.length!==1||result.contents[0].uri!==uri
+  ||typeof result.contents[0].text!=='string')throw Error('Task unavailable');
+ const value=JSON.parse(result.contents[0].text);
+ const advance=['waiting','running','stopping'].includes(value.state);
+ const ended=['completed','failed','cancelled'].includes(value.state);
+ const expected='sim://runs/'+id+'/observations';
+ if(value.run!==id||(!advance&&!ended)
+  ||(advance?value.observations!==expected:value.observations!=null)
+  ||(value.report!=null&&(!ended||!uuidPattern.test(value.report))))throw Error('Task unavailable');
+ return {taskId:id,status:advance?'working':value.state,state:value.state,pollIntervalMs:value.pollIntervalMs,
+  report:value.report,_meta:{'ai.veoveo/sim-live':{uri:expected,lastTick:value.lastTick,point:value.point,
+   moves:value.state==='running'&&value.moves===true,canApply:value.canApply===true}}};
+}
 async function openNexusTask(id){
  const generation=++openGeneration;
  clearNexusTask();selected=null;assets=null;activeFamily=null;derivedState=null;render();
  $('error').textContent='';
  try{
-  const value=await request('tasks/get',{taskId:id});
+  const value=await readReopenedTask(id);
   if(closed||generation!==openGeneration||requestedNexusTask!==id)return;
   if(!liveTaskMetadata(value,id))throw Error('unavailable');
   requestedNexusTask=null;
   if(['working','input_required'].includes(value.status)){
-   currentTask={id,nexus:true};updateNexusLaunch();taskView(value);schedule(value.pollIntervalMs);
+   currentTask={id,nexus:true,reopened:true};updateNexusLaunch();taskView(value);schedule(value.pollIntervalMs);
   }else{
    taskView(value);
-   const report=resultReport(value.result);
-   if(report)await open(report);
+   if(value.report)await open(value.report);
   }
  }catch{
   if(generation===openGeneration&&requestedNexusTask===id){
@@ -2317,7 +2332,7 @@ async function loadLiveMoves(state,set,notice){
  }catch{if(active())status.textContent=notice?notice+' The current candidate set is unavailable.':'The current candidate set is unavailable.';}
 }
 function taskView(t){
- $('task').hidden=false;$('task-status').textContent=human(t.status);$('task-detail').textContent=JSON.stringify(t,null,2);$('cancel').hidden=!currentTask;
+ $('task').hidden=false;$('task-status').textContent=human(t.state??t.status);$('task-detail').textContent=JSON.stringify(t,null,2);$('cancel').hidden=!currentTask||currentTask.reopened===true;
  const live=nexusLiveLink(t),button=$('earth-live');button.hidden=!live;button.onclick=live?()=>openLink(live):null;
  const active=['working','input_required'].includes(t.status);
  const meta=active?liveTaskMetadata(t,currentTask?.id):null;
@@ -2348,7 +2363,7 @@ async function poll(){
  const task=currentTask,generation=openGeneration;
  if(!task||closed)return;
  try{
-  const value=await request('tasks/get',{taskId:task.id});
+  const value=task.reopened?await readReopenedTask(task.id):await request('tasks/get',{taskId:task.id});
   if(currentTask!==task||closed)return;
   if(task.nexus&&!liveTaskMetadata(value,task.id))throw Error('Task unavailable');
   taskView(value);
@@ -2356,7 +2371,7 @@ async function poll(){
   currentTask=null;$('cancel').hidden=true;$('task-parent').hidden=true;updateNexusLaunch();render();
   await listing();
   if(closed||generation!==openGeneration||currentTask)return;
-  const report=resultReport(value.result);if(report)await open(report);
+  const report=task.reopened?value.report:resultReport(value.result);if(report)await open(report);
  }catch(e){
   if(currentTask===task&&task.nexus){clearNexusTask();error('The selected simulation Task is unavailable.');}
   else if(currentTask===task)error(e);
@@ -2368,7 +2383,7 @@ function retentionPending(error){return error?.data?.reason==='simulation_retent
 function retentionStatus(text){const element=$('retention-status');if(element)element.textContent=text}
 function cancelledReportName(value){const message=value?.statusMessage;return typeof message==='string'?message.match(/exact Artifact name: (simulation-[0-9a-f-]{36}-report\.json)/)?.[1]||null:null}
 async function cancelAndRetain(task){
- if(!task||currentTask!==task)return;
+ if(!task||currentTask!==task||task.reopened)return;
  const generation=openGeneration,epoch=++retentionEpoch,started=performance.now();
  const active=()=>!closed&&epoch===retentionEpoch&&generation===openGeneration&&(!currentTask||currentTask===task);
  $('cancel').disabled=true;

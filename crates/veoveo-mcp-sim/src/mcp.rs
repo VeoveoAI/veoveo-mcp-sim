@@ -197,6 +197,14 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
         );
     #[cfg(feature = "nexus")]
     let routes = routes
+        .template::<crate::api::live::ReadRunStatus, _, _>(
+            veoveo_hub_sdk::hosting::ResourceBuilder::new("Owned simulation run status")
+                .reader(|domain: SimMcp, request: crate::api::live::ReadRunStatus, context| async move {
+                    domain.live()?.read_status(request.run, domain.http.clone(), &context).await
+                })
+                .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
+                .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
+        )
         .template::<crate::api::live::ReadObservations, _, _>(
             veoveo_hub_sdk::hosting::ResourceBuilder::new("Current simulation observations")
                 .reader(|domain: SimMcp, request: crate::api::live::ReadObservations, context| async move {

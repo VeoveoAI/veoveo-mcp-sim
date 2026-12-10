@@ -3,7 +3,8 @@ use super::SimProvider;
 use super::assembly::{PartLayout, PartTransform};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use veoveo_types::{ResourceProfile, ResourceProfileSpec, ResourceRouteError, TaskId};
+use veoveo_mcp_artifact::contract::ArtifactId;
+use veoveo_types::{ResourceProfile, ResourceProfileSpec, ResourceRouteError, ResourceUri, TaskId};
 
 pub const LIVE_RESOURCE_META: &str = "ai.veoveo/sim-live";
 pub const NEXUS_FRAME: &str = "local-x-east-y-up-z-south";
@@ -30,6 +31,45 @@ impl ResourceProfile for LiveAddresses {
     parse = |address| match address { LiveResource::Observations(run) => Some(Self {run:*run}) })]
 pub struct ReadObservations {
     pub run: TaskId,
+}
+
+#[veoveo_types::resource_address(routes(LiveAddresses), schema = derived, wire, parse = borrowed, display)]
+pub enum StatusResource {
+    #[resource(template = "sim://runs/{run}")]
+    Run(#[resource(variable = "run", error = |_| ResourceRouteError::Field)] TaskId),
+}
+
+#[derive(Clone, Debug)]
+#[veoveo_hub_sdk::resource_read(provider = SimProvider, address_type = StatusResource, content = RunStatus,
+    template = "sim://runs/{run}", address = StatusResource::Run(self.run),
+    parse = |address| match address { StatusResource::Run(run) => Some(Self {run:*run}) })]
+pub struct ReadRunStatus {
+    pub run: TaskId,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum RunActivity {
+    Waiting,
+    Running,
+    Stopping,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunStatus {
+    pub run: TaskId,
+    pub state: RunActivity,
+    pub poll_interval_ms: Option<u64>,
+    pub observations: Option<ResourceUri>,
+    pub last_tick: Option<u32>,
+    pub point: Option<String>,
+    pub moves: bool,
+    pub can_apply: bool,
+    pub report: Option<ArtifactId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -289,5 +329,23 @@ mod tests {
         );
         cursor.toggle(&observation);
         assert_eq!(cursor.select(&observation).unwrap().frame.tick, 19);
+    }
+}
+
+#[cfg(test)]
+mod run_status_tests {
+    use super::*;
+    use veoveo_types::ResourceAddress as _;
+
+    #[test]
+    fn run_status_and_observation_paths_are_distinct() {
+        let run = TaskId::new();
+        let status = StatusResource::Run(run).to_uri().unwrap();
+        let observations = LiveResource::Observations(run).to_uri().unwrap();
+        assert!(
+            matches!(StatusResource::parse(status.as_str()), Ok(StatusResource::Run(id)) if id == run)
+        );
+        assert!(LiveResource::parse(status.as_str()).is_err());
+        assert!(StatusResource::parse(observations.as_str()).is_err());
     }
 }
