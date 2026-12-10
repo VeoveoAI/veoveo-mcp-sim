@@ -114,28 +114,6 @@ fn grant_directory(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::grant_directory;
-    use std::path::Path;
-
-    #[test]
-    fn viewer_uses_the_cli_grant_directory_before_the_default() {
-        assert_eq!(
-            grant_directory(Some("/grants".into()), Some("/xdg".into()), None).unwrap(),
-            Path::new("/grants"),
-        );
-        assert_eq!(
-            grant_directory(None, Some("/xdg".into()), None).unwrap(),
-            Path::new("/xdg/veoveo-hub-sdk-cli/grants"),
-        );
-        assert_eq!(
-            grant_directory(None, Some("relative".into()), Some("/home/example".into())).unwrap(),
-            Path::new("/home/example/.config/veoveo-hub-sdk-cli/grants"),
-        );
-    }
-}
-
 impl Drop for Follow {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
@@ -199,4 +177,26 @@ async fn watch_run(
         }
     }
     anyhow::bail!("the simulation observation subscription ended")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grant_directory;
+    use std::path::Path;
+
+    #[test]
+    fn viewer_uses_the_cli_grant_directory_before_the_default() {
+        assert_eq!(
+            grant_directory(Some("/grants".into()), Some("/xdg".into()), None).unwrap(),
+            Path::new("/grants"),
+        );
+        assert_eq!(
+            grant_directory(None, Some("/xdg".into()), None).unwrap(),
+            Path::new("/xdg/veoveo-hub-sdk-cli/grants"),
+        );
+        assert_eq!(
+            grant_directory(None, Some("relative".into()), Some("/home/example".into())).unwrap(),
+            Path::new("/home/example/.config/veoveo-hub-sdk-cli/grants"),
+        );
+    }
 }
