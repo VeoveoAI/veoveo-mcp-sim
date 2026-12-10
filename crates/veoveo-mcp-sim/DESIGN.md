@@ -848,7 +848,8 @@ Git checkout cache under `/sandbox/.cargo`, and compiler and shader build
 outputs are on the sandbox disk. Cargo-gpu takes its Rustup check lock in the
 system temporary directory. Native Lore fetches the reviewed tree into
 `/sandbox/src`, and `openshell/run` builds the checkout with its committed
-Cargo.lock and serves Nexus through the normal MCP entry point.
+Cargo.lock using one Cargo job in the Factory sandbox before serving Nexus
+through the normal MCP entry point.
 
 Deployment keys remain under `/sandbox/state/keys` and run scratch under
 `/sandbox/state/sim/runs`. Deployment, registration, Hub and port settings use
