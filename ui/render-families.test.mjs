@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '' } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusTimeline = null } = {}) {
   const heldTimelineReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
@@ -48,6 +48,12 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   if(failedProjection)report.document=failedProjection;
   const assets = { selection: family === 'training' ? { missionName:'Native A1 learning',robot:{name:'Unitree A1',viewUri:'/model'},nativeEnvironment:{numEnvs:256,seed:17,maxIterations:25} } : { missionName:'Go2 locomotion gates',robot:{name:'Unitree Go2',viewUri:'/model'},scene:{name:'Open Court',viewUri:'/scene'} }, video:family === 'training'?null:{viewUri:'/private-video'},reviewUri:'https://sim.example/review/fixture-report' };
   const history = { point:'native:0',package:{name:family},document:{source:{key:family},frames:[]} };
+  if(nexusTimeline){
+   const {nexusDeliveries,recordedPoint}=nexusTimeline;
+   report.document={backend:'nexus',physical:{mission:{status:nexusDeliveries.length?'completed':'failed',
+    lastTick:551,deliveries:nexusDeliveries,point:recordedPoint}},outputs:{semanticSnapshot:{artifact:'fixture-snapshot'}}};
+   Object.assign(history,nexusTimeline,{report:report.report});
+  }
   assets.report=report.report;assets.unavailable=null;assets.trial=null;
   assets.relatedRuns=relatedRuns;
   assets.library=library;
@@ -217,7 +223,11 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     if(name==='list_runs'){value={reports:reportPages?.[message.params.arguments.cursor?'next':'initial']??(listing||(projectsFixture?[]:[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}])),nextCursor:reportPages&&!message.params.arguments.cursor?'next-page':null};if(holdListing){const held=value;heldListingReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
     else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value={...report,report:message.params.arguments.report,reviewUri:'https://sim.example/review/'+encodeURIComponent(message.params.arguments.report)};const held=value,failed=reportFailures-->0||reportFailureIds.includes(message.params.arguments.report),reply=()=>respond(failed?{isError:true,content:[{text:'report is unavailable or not readable by the caller; private provider diagnostic'}]}:{structuredContent:held,content:[]});if(holdRunRead){heldRunReads.push(reply);return;}reply();return;}
     else if(name==='inspect_assets'){initialTitles.push(ids.get('inspection').querySelector('h1')?.textContent);if(deniedAssets){respond({isError:true,content:[{text:'Current source unavailable'}]});return;}const requested=message.params.arguments.trial??(family==='game'?defaultRecordingTrial:null),askedReport=message.params.arguments.report;value=family==='game'?{...assets,report:askedReport,trial:requested,video:noTrialMedia||partialTrialMedia&&requested!=='trial-0002'?null:assets.video,reviewUri:'https://sim.example/review/'+askedReport+'?trial='+requested}:{...assets,report:askedReport};if(holdAssetsRead){const held=value;heldAssetReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
-    else if(name==='inspect_timeline'){if(holdTimelineRead){heldTimelineReads.push(()=>respond({structuredContent:history,content:[]}));return;}if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nativeHeads&&family==='game'){const id=message.params.arguments.trial??'trial-0000',row=mission.trials.find(row=>row.trialId===id),point=row.point.run+':'+row.point.step;value={...history,point:message.params.arguments.point??point,recordedPoint:point,ancestors:[...history.ancestors.slice(0,4),point]};}}
+    else if(name==='inspect_timeline'){if(holdTimelineRead){heldTimelineReads.push(()=>respond({structuredContent:history,content:[]}));return;}if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nexusTimeline&&message.params.arguments.point){
+     const point=message.params.arguments.point,index=history.ancestors.indexOf(point);
+     value={...history,point,ancestors:history.ancestors.slice(0,index+1),
+      document:{...history.document,frames:history.document.frames.slice(0,index)}};
+    }if(nativeHeads&&family==='game'){const id=message.params.arguments.trial??'trial-0000',row=mission.trials.find(row=>row.trialId===id),point=row.point.run+':'+row.point.step;value={...history,point:message.params.arguments.point??point,recordedPoint:point,ancestors:[...history.ancestors.slice(0,4),point]};}}
     respond({structuredContent:value,content:[]});
   }};
   const context = vm.createContext({ document,parent,URL,URLSearchParams,Intl,console,AbortSignal,
@@ -1932,5 +1942,40 @@ test('a host scenario URL fills the launcher without starting a Task or revealin
   assert.equal(app.ids.get('nexus-launch').hidden,!origin);
   assert.equal(app.ids.get('nexus-url').value,origin?'https://team.example/delivery.rhai':undefined);
   assert.equal(app.calls.includes('run'),false);
+ }
+});
+
+test('the Nexus App selects a verified delivery point without assuming pose recording access',async()=>{
+ const ancestors=['run-'+'a'.repeat(32)+':0','run-'+'b'.repeat(32)+':1','run-'+'c'.repeat(32)+':2'];
+ const delivery={entity:'rover-east',tick:299,point:ancestors[1]};
+ const history={nexusDeliveries:[delivery,{entity:'warehouse-cart',tick:551,point:ancestors[2]}],
+  point:ancestors[2],recordedPoint:ancestors[2],ancestors,document:{frames:[{exchange:{}},{exchange:{}}]}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline:history});
+ await settle();
+ const panel=app.ids.get('inspection');
+ assert.match(panel.textContent,/Timeline/);
+ assert.match(panel.textContent,/A pose recording is not available/);
+ assert.equal(app.selectedHistories[0].recordedPoint,ancestors[2]);
+ const button=panel.querySelectorAll('button').find(item=>item.textContent==='Inspect rover-east delivery · tick 299');
+ assert.ok(button);
+ await button.onclick();await settle();
+ assert.equal(app.readRequests.filter(request=>request.name==='inspect_timeline').at(-1).args.point,ancestors[1]);
+ assert.equal(app.selectedHistories.at(-1).point,ancestors[1]);
+ assert.match(panel.querySelectorAll('p').find(item=>item.attributes['aria-live']==='polite').textContent,/rover-east delivered at tick 299/);
+ assert.equal(app.calls.includes('run'),false);
+ assert.equal(app.calls.includes('inspect_assets'),false);
+});
+
+test('the Nexus App shows a genuine step-zero miss and preserves the physical report when history is denied',async()=>{
+ const point='run-'+'a'.repeat(32)+':0';
+ const nexusTimeline={nexusDeliveries:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
+ for(const denied of [false,true]){
+  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,historyFailures:Number(denied)});
+  await settle();
+  const panel=app.ids.get('inspection');
+  assert.match(panel.textContent,/No deliveries were recorded/);
+  assert.equal(app.selectedHistories.length,denied?0:1);
+  assert.match(panel.textContent,denied?/Timeline did not load/:/Initial semantic state/);
+  assert.doesNotMatch(panel.textContent,/temporary provider-specific failure/);
  }
 });

@@ -12,6 +12,8 @@ use veoveo_mcp_artifact::{
     contract::ArtifactId,
 };
 
+pub(crate) mod nexus;
+
 const SNAPSHOT_LIMIT: u64 = 32 * 1024 * 1024;
 const MAX_STEPS: u64 = 128;
 const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
@@ -84,6 +86,9 @@ pub(crate) async fn inspect_report(
     selected_point: Option<String>,
     artifacts: &ArtifactClient,
 ) -> Result<RunTimeline, ToolError> {
+    if report.document["backend"] == "nexus" {
+        return nexus::inspect(report, selected_point, artifacts).await;
+    }
     let bound = binding(&report.document)?;
     let recorded = bound.recorded;
     let point = match selected_point {
@@ -460,34 +465,15 @@ struct SnapshotBinding {
     snapshot: ArtifactId,
     expected: Digest,
     recorded: Point,
-    producer_revision: GitRevision,
+    producer_revision: Option<GitRevision>,
 }
 
 const PREVIOUS_PRODUCER: &str = "fb91e1cc677582eaaf8203a90fdfb424e4ba1d54";
 
 fn binding(document: &Value) -> Result<SnapshotBinding, ToolError> {
-    let producer = document["executables"]["axionomyRevision"]
-        .as_str()
-        .filter(|revision| {
-            matches!(
-                *revision,
-                crate::facts::AXIONOMY_REVISION | PREVIOUS_PRODUCER
-            )
-        })
+    let producer_revision = producer_revision(document)?
         .ok_or_else(|| refused("this report requires another pinned Axionomy engine revision"))?;
-    let producer_revision: GitRevision = producer
-        .to_owned()
-        .try_into()
-        .map_err(|_| refused("invalid snapshot producer revision"))?;
-    let snapshot: ArtifactId =
-        serde_json::from_value(document["outputs"]["semanticSnapshot"]["artifact"].clone())
-            .map_err(|_| refused("this report has no retained semantic snapshot"))?;
-    let expected: Digest =
-        serde_json::from_value(document["outputs"]["semanticSnapshot"]["sha256"].clone())
-            .map_err(|_| refused("this report has no semantic snapshot digest"))?;
-    if document["physical"]["semanticSnapshotSha256"] != expected.as_str() {
-        return Err(refused("report snapshot bindings disagree"));
-    }
+    let (snapshot, expected) = snapshot_member(document)?;
     let point: Point = serde_json::from_value(document["physical"]["mission"]["point"].clone())
         .map_err(|_| refused("this report has no recorded native semantic point"))?;
     if point.step > MAX_STEPS {
@@ -497,8 +483,41 @@ fn binding(document: &Value) -> Result<SnapshotBinding, ToolError> {
         snapshot,
         expected,
         recorded: point,
-        producer_revision,
+        producer_revision: Some(producer_revision),
     })
+}
+
+fn producer_revision(document: &Value) -> Result<Option<GitRevision>, ToolError> {
+    let Some(producer) = document["executables"].get("axionomyRevision") else {
+        return Ok(None);
+    };
+    let producer = producer
+        .as_str()
+        .filter(|revision| {
+            matches!(
+                *revision,
+                crate::facts::AXIONOMY_REVISION | PREVIOUS_PRODUCER
+            )
+        })
+        .ok_or_else(|| refused("this report requires another pinned Axionomy engine revision"))?;
+    producer
+        .to_owned()
+        .try_into()
+        .map(Some)
+        .map_err(|_| refused("invalid snapshot producer revision"))
+}
+
+fn snapshot_member(document: &Value) -> Result<(ArtifactId, Digest), ToolError> {
+    let snapshot: ArtifactId =
+        serde_json::from_value(document["outputs"]["semanticSnapshot"]["artifact"].clone())
+            .map_err(|_| refused("this report has no retained semantic snapshot"))?;
+    let expected: Digest =
+        serde_json::from_value(document["outputs"]["semanticSnapshot"]["sha256"].clone())
+            .map_err(|_| refused("this report has no semantic snapshot digest"))?;
+    if document["physical"]["semanticSnapshotSha256"] != expected.as_str() {
+        return Err(refused("report snapshot bindings disagree"));
+    }
+    Ok((snapshot, expected))
 }
 
 fn project(
@@ -602,8 +621,14 @@ fn project_engine(
         point: axionomy_studio_api::PointId::from(point).to_string(),
         recorded_point: axionomy_studio_api::PointId::from(recorded).to_string(),
         ancestors,
+        nexus_deliveries: None,
     };
-    let value = serde_json::to_value(&result)?;
+    validate_projection(&result)?;
+    Ok(result)
+}
+
+fn validate_projection(result: &RunTimeline) -> anyhow::Result<()> {
+    let value = serde_json::to_value(result)?;
     anyhow::ensure!(
         crate::runs::browser_exact(&value),
         "native projection has a browser-inexact number"
@@ -612,7 +637,7 @@ fn project_engine(
         serde_json::to_vec(&value)?.len() <= RESPONSE_LIMIT,
         "native projection exceeds response bound"
     );
-    Ok(result)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -631,10 +656,12 @@ mod tests {
             snapshot,
             expected,
             recorded,
-            producer_revision: crate::facts::AXIONOMY_REVISION
-                .to_owned()
-                .try_into()
-                .unwrap(),
+            producer_revision: Some(
+                crate::facts::AXIONOMY_REVISION
+                    .to_owned()
+                    .try_into()
+                    .unwrap(),
+            ),
         }
     }
 
@@ -1021,7 +1048,7 @@ mod tests {
         let mut value = report();
         value["executables"]["axionomyRevision"] = json!(PREVIOUS_PRODUCER);
         assert_eq!(
-            binding(&value).unwrap().producer_revision.as_str(),
+            binding(&value).unwrap().producer_revision.unwrap().as_str(),
             PREVIOUS_PRODUCER
         );
         value["executables"]["axionomyRevision"] = json!("cd".repeat(20));
@@ -1056,13 +1083,20 @@ mod tests {
                 select_trial(&mut document, Some(&format!("trial-{index:04}"))).unwrap();
             }
             let bound = binding(&document).unwrap();
-            assert_eq!(bound.producer_revision.as_str(), PREVIOUS_PRODUCER);
+            assert_eq!(
+                bound.producer_revision.as_ref().unwrap().as_str(),
+                PREVIOUS_PRODUCER
+            );
             assert_eq!(crate::admission::digest(&bytes), bound.expected);
             assert!(bytes.len() as u64 <= SNAPSHOT_LIMIT);
             let head = bound.recorded;
             let projected = project(artifact, bound, head, &bytes).unwrap();
             assert_eq!(
-                projected.producer_engine_revision.as_str(),
+                projected
+                    .producer_engine_revision
+                    .as_ref()
+                    .unwrap()
+                    .as_str(),
                 PREVIOUS_PRODUCER
             );
             assert_eq!(
@@ -1071,7 +1105,7 @@ mod tests {
             );
             assert_ne!(
                 projected.producer_engine_revision,
-                projected.engine_revision
+                Some(projected.engine_revision)
             );
             assert_eq!(
                 projected.document["frames"].as_array().unwrap().len(),

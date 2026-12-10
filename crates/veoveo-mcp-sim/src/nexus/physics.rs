@@ -55,6 +55,8 @@ pub(super) struct Recording {
     authored_reroutes: Vec<AuthoredReroute>,
     pub deliveries: Vec<Delivery>,
     pub mission_outcome: &'static str,
+    #[serde(skip)]
+    pub native_head: axionomy_store::Point,
 }
 
 #[derive(Serialize)]
@@ -159,6 +161,7 @@ pub(super) fn run(
     } else {
         "failed"
     };
+    state.recording.native_head = state.ledger.head()?;
     Ok(state.recording)
 }
 
@@ -368,6 +371,11 @@ impl Simulation {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let ledger = Ledger::open(
+            store_path,
+            task,
+            active.iter().map(|vehicle| vehicle.rover.entity.clone()),
+        )?;
         let recording = Recording {
             format: RECORDING_FORMAT,
             frame: NEXUS_FRAME,
@@ -390,12 +398,8 @@ impl Simulation {
             reroutes: Vec::new(),
             authored_reroutes: Vec::new(),
             mission_outcome: "running",
+            native_head: ledger.head()?,
         };
-        let ledger = Ledger::open(
-            store_path,
-            task,
-            active.iter().map(|vehicle| vehicle.rover.entity.clone()),
-        )?;
         Ok(Self {
             backend,
             state,

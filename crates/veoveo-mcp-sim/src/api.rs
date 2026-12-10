@@ -249,7 +249,8 @@ pub struct RunTimeline {
     pub snapshot_sha256: Digest,
     pub snapshot_bytes: u64,
     pub engine_revision: GitRevision,
-    pub producer_engine_revision: GitRevision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub producer_engine_revision: Option<GitRevision>,
     /// Native Studio DTOs. Exact quantities stay decimal strings.
     pub document: serde_json::Value,
     pub package: serde_json::Value,
@@ -257,6 +258,17 @@ pub struct RunTimeline {
     pub point: String,
     pub recorded_point: String,
     pub ancestors: Vec<String>,
+    /// Nexus delivery ticks verified against the native snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nexus_deliveries: Option<Vec<NexusTimelineDelivery>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NexusTimelineDelivery {
+    pub entity: String,
+    pub tick: u32,
+    pub point: String,
 }
 
 /// Establish the run's selected model and scene through independently authorized exact source reads.

@@ -113,7 +113,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
             }
             physical = Some(json!({
                 "mission":{"status":outcome,"lastTick":recording.frames.last().map(|frame| frame.tick),
-                    "deliveries":recording.deliveries},
+                    "deliveries":recording.deliveries,"point":recording.native_head},
                 "semanticSnapshotSha256":digest(&native)
             }));
         }
@@ -127,6 +127,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         "taskId":task,
         "invocationId":task.as_uuid(),
         "backend":"nexus",
+        "executables":{"axionomyRevision":crate::facts::AXIONOMY_REVISION},
         "nexusStopped":true,
         "executionGateClosed":false,
         "inputDigests":nexus.input,

@@ -2218,6 +2218,43 @@ and the actual reader engineRevision separately. Unknown producers fail closed.
 This read-only allowance changes neither execution/replay guards nor a retained
 record; actual old snapshots must pass native inspection qualification before release.
 
+### Nexus delivery Timeline
+
+A Nexus worker records the canonical native head and its Axionomy producer in
+the final physical report. The retained native store remains the authority for
+the task's `runs/{task}/head`, delivery refs and observation definitions.
+`inspect_timeline` re-admits the report and the snapshot using the current
+caller, then opens the original bytes after checking their digest and size.
+The report head, when recorded, must match the native ref. Each reported
+delivery must match its native ref, exact recorded observation tick, native
+ancestor and replayed receipt. A finished run with no deliveries has its
+actual step-zero state and no exchange. Historical Nexus reports that lack
+the head and producer use the verified task ref and leave producer provenance
+absent. A conflicting point, unknown explicit producer, incomplete evidence or
+independent snapshot refusal leaves the report readable with Timeline unavailable.
+
+Native `Engine::export` puts those exact refs and reachable native history into
+an inspection-only in-memory package named for the task. Studio reads that
+package's original points, segments, exchanges and account changes. The copy
+does not add a run, exchange or ancestor, and never changes the retained
+Artifact. Apart from its native package metadata the consumer adds only the
+verified delivery tick for each point. Selecting a delivery in the App opens
+that point in the existing TimelineTree, independently of pose recording and
+Earth access. Inspecting history performs no physics or domain actions.
+
+An authorized rerun starts an ordinary new Task with explicitly captured
+scenario and model identities, re-admits the source and records its own native
+history. A selectable-point fork needs an independently authorized, exact
+physical checkpoint or deterministic reconstruction at that point, including
+solver state, guest memory and controls, scenario inputs and event ordering.
+It creates a distinct child Task and native branch from the verified parent
+point, preserving the parent's completed report, snapshot and refs. An
+interactive action needs a typed, separately granted command on the live
+child, solver acknowledgement at its effective tick and idempotent recording
+on that child's native timeline. Delivery poses and semantic points alone do
+not restore those physical states. The read-only review exposes no action or
+fork until those execution paths are qualified.
+
 
 ### Selected Timeline points and compact inspection
 

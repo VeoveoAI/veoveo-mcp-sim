@@ -66,6 +66,14 @@ impl Ledger {
         Ok(Self { store, task })
     }
 
+    pub fn head(&self) -> Result<Point> {
+        let live = format!("runs/{}/head", self.task).parse()?;
+        match self.store.read()?.reference(&live)? {
+            Some(Target::Step(point)) => Ok(point),
+            _ => anyhow::bail!("delivery run is missing its native head"),
+        }
+    }
+
     pub fn post(
         &self,
         entity: &str,
@@ -169,6 +177,29 @@ fn account(entity: &str) -> Result<axionomy::AccountPath> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{admission::digest, facts::AXIONOMY_REVISION, history::nexus::project_nexus};
+    use axionomy_studio_api::PointId;
+    use serde_json::{Value, json};
+    use veoveo_mcp_artifact::contract::ArtifactId;
+
+    fn inspect_report(
+        report: &Value,
+        snapshot: &[u8],
+        selected: Option<Point>,
+    ) -> anyhow::Result<crate::api::RunTimeline> {
+        project_nexus(
+            ArtifactId::new(),
+            ArtifactId::new(),
+            digest(snapshot),
+            report
+                .pointer("/executables/axionomyRevision")
+                .and_then(Value::as_str)
+                .map(|revision| revision.to_owned().try_into().unwrap()),
+            report,
+            selected,
+            snapshot,
+        )
+    }
 
     #[test]
     fn reopening_returns_the_original_point_and_receipt_and_refuses_conflicting_facts() {
@@ -191,5 +222,128 @@ mod tests {
         let reader = ledger.store.read().unwrap();
         assert_eq!(reader.last_step(retry.point.run).unwrap(), Some(1));
         reader.verify::<paths::Paths>(retry.point.run).unwrap();
+    }
+
+    #[test]
+    fn retained_nexus_timeline_preserves_delivery_points_and_native_receipts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("delivery.redb");
+        let task = TaskId::new();
+        let position = [1.0, 2.0, 3.0];
+        let (initial, first, second) = {
+            let ledger = Ledger::open(&path, task, ["rover".into(), "cart".into()]).unwrap();
+            (
+                ledger.head().unwrap(),
+                ledger.post("rover", 3, &position).unwrap(),
+                ledger.post("cart", 9, &position).unwrap(),
+            )
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        let report = json!({
+            "taskId":task,"executables":{"axionomyRevision":AXIONOMY_REVISION},
+            "physical":{"mission":{"lastTick":10,"point":second.point,"deliveries":[first,second]}}
+        });
+        let full = inspect_report(&report, &bytes, None).unwrap();
+        assert_eq!(full.point, PointId::from(second.point).to_string());
+        assert_eq!(full.point, full.recorded_point);
+        assert_eq!(
+            full.ancestors,
+            [initial, first.point, second.point].map(|point| PointId::from(point).to_string())
+        );
+        assert_eq!(full.document["frames"].as_array().unwrap().len(), 2);
+        assert_eq!(full.package["refs"].as_array().unwrap().len(), 3);
+        let cues = full.nexus_deliveries.unwrap();
+        assert_eq!(
+            (cues[0].tick, cues[0].point.as_str()),
+            (3, full.ancestors[1].as_str())
+        );
+        assert_eq!(
+            (cues[1].tick, cues[1].point.as_str()),
+            (9, full.ancestors[2].as_str())
+        );
+        let selected = inspect_report(&report, &bytes, Some(first.point)).unwrap();
+        assert_eq!(selected.point, full.ancestors[1]);
+        assert_eq!(selected.recorded_point, full.recorded_point);
+        assert_eq!(selected.document["frames"].as_array().unwrap().len(), 1);
+        let mut wrong_tick = report.clone();
+        wrong_tick["physical"]["mission"]["deliveries"][1]["tick"] = json!(8);
+        assert!(inspect_report(&wrong_tick, &bytes, None).is_err());
+        let mut wrong_receipt = report.clone();
+        wrong_receipt["physical"]["mission"]["deliveries"][0]["receipt"] = json!({});
+        assert!(inspect_report(&wrong_receipt, &bytes, None).is_err());
+        let mut wrong_head = report.clone();
+        wrong_head["physical"]["mission"]["point"] = json!(first.point);
+        assert!(inspect_report(&wrong_head, &bytes, None).is_err());
+        assert!(
+            inspect_report(
+                &report,
+                &bytes,
+                Some(Point {
+                    run: initial.run,
+                    step: 2
+                })
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let ledger = Ledger::open(&path, task, ["rover".into(), "cart".into()]).unwrap();
+        let retry = ledger.post("rover", 3, &position).unwrap();
+        assert_eq!(retry.point, first.point);
+        assert_eq!(
+            serde_json::to_value(retry.receipt).unwrap(),
+            serde_json::to_value(first.receipt).unwrap()
+        );
+        assert!(ledger.post("rover", 4, &position).is_err());
+    }
+
+    #[test]
+    fn historical_nexus_miss_has_its_own_initial_point_and_no_delivery() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("miss.redb");
+        let task = TaskId::new();
+        let initial = Ledger::open(&path, task, ["rover".into()])
+            .unwrap()
+            .head()
+            .unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let report = json!({"taskId":task,"physical":{"mission":{"lastTick":1,"deliveries":[]}}});
+        let full = inspect_report(&report, &bytes, None).unwrap();
+        assert!(full.producer_engine_revision.is_none());
+        assert_eq!(full.point, PointId::from(initial).to_string());
+        assert_eq!(full.ancestors, [full.point]);
+        assert_eq!(full.document["frames"], json!([]));
+        assert_eq!(full.package["refs"].as_array().unwrap().len(), 1);
+        assert!(full.nexus_deliveries.unwrap().is_empty());
+        let unrelated =
+            json!({"taskId":TaskId::new(),"physical":{"mission":{"lastTick":1,"deliveries":[]}}});
+        assert!(inspect_report(&unrelated, &bytes, None).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires an authorized retained report and native store"]
+    fn actual_retained_nexus_snapshot_uses_its_original_points() {
+        let report = std::env::var_os("SIM_NEXUS_TIMELINE_REPORT").expect("retained report path");
+        let snapshot =
+            std::env::var_os("SIM_NEXUS_TIMELINE_SNAPSHOT").expect("authorized snapshot path");
+        let report: Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+        let bytes = std::fs::read(snapshot).unwrap();
+        assert_eq!(
+            report["physical"]["semanticSnapshotSha256"],
+            digest(&bytes).as_str()
+        );
+        let full = inspect_report(&report, &bytes, None).unwrap();
+        let facts = report["physical"]["mission"]["deliveries"]
+            .as_array()
+            .unwrap();
+        let deliveries = full.nexus_deliveries.unwrap();
+        assert_eq!(deliveries.len(), facts.len());
+        for (cue, fact) in deliveries.iter().zip(facts) {
+            let point: Point = serde_json::from_value(fact["point"].clone()).unwrap();
+            assert_eq!(cue.point, PointId::from(point).to_string());
+            assert_eq!(cue.tick as u64, fact["tick"].as_u64().unwrap());
+            let selected = inspect_report(&report, &bytes, Some(point)).unwrap();
+            assert_eq!(selected.point, cue.point);
+            assert_eq!(selected.recorded_point, full.recorded_point);
+        }
     }
 }
