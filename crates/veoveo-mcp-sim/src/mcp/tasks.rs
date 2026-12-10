@@ -162,6 +162,8 @@ impl DurableTaskService for SimTasks {
         };
         #[cfg(not(feature = "nexus"))]
         let (admitted, idempotency_key) = (self.admit_legacy(run, caller).await?, None);
+        #[cfg(feature = "nexus")]
+        let attempted = idempotency_key.as_ref().map(|_| admitted.clone());
         let created = self
             .runtime
             .create(CreateTask {
@@ -178,6 +180,17 @@ impl DurableTaskService for SimTasks {
             })
             .await
             .map_err(internal)?;
+        #[cfg(feature = "nexus")]
+        if !created.created
+            && attempted.as_ref().is_some_and(|request| {
+                !crate::nexus::same_fork_move(&created.snapshot.request, request)
+            })
+        {
+            return Err(McpError::invalid_request(
+                "the command ID already names a different child or move",
+                None,
+            ));
+        }
         Ok(Some(CreateTaskResult::new(task_seed(&created.snapshot))))
     }
 

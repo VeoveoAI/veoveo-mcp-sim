@@ -2336,6 +2336,8 @@ point before any child starts. The ordinary run Task can carry one selected
 `forkMove` with its `forkPoint`. Start and control must both be authorized.
 The worker reconstructs and reassesses the selected move before applying it
 at the first child step. Deliberation uses no live solver or GPU permit.
+A repeated command ID returns the first Task only when its original bound
+parent, native point, input digests and selected move still agree.
 Delivery poses and semantic points alone do
 not restore those physical states. The read-only review exposes no action or
 fork until those execution paths are qualified.

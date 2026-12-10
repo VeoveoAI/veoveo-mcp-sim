@@ -711,6 +711,22 @@ fn saved_scenario(request: serde_json::Value, expected: &InputDigests) -> Option
     saved.nexus.request.scenario_url
 }
 
+pub(crate) fn same_fork_move(original: &serde_json::Value, retry: &serde_json::Value) -> bool {
+    let open = |request: &serde_json::Value| {
+        serde_json::from_value::<Admitted>(request.clone()).map(|admitted| admitted.nexus)
+    };
+    let (Ok(original), Ok(retry)) = (open(original), open(retry)) else {
+        return false;
+    };
+    original.request.fork_move.is_some()
+        && original.request.fork_move == retry.request.fork_move
+        && original.request.parent_report == retry.request.parent_report
+        && original.request.fork_point == retry.request.fork_point
+        && original.parent_report == retry.parent_report
+        && original.fork == retry.fork
+        && original.input == retry.input
+}
+
 async fn verify(
     hub: url::Url,
     caller: HubClient,
@@ -748,6 +764,51 @@ async fn verify(
 mod rerun_tests {
     use super::*;
     use veoveo_hub_sdk::client::StaticBearer;
+
+    #[test]
+    fn a_task_key_retries_only_the_same_bound_fork_move() {
+        let point = format!("run-{}:0", "ab".repeat(16));
+        let artifact = veoveo_mcp_artifact::contract::ArtifactId::new();
+        let task = TaskId::new();
+        let command = uuid::Uuid::new_v4();
+        let admitted = serde_json::json!({
+            "nexus": {
+                "request":{"scenarioUrl":"https://fixture.example/a.rhai",
+                    "parentReport":artifact,"forkPoint":point,
+                    "forkMove":{"set":"warehouse/dispatch","program":"chosen program","commandId":command}},
+                "input":{"scenario":"aa".repeat(32),"vehicles":["bb".repeat(32)],"setupData":["cc".repeat(32)]},
+                "parent_report":{"artifact":artifact,"sha256":"ff".repeat(32)},
+                "fork":{"parentTask":task,"point":point,"tick":0}
+            }
+        });
+        assert!(same_fork_move(&admitted, &admitted));
+        let mut replaced = admitted.clone();
+        replaced["nexus"]["request"]["scenarioUrl"] = "https://fixture.example/b.rhai".into();
+        assert!(
+            same_fork_move(&admitted, &replaced),
+            "a reauthorized URL can name the same admitted bytes"
+        );
+        for (path, value) in [
+            (
+                "/nexus/request/forkMove/program",
+                "different program".into(),
+            ),
+            (
+                "/nexus/request/forkPoint",
+                format!("run-{}:1", "ab".repeat(16)).into(),
+            ),
+            (
+                "/nexus/parent_report/artifact",
+                serde_json::json!(veoveo_mcp_artifact::contract::ArtifactId::new()),
+            ),
+            ("/nexus/fork/tick", 1.into()),
+            ("/nexus/input/setupData/0", "dd".repeat(32).into()),
+        ] {
+            let mut conflict = admitted.clone();
+            *conflict.pointer_mut(path).unwrap() = value;
+            assert!(!same_fork_move(&admitted, &conflict), "{path}");
+        }
+    }
 
     #[test]
     fn owner_task_source_is_usably_bound_only_to_the_exact_report_inputs() {

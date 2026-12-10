@@ -64,7 +64,7 @@ pub(crate) struct InspectForkMoves {
     pub set: Option<CandidatesPath>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ForkMove {
     pub set: CandidatesPath,
