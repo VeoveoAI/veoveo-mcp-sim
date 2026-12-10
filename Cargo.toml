@@ -16,6 +16,8 @@ bevy_app = "=0.20.1"
 bevy_ecs = "=0.20.1"
 khal = { version = "0.4", features = ["webgpu"] }
 nexus3d = { git = "https://github.com/VeoveoAI/nexus", rev = "050715e927a9eda0dcde57d5f85582d05bf38a37", features = ["rbd"] }
+rapier3d-urdf = { version = "=0.36.1", default-features = false }
+quick-xml = { version = "=0.39.4", default-features = false }
 pollster = "0.4.0"
 percent-encoding = "2.3.2"
 wgpu = { version = "30", default-features = false }

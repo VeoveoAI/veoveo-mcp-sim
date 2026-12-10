@@ -194,6 +194,128 @@ Veoveo skills whose own content readers apply their grants. A model cannot
 create a global MCP tool, resource, skill, model listing or permission by
 declaring it.
 
+### Package-defined ground assemblies
+
+ABI 2 is a selectable extension for mobile warehouse carts and cargo trailers.
+ABI 1 keeps its current chassis, cargo joint, controller and wire output. The two
+vehicle types can use the same scenario, URLs, fixed clock, Task, observation
+resource and Artifact retention. The admission permissions and caller isolation
+apply to every package, including one loaded through a private Lore mount.
+
+The package embeds its authored URDF document in one
+`ai.veoveo.vehicle.urdf` WebAssembly custom section. Its existing JSON
+`ai.veoveo.vehicle` descriptor uses `abiVersion: 2` and names the model's
+declared delivery link and typed controller bindings. The entire Wasm digest
+therefore pins controller, topology, and descriptor together. The Rust author
+may keep the URDF anywhere in their project and use `include_bytes!` when
+building the module, as the ABI 1 example embeds its descriptor. A package
+keeps its existing source URLs, properties, documentation and private skills.
+
+URDF already describes named links, inertial tensors and their local frames,
+collision primitive origins, joint parent and child links, zero-configuration
+origins, local axes and joint limits. The ground adapter uses these constructs
+directly. The existing Sim descriptor has no serializable rigid-body or joint
+model. Nexus's Rust and Bevy descriptions express bodies and Rapier joints
+using runtime handles and types, including Bevy entity references. They are
+available for a host to build and observe the admitted assembly.
+
+Sim admits a UTF-8 URDF document up to 16 KiB with a single rooted tree of up
+to 12 moving links, one collision box or cylinder per link, positive mass and
+a finite positive-definite inertia tensor. A cart authors its wheels as
+cylinders and continuous joints. A trailer authors its drawbar as a bounded
+passive revolute joint, and fixed joints can attach cargo. Parents, children,
+delivery links and controller bindings resolve to unique declared names.
+Link and joint names are case-sensitive ASCII with letters, digits, underscore,
+hyphen or period and at most 64 bytes. Initial revolute limits must include
+zero. The adapter validates the complete tree, positive primitive dimensions,
+finite link origins and axis norms, and a bounded four-metre assembly envelope
+before construction. Meshes, visual resources, external references, DTD and
+entity declarations, simulation extensions, mimic joints and imported
+transmissions are outside this profile. Bound XML nesting before the existing
+URDF parser builds its tree. Pressure on a limit or an invalid configuration
+produces an admission error before requesting a GPU or starting the Task.
+
+Use `rapier3d_urdf::urdf_rs::read_from_string` to parse the bounded in-memory
+document. After validating the parsed tree, pass it to
+`UrdfRobot::from_robot`, the same Rapier converter used by Nexus's 3D
+example. This preserves the validated document as the input to conversion.
+The loader's direct string and file helpers combine parsing and conversion,
+and mesh-enabled conversion can open paths relative to its supplied directory.
+Compile without mesh features, reject mesh or visual references during
+admission, and give the primitive converter no resource directory. Preserve
+link names and positions by disabling link squeezing, and use authored
+inertials with zero-density colliders. The host supplies the fixed ground, spawn and
+contact settings. Use URDF's body-local joint axes and the loader's primitive
+frames, including the cylinder's URDF Z axis. The Sim import profile uses
++X forward, +Y left and +Z up in the package's root frame. A proper rigid
+rotation maps these to Sim's local −Z, −X and +Y before the scenario's start
+translation and heading. The importer places the lowest collision extent
+just above the ground. The host inserts the converted links and joints using
+Nexus's existing pre-finalization APIs and keeps the named link-to-body mapping.
+Same-assembly primitive contact is suppressed for this profile, while wheel
+contact with the ground and contact between assemblies remain enabled.
+
+The descriptor binds up to four wheel motor names and integer slots to
+declared continuous or revolute joints. Each publishes its target angular
+velocity in radians per second and its maximum effort in newton-metres,
+within the URDF velocity and effort limits and host bounds. A slot has one
+joint and a joint has at most one motor. A trailer hitch can remain passive.
+Before each physics step the host supplies typed route observations already
+available to the rover controller, plus explicitly declared angle and angular
+velocity readings from named joints. Position is in radians and angular rate
+is in radians per second. Readings are measured at the previous completed
+step, with the finalized initial pose and zero initial velocities for tick
+one. The existing property setters apply once during admission.
+
+The ABI 2 guest accepts each declared input through
+`vehicle_set_observation(slot, value) -> i32`, runs
+`vehicle_step(tick, dt_s) -> i32`, and returns each motor target through
+`vehicle_motor_target_rad_s(slot) -> f32`. Success is integer 1. Values and
+targets are finite f32, and the target must fit its declared and physical limits.
+The guest has a shared instruction budget for all observations, the step and
+all outputs at each tick. It owns no host imports, solver handles or topology
+mutations. After a valid guest step, Sim applies the bounded targets to the
+finalized Nexus multibody motors before stepping; contact and motion are
+measured from the GPU. A cart steers through its wheel motors. Route and
+steering bind to the root. Delivery distance, settled speed and the native
+Axionomy fact use the measured pose of the descriptor's delivery link,
+with the existing run, entity and event identities and the sampled tick.
+
+Sim adds the authorized assembly description to the existing MCP and Rhai
+model projection. It exposes identities, parent/child joint relationships,
+primitive dimensions, delivery link and typed control/observation bindings
+with units and limits. Discovery parses the bounded URDF and validates
+descriptor bindings and Wasm signatures before any guest or GPU work. Each
+caller reads only their selected package or scenario.
+
+Live observations and the retained recording share one typed parts layout,
+containing link identities and each primitive's transform relative to its
+measured link frame. Every sampled tick carries a complete table of GPU
+body-origin transforms ordered by vehicle then named link. The common
+contract projects those samples as `(run, entity, link, tick)` and keeps the
+existing root poses, routes and delivery entries for route consumers. ABI 1
+records continue to use the existing root-only shape. Sim admits an assembly
+run only when its maximum root and part samples fit the recording byte limit,
+and reserves bodies, collision pairs and multibody contacts before solving.
+A capacity overflow invalidates the affected physical run. Viewers bind the
+same static shapes to the selected real part transforms from live or retained
+frames. The desktop uses metres directly. Earth places those transforms
+under the existing geographic anchor with the same tick and clock, and draws
+the same primitive layout in its private viewer. Hold, seek and dropped
+samples use the existing live playhead rules. Viewers neither reload the
+private vehicle package nor evaluate its dynamics code.
+
+Qualification uses an independently published driven warehouse cart and a
+cart with an authored passive cargo trailer. Check exact authorized inputs,
+rotating wheels and steering on the ground, trailer articulation and joint
+limits, delivery at the measured cargo link, and matched real part transforms
+in both viewers on the same live and retained ticks. Reject malformed URDF,
+unsupported shapes, invalid trees, excessive part count, external references
+and illegal controller output through normal Task admission and execution.
+Exercise changed wheel tuning with identical route and geometry, and confirm
+independent modules in a shared world. Keep the ABI 1 fixture, recordings and
+reference selection during this qualification.
+
 ### Rhai context discovery
 
 The Nexus-enabled server's MCP initialization names `sim__run`, the scenario

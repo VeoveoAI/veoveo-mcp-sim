@@ -1,4 +1,5 @@
 //! Hosted run contract. Source and execution identities remain distinct.
+pub mod assembly;
 pub mod live;
 pub mod replay;
 pub mod script;

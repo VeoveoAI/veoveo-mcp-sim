@@ -1,0 +1,26 @@
+{
+  "abiVersion": 2,
+  "name": "Warehouse cart and cargo trailer",
+  "version": "1.0",
+  "description": "A differential-drive warehouse cart tows a cargo trailer on a passive hitch.",
+  "controls": [],
+  "observations": [],
+  "assembly": {
+    "deliveryLink": "cargo",
+    "motors": [
+      { "slot": 1, "joint": "left-drive", "maxVelocityRadS": 12.0, "maxEffortNm": 12.0 },
+      { "slot": 2, "joint": "right-drive", "maxVelocityRadS": 12.0, "maxEffortNm": 12.0 }
+    ],
+    "observations": [
+      { "slot": 1, "source": { "kind": "route", "measure": "distanceMetres" } },
+      { "slot": 2, "source": { "kind": "route", "measure": "cruiseMetresPerSecond" } },
+      { "slot": 3, "source": { "kind": "route", "measure": "headingErrorRadians" } },
+      { "slot": 4, "source": { "kind": "jointAngleRadians", "joint": "hitch" } },
+      { "slot": 5, "source": { "kind": "jointVelocityRadiansPerSecond", "joint": "left-drive" } },
+      { "slot": 6, "source": { "kind": "jointVelocityRadiansPerSecond", "joint": "right-drive" } }
+    ]
+  },
+  "properties": [
+    { "slot": 1, "key": "steering_gain", "name": "Steering gain", "unit": "1/s", "access": "tunable", "default": 2.5, "min": 1.0, "max": 4.0 }
+  ]
+}

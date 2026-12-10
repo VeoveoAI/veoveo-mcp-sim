@@ -1,3 +1,4 @@
+use super::assembly::PartLayout;
 use super::{Digest, SimProvider};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,8 @@ pub struct VehicleModel {
     pub descriptor: ModelDescriptor,
     /// Published references scoped to the descriptor or its native package.
     pub skill_uris: Vec<ResourceUri>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assembly: Option<AssemblyDescription>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
@@ -65,6 +68,73 @@ pub struct ModelDescriptor {
     pub documentation: Vec<ModelDocument>,
     #[serde(default)]
     pub skills: Vec<ModelSkillReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assembly: Option<AssemblyBindings>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssemblyBindings {
+    pub delivery_link: String,
+    pub motors: Vec<MotorBinding>,
+    pub observations: Vec<ObservationBinding>,
+}
+
+/// A velocity-controlled hinge. The URDF also bounds both speed and effort.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MotorBinding {
+    pub slot: u32,
+    pub joint: String,
+    pub max_velocity_rad_s: f32,
+    pub max_effort_nm: f32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObservationBinding {
+    pub slot: u32,
+    pub source: ObservationSource,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ObservationSource {
+    Route { measure: VehicleObservation },
+    JointAngleRadians { joint: String },
+    JointVelocityRadiansPerSecond { joint: String },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssemblyDescription {
+    pub root_link: String,
+    pub parts: Vec<PartLayout>,
+    pub joints: Vec<AssemblyJoint>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssemblyJoint {
+    pub name: String,
+    pub parent_link: String,
+    pub child_link: String,
+    pub kind: AssemblyJointKind,
+    pub axis: Option<[f32; 3]>,
+    pub limits_rad: Option<[f32; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AssemblyJointKind {
+    Fixed,
+    Continuous,
+    Revolute,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]

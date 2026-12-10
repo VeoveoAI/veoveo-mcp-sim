@@ -1,0 +1,109 @@
+<?xml version="1.0"?>
+<robot name="warehouse-cart">
+  <link name="cart">
+    <inertial>
+      <origin xyz="0.02 0 0.03"/>
+      <mass value="12"/>
+      <inertia ixx="0.6" ixy="0" ixz="0" iyy="1.1" iyz="0" izz="1.4"/>
+    </inertial>
+    <collision><geometry><box size="0.85 0.48 0.24"/></geometry></collision>
+  </link>
+  <link name="left-wheel">
+    <inertial>
+      <mass value="0.70"/>
+      <inertia ixx="0.005" ixy="0" ixz="0" iyy="0.010" iyz="0" izz="0.005"/>
+    </inertial>
+    <collision>
+      <origin rpy="-1.57079632679 0 0"/>
+      <geometry><cylinder radius="0.16" length="0.08"/></geometry>
+    </collision>
+  </link>
+  <link name="right-wheel">
+    <inertial>
+      <mass value="0.70"/>
+      <inertia ixx="0.005" ixy="0" ixz="0" iyy="0.010" iyz="0" izz="0.005"/>
+    </inertial>
+    <collision>
+      <origin rpy="-1.57079632679 0 0"/>
+      <geometry><cylinder radius="0.16" length="0.08"/></geometry>
+    </collision>
+  </link>
+  <link name="rear-roller">
+    <inertial>
+      <mass value="0.50"/>
+      <inertia ixx="0.003" ixy="0" ixz="0" iyy="0.004" iyz="0" izz="0.003"/>
+    </inertial>
+    <collision>
+      <origin rpy="-1.57079632679 0 0"/>
+      <geometry><cylinder radius="0.10" length="0.09"/></geometry>
+    </collision>
+  </link>
+  <link name="trailer">
+    <inertial>
+      <mass value="6"/>
+      <inertia ixx="0.24" ixy="0" ixz="0" iyy="0.38" iyz="0" izz="0.52"/>
+    </inertial>
+    <collision>
+      <origin xyz="-0.52 0 0.03"/>
+      <geometry><box size="0.77 0.46 0.18"/></geometry>
+    </collision>
+  </link>
+  <link name="left-trailer-wheel">
+    <inertial>
+      <mass value="0.55"/>
+      <inertia ixx="0.005" ixy="0" ixz="0" iyy="0.007" iyz="0" izz="0.005"/>
+    </inertial>
+    <collision>
+      <origin rpy="-1.57079632679 0 0"/>
+      <geometry><cylinder radius="0.14" length="0.08"/></geometry>
+    </collision>
+  </link>
+  <link name="right-trailer-wheel">
+    <inertial>
+      <mass value="0.55"/>
+      <inertia ixx="0.005" ixy="0" ixz="0" iyy="0.007" iyz="0" izz="0.005"/>
+    </inertial>
+    <collision>
+      <origin rpy="-1.57079632679 0 0"/>
+      <geometry><cylinder radius="0.14" length="0.08"/></geometry>
+    </collision>
+  </link>
+  <link name="cargo">
+    <inertial>
+      <mass value="2"/>
+      <inertia ixx="0.03" ixy="0" ixz="0" iyy="0.04" iyz="0" izz="0.06"/>
+    </inertial>
+    <collision><geometry><box size="0.42 0.33 0.23"/></geometry></collision>
+  </link>
+  <joint name="left-drive" type="continuous">
+    <parent link="cart"/><child link="left-wheel"/>
+    <origin xyz="0.11 0.31 -0.10"/><axis xyz="0 1 0"/>
+    <limit effort="16" velocity="15"/>
+  </joint>
+  <joint name="right-drive" type="continuous">
+    <parent link="cart"/><child link="right-wheel"/>
+    <origin xyz="0.11 -0.31 -0.10"/><axis xyz="0 1 0"/>
+    <limit effort="16" velocity="15"/>
+  </joint>
+  <joint name="rear-axle" type="continuous">
+    <parent link="cart"/><child link="rear-roller"/>
+    <origin xyz="-0.34 0 -0.16"/><axis xyz="0 1 0"/>
+  </joint>
+  <joint name="hitch" type="revolute">
+    <parent link="cart"/><child link="trailer"/>
+    <origin xyz="-0.53 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-0.85" upper="0.85" effort="0" velocity="10"/>
+  </joint>
+  <joint name="left-trailer-axle" type="continuous">
+    <parent link="trailer"/><child link="left-trailer-wheel"/>
+    <origin xyz="-0.63 0.29 -0.12"/><axis xyz="0 1 0"/>
+  </joint>
+  <joint name="right-trailer-axle" type="continuous">
+    <parent link="trailer"/><child link="right-trailer-wheel"/>
+    <origin xyz="-0.63 -0.29 -0.12"/><axis xyz="0 1 0"/>
+  </joint>
+  <joint name="cargo-mount" type="fixed">
+    <parent link="trailer"/><child link="cargo"/>
+    <origin xyz="-0.58 0 0.235"/>
+  </joint>
+</robot>

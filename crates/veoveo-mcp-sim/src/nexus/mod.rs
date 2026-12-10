@@ -1,4 +1,5 @@
 //! Caller-authorized Nexus scenarios and per-vehicle WebAssembly.
+mod assembly;
 mod fetch;
 mod ledger;
 pub(crate) mod live;

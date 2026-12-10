@@ -1,5 +1,5 @@
 //! Bounded static model metadata, shared by Rhai, MCP and admission.
-use super::{fetch::Source, vehicle};
+use super::{assembly, fetch::Source, vehicle};
 use crate::api::vehicle::{
     ModelDescriptor, ModelDocument, ModelSkillReference, NumericProperty, PropertyAccess,
     PropertyValue, VehicleControl, VehicleModel, VehicleObservation,
@@ -16,6 +16,7 @@ pub(super) const MAX_PROPERTIES: usize = 32;
 pub(super) struct Compiled {
     pub info: VehicleModel,
     pub module: Module,
+    pub ground: Option<assembly::GroundAssembly>,
 }
 
 pub(super) fn compile(source: Source) -> Result<Compiled> {
@@ -49,6 +50,23 @@ pub(super) fn compile(source: Source) -> Result<Compiled> {
     let descriptor: ModelDescriptor = serde_json::from_slice(section.data())
         .map_err(|_| anyhow::anyhow!("vehicle descriptor is malformed"))?;
     check_descriptor(&descriptor, &module)?;
+    let ground = descriptor
+        .assembly
+        .as_ref()
+        .map(|bindings| {
+            let mut sections = module
+                .custom_sections()
+                .filter(|section| section.name() == assembly::SECTION);
+            let section = sections
+                .next()
+                .context("vehicle is missing its URDF section")?;
+            ensure!(
+                sections.next().is_none(),
+                "vehicle has multiple URDF sections"
+            );
+            assembly::parse(section.data(), bindings)
+        })
+        .transpose()?;
     let skill_uris = descriptor
         .skills
         .iter()
@@ -69,17 +87,20 @@ pub(super) fn compile(source: Source) -> Result<Compiled> {
             sha256: source.digest(),
             descriptor,
             skill_uris,
+            assembly: ground.as_ref().map(|ground| ground.description().clone()),
         },
         module,
+        ground,
     })
 }
 
 fn check_descriptor(descriptor: &ModelDescriptor, module: &Module) -> Result<()> {
     use ValType::{F32, I32};
-    use VehicleControl::*;
-    use VehicleObservation::*;
     ensure!(
-        descriptor.abi_version == 1,
+        matches!(
+            (descriptor.abi_version, descriptor.assembly.is_some()),
+            (1, false) | (2, true)
+        ),
         "vehicle descriptor uses an unsupported ABI"
     );
     ensure!(
@@ -89,6 +110,25 @@ fn check_descriptor(descriptor: &ModelDescriptor, module: &Module) -> Result<()>
             && descriptor.description.len() <= 2048,
         "invalid vehicle model name, version or description"
     );
+    sig(module, "vehicle_abi_version", &[], I32)?;
+    if descriptor.abi_version == 1 {
+        check_rover_exports(descriptor, module)?;
+    } else {
+        ensure!(
+            descriptor.controls.is_empty() && descriptor.observations.is_empty(),
+            "assembly channels must use the named assembly bindings"
+        );
+        sig(module, "vehicle_set_observation", &[I32, F32], I32)?;
+        sig(module, "vehicle_step", &[I32, F32], I32)?;
+        sig(module, "vehicle_motor_target_rad_s", &[I32], F32)?;
+    }
+    check_metadata(descriptor, module)
+}
+
+fn check_rover_exports(descriptor: &ModelDescriptor, module: &Module) -> Result<()> {
+    use ValType::{F32, I32};
+    use VehicleControl::*;
+    use VehicleObservation::*;
     let controls = [TractionNewtons, YawTorqueNewtonMetres];
     let observations = [
         Tick,
@@ -110,7 +150,6 @@ fn check_descriptor(descriptor: &ModelDescriptor, module: &Module) -> Result<()>
                 .all(|observation| descriptor.observations.contains(observation)),
         "descriptor's controls or observations do not match vehicle ABI 1"
     );
-    sig(module, "vehicle_abi_version", &[], I32)?;
     sig(module, "vehicle_half_extent_m", &[I32], F32)?;
     sig(module, "vehicle_mass_kg", &[], F32)?;
     sig(
@@ -120,6 +159,11 @@ fn check_descriptor(descriptor: &ModelDescriptor, module: &Module) -> Result<()>
         F32,
     )?;
     sig(module, "vehicle_yaw_torque_nm", &[I32, F32, F32, F32], F32)?;
+    Ok(())
+}
+
+fn check_metadata(descriptor: &ModelDescriptor, module: &Module) -> Result<()> {
+    use ValType::{F32, I32};
     ensure!(
         descriptor.properties.len() <= MAX_PROPERTIES,
         "too many vehicle properties"
@@ -275,6 +319,12 @@ pub(super) fn register(engine: &mut Engine) {
         .register_get("observations", |model: &mut VehicleModel| {
             rhai::serde::to_dynamic(&model.descriptor.observations)
         })
+        .register_get("assembly", |model: &mut VehicleModel| {
+            rhai::serde::to_dynamic(&model.assembly)
+        })
+        .register_get("assembly_controls", |model: &mut VehicleModel| {
+            rhai::serde::to_dynamic(&model.descriptor.assembly)
+        })
         .register_get("documentation", |model: &mut VehicleModel| {
             model
                 .descriptor
@@ -346,6 +396,7 @@ mod tests {
             skill_uris: vec![
                 veoveo_types::ResourceUri::new("skill://sim/rigging/SKILL.md").unwrap(),
             ],
+            assembly: None,
         };
         let engine = super::super::setup_engine(|_| Err("unexpected fetch".into()), {
             let model = model.clone();
