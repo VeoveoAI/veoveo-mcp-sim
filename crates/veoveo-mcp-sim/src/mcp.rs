@@ -171,6 +171,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
                 .cache(veoveo_hub_sdk::hosting::ReadCache::Private),
         )
+        .tool_resource_meta::<RunCall, _>("ai.veoveo/rhai", crate::api::script::ReadScriptContext)
         .tool::<crate::api::script::ValidateScript, _, _>(
             "Compile a Nexus scenario script and check its entry points without evaluating it. The bindings are at sim://rhai/scenario.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"),
@@ -337,6 +338,59 @@ mod tests {
             "skill://sim/run-mission/SKILL.md",
         ] {
             assert!(instructions.contains(route), "missing {route}");
+        }
+    }
+
+    #[cfg(feature = "nexus")]
+    #[tokio::test]
+    async fn run_advertises_the_scenario_context_only_with_both_permissions() {
+        use super::{SimMcp, SimPermission};
+        use serde_json::json;
+        use veoveo_hub_sdk::hosting::{
+            Hosted,
+            testing::{self, TestHub},
+        };
+
+        veoveo_hub_sdk::tls::install().unwrap();
+        let hub = || {
+            TestHub::new(
+                testing::for_domain::<SimMcp>()
+                    .handler(|| {
+                        Hosted::new(SimMcp::new(
+                            "http://unused.invalid".parse().unwrap(),
+                            reqwest::Client::new(),
+                        ))
+                    })
+                    .build(),
+            )
+        };
+        let resource = "sim://rhai/scenario";
+        for (permissions, sees_run, reads_context) in [
+            (
+                vec![SimPermission::RunsRead, SimPermission::RunsRun],
+                true,
+                true,
+            ),
+            (vec![SimPermission::RunsRun], true, false),
+            (vec![SimPermission::RunsRead], false, true),
+        ] {
+            let caller =
+                hub().granting(permissions.into_iter().map(|permission| permission.name()));
+            let listed = caller.rpc("tools/list", json!({})).await;
+            let run = listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == "run");
+            assert_eq!(run.is_some(), sees_run);
+            assert_eq!(
+                run.and_then(|tool| tool["_meta"]["ai.veoveo/rhai"]["resourceUri"].as_str()),
+                (sees_run && reads_context).then_some(resource)
+            );
+            let read = caller
+                .rpc("resources/read", json!({ "uri": resource }))
+                .await;
+            assert_eq!(read["result"].is_object(), reads_context, "{read}");
         }
     }
 }
