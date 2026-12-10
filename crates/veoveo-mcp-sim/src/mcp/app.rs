@@ -33,8 +33,34 @@ pub(crate) fn source_document() -> String {
             ),
         )
 }
-fn document() -> std::io::Result<AppHtml> {
-    AppHtml::new(source_document())
+fn document(nexus_origin: Option<&str>) -> std::io::Result<AppHtml> {
+    let mut html = source_document();
+    if let Some(origin) = nexus_origin {
+        // Url::origin serialization contains only the HTTP(S) scheme/authority.
+        html = html.replacen(
+            r#"data-nexus-origin="""#,
+            &format!(r#"data-nexus-origin="{origin}""#),
+            1,
+        );
+    }
+    AppHtml::new(html)
+}
+
+#[cfg(feature = "nexus")]
+fn nexus_origin(
+    domain: &SimMcp,
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+) -> Option<String> {
+    domain.live().ok()?;
+    let identity = veoveo_hub_sdk::hosting::hub_identity(context).ok()?;
+    identity
+        .grants(&crate::api::SimPermission::RunsRun.name())
+        .then(|| domain.hub.origin().ascii_serialization())
+}
+
+#[cfg(not(feature = "nexus"))]
+fn nexus_origin(_: &SimMcp, _: &rmcp::service::RequestContext<rmcp::RoleServer>) -> Option<String> {
+    None
 }
 
 pub fn register(routes: RoutesBuilder<SimMcp>) -> RoutesBuilder<SimMcp> {
@@ -42,15 +68,35 @@ pub fn register(routes: RoutesBuilder<SimMcp>) -> RoutesBuilder<SimMcp> {
         .title("Simulation")
         .description("Browse caller-readable project definitions and branches, inspect retained runs and native evidence, and run pinned simulations.")
         .policy(RoutePolicy::permission(crate::api::SimPermission::RunsRead).expect("simulation permission"))
-        .reader(|_: SimMcp, _| async { document().map_err(|_| rmcp::ErrorData::internal_error("Simulation App is unavailable", None)) }))
+        .reader(|domain: SimMcp, context| async move {
+            let origin = nexus_origin(&domain, &context);
+            document(origin.as_deref()).map_err(|_| rmcp::ErrorData::internal_error("Simulation App is unavailable", None))
+        }))
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn launcher_has_no_origin_in_the_default_or_full_review_document() {
+        assert!(
+            super::document(None)
+                .unwrap()
+                .as_str()
+                .contains(r#"data-nexus-origin="""#)
+        );
+        let admitted = super::document(Some("https://hub.example")).unwrap();
+        assert!(
+            admitted
+                .as_str()
+                .contains(r#"data-nexus-origin="https://hub.example""#)
+        );
+        assert!(super::source_document().contains(r#"data-nexus-origin="""#));
+    }
+
+    #[test]
     fn opaque_app_uses_bridge_and_native_review_limits_fetch_to_its_own_origin() {
         let html = super::DOCUMENT;
-        super::document().unwrap();
+        super::document(None).unwrap();
         assert!(html.contains("ui/initialize"));
         assert!(html.contains("ui/resource-teardown"));
         assert!(html.contains("tool('list_runs'"));

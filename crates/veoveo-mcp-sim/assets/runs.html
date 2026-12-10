@@ -1028,14 +1028,21 @@ output {
     gap: 4px 12px;
   }
 }
+#nexus-launch:not([hidden]){display:flex;align-items:end;flex-wrap:wrap;gap:.6rem;padding:.65rem 0}
+#nexus-launch label{display:grid;gap:.25rem;min-width:min(23rem,100%);flex:1}
+#nexus-url{width:100%;box-sizing:border-box}
 </style>
 <!--SIM_HISTORY_STYLE-->
 </head>
 <body>
 <main class="shell">
 <header class="app-nav"><span class="brand">Simulation</span><button id="view-runs" aria-pressed="true">Recent runs</button><button id="view-projects" aria-pressed="false">Projects</button><span class="spacer"></span><button id="refresh">Refresh runs</button><button id="library">Artifacts</button></header>
+<form id="nexus-launch" hidden data-nexus-origin="">
+<label>Scenario URL<input id="nexus-url" type="url" required maxlength="8192" spellcheck="false" autocomplete="off"></label>
+<button id="nexus-start" type="submit" class="primary">Run Nexus scenario</button>
+</form>
 <p id="error" class="error" role="alert"></p>
-<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="cancel">Cancel</button></div><p id="task-status"></p><p id="retention-status" class="muted" aria-live="polite"></p><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
+<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="cancel">Cancel</button></div><p id="task-status"></p><button id="earth-live" type="button" class="link" hidden>Follow in Earth</button><p id="retention-status" class="muted" aria-live="polite"></p><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
 <div class="layout" id="run-view">
 <aside class="sidebar"><h2>Recent runs</h2><div id="reports" class="run-list" aria-live="polite"></div><div class="list-footer"><p id="page-status" class="muted"></p><button id="more" hidden>Load earlier runs</button><details><summary>Open a report directly</summary><div class="advanced-open"><input id="report-id" aria-label="Report Artifact ID" placeholder="Artifact ID" spellcheck="false"><button id="open">Open</button></div></details></div></aside>
 <article id="inspection" aria-live="polite"><div class="empty"><div class="eyebrow">Simulation</div><h1>Reading your recent runs</h1><p>A run brings together its selected robot, environment, recorded observations and native decisions.</p></div></article>
@@ -1051,6 +1058,59 @@ output {
 'use strict';
 const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.getElementById('sim-review-data').textContent):null;
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
+const nexusOrigin=$('nexus-launch').dataset.nexusOrigin;
+let startingTask=false;
+/* nexus-navigation:start */
+const uuidPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+function scenarioUrl(input){
+ if(typeof input!=='string'||input.length>8192||!/^https?:\/\//i.test(input.trim()))return null;
+ try{
+  const url=new URL(input.trim());
+  return !url.username&&!url.password&&!url.href.includes('#')&&url.href.length<=8192?url.href:null;
+ }catch{return null}
+}
+function pinnedScenarioUrl(origin,source){
+ if(!origin||!source||!/^[a-f0-9]{32}$/.test(source.repository)||!/^[a-f0-9]{64}$/.test(source.revision))return null;
+ const path=typeof source.scenario==='string'?source.scenario.split('/'):[];
+ if(path.length<2||path[0]!=='scenarios'||!path.at(-1).endsWith('.rhai')||path.some(part=>!part||part==='.'||part==='..'||part.includes('\\')))return null;
+ return scenarioUrl(origin+'/lore/repositories/'+source.repository+'/files/@'+source.revision+'/'+path.map(encodeURIComponent).join('/'));
+}
+function earthApp(kind,id){
+ return typeof id==='string'&&uuidPattern.test(id)?'/apps/earth/globe?'+new URLSearchParams({[kind]:id}):null;
+}
+function nexusRecordingLink(value){
+ return value?.document?.backend==='nexus'?earthApp('recording',value.poseRecording):null;
+}
+function nexusLiveLink(task){
+ if(!['working','input_required'].includes(task.status))return null;
+ const uri=task._meta?.['ai.veoveo/sim-live']?.uri;
+ const match=typeof uri==='string'?/^sim:\/\/runs\/([a-f0-9-]+)\/observations$/.exec(uri):null;
+ return match?earthApp('run',match[1]):null;
+}
+function nexusFacts(value){
+ const mission=value?.document?.physical?.mission;
+ if(!mission)return {outcome:null,lastTick:null,deliveries:[]};
+ const lastTick=Number.isSafeInteger(mission.lastTick)&&mission.lastTick>=0?mission.lastTick:null;
+ const deliveries=lastTick!==null&&Array.isArray(mission.deliveries)?mission.deliveries.filter(fact=>
+  fact&&typeof fact.entity==='string'&&Number.isSafeInteger(fact.tick)&&fact.tick>=0&&fact.tick<=lastTick):[];
+ return {outcome:typeof mission.status==='string'?mission.status:null,lastTick,deliveries};
+}
+/* nexus-navigation:end */
+function prefillNexus(input,focus=false){
+ const url=nexusOrigin&&scenarioUrl(input);
+ if(!url)return;
+ $('nexus-url').value=url;
+ if(focus)$('nexus-url').focus();
+}
+function pinnedNexusAction(container,source){
+ const url=pinnedScenarioUrl(nexusOrigin,source);
+ if(!url)return;
+ const button=node('button','Use this pinned scenario with Nexus');
+ button.type='button';
+ button.onclick=()=>prefillNexus(url,true);
+ container.append(button);
+}
+function updateNexusLaunch(){$('nexus-start').disabled=startingTask||!!currentTask}
 let derivedState=null,requestedDerivedReport=null,modelRunsState=null,requestedModelRuns=null,requestedProjects=!fullReview;
 let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=null,requestedSource=null,acceptScenarioResult=true,sourceEntryRead=false,sourceLinkStarted=null,nativeInput=null,nativeEntry=null,requestedPoint=null;
 let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null,retentionEpoch=0,retentionTimer=null;
@@ -1251,6 +1311,7 @@ function selectSource(source,data=null,fromLink=false){
 }
 function selectReport(report,trial,point=null,entry=null){requestedProjects=false;modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
 function selectToolInput(args){
+ if(typeof args?.scenarioUrl==='string'&&Object.keys(args).length===1){prefillNexus(args.scenarioUrl);return}
  if(args?.view==='runs'&&Object.keys(args).length===1){
   if(nativeEntry?.reviewIntent){selected=null;assets=null}
   requestedProjects=false;requestedSource=null;pushedScenario=null;pushedReport=null;nativeEntry=null;nativeInput=null;requestedPoint=null;requestedTrial=null;acceptScenarioResult=false;openGeneration++;
@@ -1471,8 +1532,12 @@ async function open(id,entry=null){
  if(activePlayer){activePlayer.video.pause();activePlayer=null;}
  reportReadState(id,entry,generation);
  try{const value=await tool('inspect_run',{report:id});if(generation!==openGeneration)return;
+ if(value.report!==id)throw Error('The report read belongs to another selection.');
+ if(value.document?.backend==='nexus'){
+  selected=value;assets=null;selectedTrial=null;requestedPoint=null;nativeEntry=null;
+  $('report-id').value=id;markSelection();render();return;
+ }
  if(entry?.reviewIntent){
-  if(value.report!==id)throw Error('The report read belongs to another selection.');
   reportSelection(value,entry,entry.trial??null);
   const uri=canonicalReviewLocation(value,entry);if(!uri)throw Error('The selected review is not currently available.');
   selected=value;markSelection();await request('ui/open-link',{url:uri});return;
@@ -1661,8 +1726,40 @@ function pairRounds(m){
  const panel=node('section');panel.append(node('h2','Measured rounds'));
  for(const observation of m.observations||[]){const physical=observation.physical;if(!physical)continue;const row=node('div',undefined,'pair-round');row.append(node('h3',`Round ${physical.round+1}`),node('p',`${durationNumber(physical.endPhysicsStep*m.physicsDtNs/1e9,2)} simulated seconds · ${Number(observation.separationM).toFixed(3)} m participant separation`,'source-note'));for(const team of ['red','blue']){const rate=observation[team+'SemanticRate'],button=node('button',(m[team+'Label']||human(team))+': '+String(rate||'No accepted exchange'),'link');button.onclick=()=>choosePairObservation(physical.round,team);row.append(button)}panel.append(row)}return panel;
 }
+function renderNexus(value){
+ const root=$('inspection'),facts=nexusFacts(value);
+ const title=node('div');title.append(node('div','Simulation run','eyebrow'),node('h1','Nexus simulation'));
+ const header=node('div',undefined,'hero');header.append(title,link('Open this run ↗',runsWorkspaceUrl(value.report)));
+ root.replaceChildren(header,node('p',facts.outcome?human(facts.outcome):'Outcome unavailable','outcome'));
+ if(facts.lastTick!==null)root.append(node('p','Final tick '+facts.lastTick));
+ if(facts.deliveries.length){
+  const deliveries=node('ul');
+  for(const fact of facts.deliveries)deliveries.append(node('li',fact.entity+' delivered at tick '+fact.tick));
+  root.append(node('h2','Deliveries'),deliveries);
+ }else if(facts.lastTick!==null)root.append(node('p','No deliveries were recorded.'));
+ if(fullReview)return;
+ if(!nexusRecordingLink(value)){
+  root.append(node('p','A pose recording is not available to this account.','muted'));return;
+ }
+ const replay=node('button','Replay in Earth','primary');
+ replay.onclick=async()=>{
+  const generation=openGeneration;
+  replay.disabled=true;
+  try{
+   const fresh=await tool('inspect_run',{report:value.report});
+   if(generation!==openGeneration||selected?.report!==value.report)return;
+   if(fresh.report!==value.report)throw Error('The report read belongs to another selection.');
+   const url=nexusRecordingLink(fresh);
+   if(!url){selected=fresh;render();return;}
+   await request('ui/open-link',{url});
+  }catch(failure){if(generation===openGeneration)error(failure)}
+  finally{replay.disabled=false}
+ };
+ root.append(replay,node('p','Earth replays geographic runs. Open local metre-space recordings in the Sim desktop viewer.','muted'));
+}
 function render(){
  if(!selected)return;
+ if(selected.document?.backend==='nexus'){renderNexus(selected);return}
  const value=selected,r=value.document,p=r.physical,batch=p?.mission,trials=batch?.trials,paired=Array.isArray(trials),pairIdentity=paired||!!r.selection?.participants?.red||!!r.selection?.participants?.blue,m=missionFor(value),selection=assets?.selection,identity=pairIdentity?{...(selection||r.selection),participants:r.selection?.participants}:selection||r.selection,root=$('inspection'),row=rows.get(value.report),seconds=simulationSeconds(m),outcome=m?.status||(cancelledBeforePhysics(r)?'cancelled':failedWithoutPhysical(r)?'failed':'unavailable');
  root.replaceChildren();const hero=node('div',undefined,'hero'),title=node('div',undefined,'title');title.append(node('div','Simulation run','eyebrow'),node('h1',runTitle(value,selection,row)));if(pairIdentity){title.append(node('p',['Red: '+(r.selection?.participants?.red?.name||'selected robot'),'Blue: '+(r.selection?.participants?.blue?.name||'selected robot'),selection?.scene?.name||r.selection?.scene?.logicalPath].filter(Boolean).join(' · '),'run-identity'));}else if(identity?.robot?.name)title.append(node('p',[identity.robot.name,selection?.scene?.name||selection?.nativeEnvironment&&'Native Flat terrain'].filter(Boolean).join(' · '),'run-identity'));const published=node('time',comparisonCreatedAt({report:value}),'run-published');if(typeof value.createdAt==='string'&&Number.isFinite(new Date(value.createdAt).getTime()))published.dateTime=value.createdAt;title.append(published);const reviewLinks=node('div',undefined,'review-links');reviewLinks.append(node('span',outcome==='unavailable'?'Outcome unavailable':outcome,'outcome '+outcome),link('Open this run ↗',runUrl(value.report)));const definition=runDefinitionSource(value),definitionLink=definition&&definitionUrl(definition);if(definitionLink)reviewLinks.append(link('Simulation definition',definitionLink));else if(assets?.definition?.viewUri)reviewLinks.append(link('Original pinned source',assets.definition.viewUri));const children=node('button','Find derived runs','link');children.onclick=()=>findDerivedRuns(value);reviewLinks.append(children);if(!fullReview&&(assets?.video||assets?.pointSelectionUnresolved&&assets?.reviewUri)){const play=node('button',assets.pointSelectionUnresolved?'Review selected native point':assets.reviewUri?'Review recording':'Open recorded playback','primary');play.onclick=()=>openLink(assets.reviewUri||assets.video.viewUri);reviewLinks.append(play)}hero.append(title,reviewLinks);root.append(hero,node('p',cancelledBeforePhysics(r)?'The run was cancelled before physics started.':failedWithoutPhysical(r)?'The simulation failed. No physical result was retained.':describeRun(m,identity),'narrative'));if(!m&&typeof r.infrastructureError==='string'&&r.infrastructureError){root.append(node('p','Retained diagnostic: '+r.infrastructureError,'error'));root.append(link('Read the retained report ↗','/view/artifact/'+encodeURIComponent(value.report)+'/'+encodeURIComponent(value.name)))}const evidence=recordingEvidence(paired?trialDocument(r,m):r,assets,fullReview);root.append(node('p',evidence.text,'recording-status'+(evidence.warning?' warning':'')));
  const meta=node('div',undefined,'run-meta');for(const [number,label]of (m?.completedIterations!==undefined?[[m.completedIterations,'completed learning iterations'],[m.trainingInputs?.numEnvs??selection?.nativeEnvironment?.numEnvs??'—','parallel environments'],[Number.isFinite(m.observations?.[0]?.learnerWallSeconds)?m.observations[0].learnerWallSeconds.toFixed(2):'—','learner wall seconds']]:clockMetrics(m,paired?trialDocument(r,m).physical.recording:p?.recording))){const v=node('span');v.append(node('b',number),document.createTextNode(' '+label));meta.append(v)}root.append(meta);
@@ -1846,12 +1943,22 @@ function nativeSelection(history,event){
 }
 /* single-recording-selection:end */
 
-function taskView(t){$('task').hidden=false;$('task-status').textContent=human(t.status);$('task-detail').textContent=JSON.stringify(t,null,2);$('cancel').hidden=!currentTask}
+function taskView(t){
+ $('task').hidden=false;$('task-status').textContent=human(t.status);$('task-detail').textContent=JSON.stringify(t,null,2);$('cancel').hidden=!currentTask;
+ const live=nexusLiveLink(t),button=$('earth-live');button.hidden=!live;button.onclick=live?()=>openLink(live):null;
+}
 async function runAgain(args){
  if(typeof args?.scenario==='string'&&!args.scenario.endsWith('.rhai')){error('This run retains an older definition. Open its original pinned source; this release launches authored Rhai definitions.');return}
-if(currentTask)return;$('error').textContent='';try{const value=await request('tools/call',{name:'run',arguments:args});if(value.resultType!=='task')throw Error(value.content?.find(x=>x.text)?.text||'The simulation did not start as a Task');currentTask={id:value.taskId};taskView(value);render();schedule(value.pollIntervalMs)}catch(e){error(e)}}
+ if(currentTask||startingTask)return;
+ startingTask=true;updateNexusLaunch();$('error').textContent='';
+ try{
+  const value=await request('tools/call',{name:'run',arguments:args});
+  if(value.resultType!=='task')throw Error(value.content?.find(x=>x.text)?.text||'The simulation did not start as a Task');
+  currentTask={id:value.taskId};taskView(value);render();schedule(value.pollIntervalMs);
+ }catch(e){error(e)}finally{startingTask=false;updateNexusLaunch()}
+}
 function schedule(ms){clearTimeout(pollTimer);if(currentTask&&!closed)pollTimer=setTimeout(poll,Math.min(10000,Math.max(500,Number(ms)||1000)))}
-async function poll(){const task=currentTask;if(!task||closed)return;try{const value=await request('tasks/get',{taskId:task.id});if(currentTask!==task)return;taskView(value);if(['working','input_required'].includes(value.status)){schedule(value.pollIntervalMs);return}currentTask=null;$('cancel').hidden=true;render();await listing();const report=resultReport(value.result);if(report)await open(report)}catch(e){error(e)}}
+async function poll(){const task=currentTask;if(!task||closed)return;try{const value=await request('tasks/get',{taskId:task.id});if(currentTask!==task)return;taskView(value);if(['working','input_required'].includes(value.status)){schedule(value.pollIntervalMs);return}currentTask=null;$('cancel').hidden=true;updateNexusLaunch();render();await listing();const report=resultReport(value.result);if(report)await open(report)}catch(e){error(e)}}
 /* SIM_COMPARISON_CODE */
 /* cancelled-retention:start */
 function retentionPending(error){return error?.data?.reason==='simulation_retention_pending'}
@@ -2029,7 +2136,7 @@ function projectBrowser() {
  }
  function renderDefinition(data) {
   const first = Object.values(data.selections)[0], project = state.repositories.find(item => item.repository === data.source.repository);
-  state.inspection=data;review.replaceChildren();
+  state.inspection=data;review.replaceChildren();pinnedNexusAction(review,data.source);
   const header = node('div',undefined,'hero'), title = node('div');
   title.append(node('div',project?.name || 'Selected project','eyebrow'),node('h1',first.missionName));
   const teams=data.control==='virtual_tag'?['red','blue']:Object.keys(data.selections);
@@ -2063,7 +2170,7 @@ function projectBrowser() {
   modelRunsState=null;requestedModelRuns=null;
   if(!state.pin) return;
   const query = ++state.query, source = {...state.pin,scenario:path};
-  state.scenario = path; state.inspection=null; message('Verifying the selected robot, environment and native mission source…');
+  state.scenario = path; state.inspection=null; message('Verifying the selected robot, environment and native mission source…');pinnedNexusAction(review,source);
   for(const button of definitions.children) button.setAttribute('aria-pressed',String(button.dataset.scenario === path));
   try {
    const response = await tool('inspect_scenario',source);
@@ -2074,7 +2181,7 @@ function projectBrowser() {
    renderDefinition(data);
   } catch(failure) {
    if(query !== state.query) return;
-   message(failure.message); const retry = node('button','Retry pinned definition'); retry.onclick = () => inspect(path); review.append(retry);
+   message(failure.message);pinnedNexusAction(review,source); const retry = node('button','Retry pinned definition'); retry.onclick = () => inspect(path); review.append(retry);
   }
  }
  function accept(source,data){
@@ -2086,11 +2193,11 @@ function projectBrowser() {
   definitions.replaceChildren();const choice=node('button',human(source.scenario),'run-item');choice.dataset.scenario=source.scenario;choice.setAttribute('aria-pressed','true');choice.onclick=()=>inspect(source.scenario);definitions.append(choice);
   mode(true);
   if(data)renderDefinition(data);
-  else {message('Waiting for the selected pinned definition’s inspection result…');const retry=node('button','Inspect this pinned definition');retry.onclick=()=>inspect(source.scenario);review.append(retry)}
+  else {message('Waiting for the selected pinned definition’s inspection result…');pinnedNexusAction(review,source);const retry=node('button','Inspect this pinned definition');retry.onclick=()=>inspect(source.scenario);review.append(retry)}
  }
  function failed(){
   if(state.inspection)return;
-  message('The selected pinned definition could not be opened for this request.');
+  message('The selected pinned definition could not be opened for this request.');pinnedNexusAction(review,{...state.pin,scenario:state.scenario});
   const retry=node('button','Retry pinned definition');retry.onclick=()=>inspect(state.scenario);review.append(retry);
  }
  projectSelect.onchange = () => {acceptScenarioResult=false;branches(projectSelect.value)};
@@ -2102,6 +2209,14 @@ function projectBrowser() {
 /* project-browser:end */
 
 const projects = fullReview ? null : projectBrowser();
+$('nexus-launch').hidden=!nexusOrigin||!!fullReview;
+$('nexus-launch').onsubmit=event=>{
+ event.preventDefault();
+ if(!nexusOrigin||fullReview)return;
+ const url=scenarioUrl($('nexus-url').value);
+ if(!url){error('Enter an HTTP(S) scenario URL without credentials or a fragment.');return;}
+ requestedProjects=false;projects.mode(false);runAgain({scenarioUrl:url});
+};
 if(fullReview){canonicalReviewTrial();$('view-projects').hidden=true;$('view-runs').hidden=true;}
 $('cancel').onclick=()=>cancelAndRetain(currentTask);
 $('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(false,!selected);$('more').onclick=()=>listing(true,!selected);$('open').onclick=()=>selectReport($('report-id').value.trim());$('report-id').onkeydown=e=>{if(e.key==='Enter')selectReport($('report-id').value.trim())};$('library').onclick=()=>openLink('/apps/artifact/library');

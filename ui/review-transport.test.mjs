@@ -79,7 +79,7 @@ test('real notification selector and Task polling consume the native Product wra
       assert.equal(args.taskId, 'opaque-native-task');
       return { status: 'completed', result: { structuredContent: { metadata: { report: 'from-task-product' } } } };
     },
-    taskView() {}, render() {}, listing: async () => {},
+    taskView() {}, updateNexusLaunch() {}, render() {}, listing: async () => {},
     $: () => ({}), open: async id => opened.push(id), error: e => { throw e; },
   });
   vm.runInContext(html.match(/^async function poll\(.*$/m)[0], context);

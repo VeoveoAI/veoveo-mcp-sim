@@ -787,6 +787,29 @@ Task-based `run` is linked to the same App for an explicit Run again action.
 Only Tasks started by that open App are polled or cancelled there. Historical
 report Task IDs are provenance, not App-owned operational handles.
 
+The selected Nexus-capable serving instance shows a scenario URL form when
+the App request is also granted `sim.runs.run`. The App validates the same
+ordinary HTTP(S) URL shape as the scenario reader and passes only `scenarioUrl`
+to the existing Task. The Task still rechecks the caller and authorizes every
+source; opening or filling the form does not read or execute the script. A
+marked Lore project's selected pinned path offers an explicit “Use with
+Nexus” action that fills the same form with the ordinary immutable Hub file
+URL. The action does not infer backend from the file extension or require a
+legacy inspection or controller. Host `scenarioUrl` input may fill the form
+but never starts a Task. The existing project browsing and legacy actions
+keep their own admission.
+
+The current App-owned Nexus Task links to Earth using the run UUID in its
+authorized live observation resource. A retained Nexus report shows its
+actual mission outcome, final tick and delivery entity/tick facts. A replay
+action rechecks the selected report through `inspect_run` and takes the
+recording ID only from the current caller-authorized `poseRecording`. It
+opens the corresponding Earth App page through the normal cross-App
+navigation. Earth places geographic runs; recordings may instead be opened
+as local metre-space in the desktop viewer. Neither link carries a storage
+signature, and the legacy player and Timeline remain on their existing
+report contract.
+
 Discovery reads Artifact's native caller-authorized JSON-media-type collection
 (newest Artifact IDs first) with its own opaque continuation cursor, then selects
 Sim-produced reports. It keeps no reversed or locally invented pagination order. This is a bounded page of
