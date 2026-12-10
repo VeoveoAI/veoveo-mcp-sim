@@ -9,7 +9,7 @@ import { InspectionProvider, InspectorDock, IdLink, subjectKey, type Subject } f
 import { QuantityFormats } from './native/Quantity';
 import { RateView } from './native/RateView';
 import type { ViewDocument } from './native/api';
-import type { PackageView, TimelinesView } from './native/packageEngine';
+import type { Candidate, PackageView, TimelinesView } from './native/packageEngine';
 import { observeTimelineTooltip, timelineOverview, timelinePointLabels } from './timeline';
 
 type Evidence = {
@@ -34,6 +34,30 @@ export function show(container: HTMLElement, data: Evidence, choosePoint: (point
 }
 export function close(container: HTMLElement) {
   roots.get(container)?.unmount(); roots.delete(container); selectors.delete(container);
+}
+
+type MoveOffer = { candidate: Candidate; reroute?: { entity: string; destinationXzM: [number, number] } };
+
+export function showMoves(container: HTMLElement, offers: MoveOffer[], apply: (program: string) => Promise<void>) {
+  let root = roots.get(container);
+  if (!root) { root = createRoot(container); roots.set(container, root); }
+  root.render(<MoveOffers offers={offers} apply={apply} />);
+}
+
+function MoveOffers({ offers, apply }: { offers: MoveOffer[]; apply: (program: string) => Promise<void> }) {
+  const [applying, setApplying] = useState(false);
+  if (!offers.length) return <p>No moves are offered at this point.</p>;
+  return <ul className="move-list">{offers.map(({candidate, reroute}, index) => {
+    const { exchange, assessment } = candidate.proposal;
+    return <li className={`move move-${assessment.status}`} key={index}>
+      <ExchangeView exchange={exchange} assessment={assessment} />
+      {reroute && <p>Reroute {reroute.entity} to [{reroute.destinationXzM.join(', ')}] m</p>}
+      <button type="button" className="primary" disabled={applying || assessment.status !== 'applicable'} onClick={async () => {
+        setApplying(true);
+        try { await apply(candidate.program); } finally { setApplying(false); }
+      }}>Fork and apply</button>
+    </li>;
+  })}</ul>;
 }
 
 export function TimelineReview({ evidence, choosePoint, onStep, register }: {

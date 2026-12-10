@@ -1,6 +1,7 @@
 //! Fixed-step Bevy host. Nexus owns the integrated physical state.
 #[cfg(test)]
 mod continuation;
+mod move_tick;
 mod physical_fork;
 
 use super::{
@@ -68,6 +69,8 @@ pub(super) struct Recording {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     authored_reroutes: Vec<AuthoredReroute>,
     pub deliveries: Vec<Delivery>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_moves: Vec<economy::AppliedMove>,
     pub mission_outcome: &'static str,
     #[serde(skip)]
     pub native_head: axionomy_store::Point,
@@ -152,7 +155,7 @@ pub(super) fn run(
     stop: &CancellationToken,
     live: Option<RunLease>,
 ) -> Result<Recording> {
-    run_with_parent(loaded, task, store_path, stop, live, None)
+    run_with_parent(loaded, task, store_path, stop, live, None, None)
 }
 
 pub(super) fn run_with_parent(
@@ -162,11 +165,20 @@ pub(super) fn run_with_parent(
     stop: &CancellationToken,
     live: Option<RunLease>,
     parent: Option<super::fork::Evidence>,
+    starting_move: Option<economy::ForkMove>,
 ) -> Result<Recording> {
     let mut task_state = match parent {
         Some(parent) => Simulation::continue_from(loaded, task, store_path, stop, parent)?,
         None => Simulation::new(loaded, task, store_path)?,
     };
+    if let Some(choice) = starting_move {
+        let at = task_state.ledger.head()?;
+        task_state.initial_move = Some(
+            task_state
+                .prepare_move(choice.request(task, at))
+                .map_err(|error| anyhow::anyhow!("{}", error.message))?,
+        );
+    }
     task_state.live = live;
     task_state.publish(&[]);
     let mut app = App::new();
@@ -221,6 +233,7 @@ struct Simulation {
     pending_reroute: Option<ScheduledReroute>,
     caller_reroutes: usize,
     script_reroutes: usize,
+    initial_move: Option<move_tick::PreparedMove>,
 }
 
 struct Vehicle {
@@ -440,6 +453,7 @@ impl Simulation {
                 .collect(),
             frames: vec![frame(0, &active)],
             deliveries: Vec::with_capacity(active.len()),
+            native_moves: Vec::new(),
             reroutes: Vec::new(),
             authored_reroutes: Vec::new(),
             mission_outcome: "running",
@@ -461,6 +475,7 @@ impl Simulation {
             pending_reroute: None,
             caller_reroutes: 0,
             script_reroutes: 0,
+            initial_move: None,
         })
     }
 
@@ -471,6 +486,9 @@ impl Simulation {
     }
 
     fn tick(&mut self) -> Result<()> {
+        if let Some(initial) = self.initial_move.take() {
+            return self.advance_with_move(None, Some(initial)).map(|_| ());
+        }
         let command = self
             .live
             .as_mut()
@@ -483,6 +501,7 @@ impl Simulation {
                 }
                 self.advance(None)
             }
+            Some(Inbox::ApplyMove(request, reply)) => self.move_tick(request, reply),
             None => self.advance(None),
         }
     }
@@ -529,8 +548,29 @@ impl Simulation {
     }
 
     fn advance(&mut self, command: Option<Command>) -> Result<()> {
+        self.advance_with_move(command, None).map(|_| ())
+    }
+
+    fn advance_with_move(
+        &mut self,
+        command: Option<Command>,
+        pending: Option<move_tick::PreparedMove>,
+    ) -> Result<Option<economy::AppliedMove>> {
         let caller = command.and_then(|command| self.begin_reroute(command));
-        let script = self.begin_script_reroute(caller.as_ref().map(|(receipt, _)| receipt))?;
+        let reroute = pending
+            .as_ref()
+            .and_then(|pending| pending.effect.as_ref())
+            .map(|request| {
+                self.apply_reroute(request)
+                    .map_err(|reason| anyhow::anyhow!("{reason}"))
+            })
+            .transpose()?;
+        let script = self.begin_script_reroute(
+            caller
+                .as_ref()
+                .map(|(receipt, _)| receipt)
+                .or(reroute.as_ref()),
+        )?;
         let rbd = self
             .state
             .rbd
@@ -571,6 +611,9 @@ impl Simulation {
         self.pipeline
             .simulate_step(&self.backend, &mut self.state, None)?;
         self.tick += 1;
+        let applied = pending
+            .map(|pending| self.ledger.apply_move(pending.request, self.tick, reroute))
+            .transpose()?;
         let poses = pollster::block_on(self.state.read_rigid_body_poses(&self.backend));
         let links = if self
             .vehicles
@@ -606,6 +649,13 @@ impl Simulation {
             self.caller_reroutes += 1;
             self.recording.reroutes.push(receipt.clone());
         }
+        if let Some(applied) = &applied {
+            if let Some(receipt) = &applied.reroute {
+                self.caller_reroutes += 1;
+                self.recording.reroutes.push(receipt.clone());
+            }
+            self.recording.native_moves.push(applied.clone());
+        }
         if let Some(receipt) = script {
             self.script_reroutes += 1;
             self.recording.reroutes.push(receipt);
@@ -615,7 +665,7 @@ impl Simulation {
             let _ = reply.send(Ok(receipt));
         }
         self.schedule_script_reroute()?;
-        Ok(())
+        Ok(applied)
     }
 
     fn schedule_script_reroute(&mut self) -> Result<()> {

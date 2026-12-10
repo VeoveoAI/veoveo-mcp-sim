@@ -1,5 +1,5 @@
 //! Run-owned observations and command inboxes, exposed only after native Task admission.
-use super::economy::{InspectMoves, MoveList};
+use super::economy::{AppliedMove, ApplyMove, InspectForkMoves, InspectMoves, MoveList};
 use crate::{
     api::{SimPermission, live::*},
     work::RUN,
@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use veoveo_hub_sdk::{
     SubscriptionHub,
     durable_tasks::{TaskContext, authorized_snapshot, task_owner},
-    hosting::{ResourceSubscriptions, RoutePolicy, hub_identity},
+    hosting::{ClientContext, ResourceSubscriptions, RoutePolicy, hub_identity},
 };
 use veoveo_task::{TaskOwner, TaskRuntime, TaskSnapshot, TaskStatus};
 use veoveo_types::{ResourceAddress, TaskId};
@@ -62,7 +62,9 @@ pub(super) struct Command {
 pub(super) enum Inbox {
     Reroute(Command),
     InspectMoves(InspectMoves, oneshot::Sender<Result<MoveList, ErrorData>>),
+    ApplyMove(ApplyMove, MoveReply),
 }
+pub(super) type MoveReply = oneshot::Sender<Result<AppliedMove, ErrorData>>;
 
 pub(super) struct RunLease {
     runs: Arc<LiveRuns>,
@@ -152,6 +154,19 @@ impl LiveRuns {
             .map_err(|_| refused("the simulation command queue is unavailable"))?;
         wait.await
             .map_err(|_| refused("the simulation stopped before offering moves"))?
+    }
+
+    async fn apply_move(&self, request: ApplyMove) -> Result<AppliedMove, ErrorData> {
+        let active = self
+            .active(request.run)
+            .ok_or_else(|| refused("the run is not advancing"))?;
+        let (reply, wait) = oneshot::channel();
+        active
+            .commands
+            .try_send(Inbox::ApplyMove(request, reply))
+            .map_err(|_| refused("the simulation command queue is unavailable"))?;
+        wait.await
+            .map_err(|_| refused("the simulation stopped before acknowledging the move"))?
     }
 
     #[cfg(test)]
@@ -319,6 +334,36 @@ impl LiveRoutes {
             return Err(refused("the simulation run has stopped or is stopping"));
         }
         self.runs.inspect_moves(request).await
+    }
+
+    pub(crate) async fn inspect_fork_moves(
+        &self,
+        hub: url::Url,
+        request: InspectForkMoves,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<MoveList, ErrorData> {
+        super::inspect_fork_moves(hub, context.client()?, request, |run| async move {
+            self.authorize_run(run, context).await.ok()
+        })
+        .await
+        .map_err(|error| ErrorData::invalid_params(error.to_string(), None))
+    }
+
+    pub(crate) async fn apply_move(
+        &self,
+        request: ApplyMove,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<AppliedMove, ErrorData> {
+        let task = self.authorize_run(request.run, context).await?;
+        if task.is_terminal() || task.status == TaskStatus::CancelRequested {
+            return Err(refused("the simulation run has stopped or is stopping"));
+        }
+        if request.program.is_empty() || request.program.len() > 4096 {
+            return Err(refused(
+                "the native candidate program is outside its bounds",
+            ));
+        }
+        self.runs.apply_move(request).await
     }
 }
 

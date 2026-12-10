@@ -58,12 +58,21 @@ impl Simulation {
         );
         world.recording.route_ancestors = parent.recording.route_ancestors.clone();
         let boundary = parent.binding.tick;
+        let moves = parent
+            .moves
+            .iter()
+            .take_while(|event| event.effective_tick <= boundary)
+            .cloned()
+            .collect::<Vec<_>>();
         let caller_changes = parent
             .recording
             .reroutes
             .iter()
             .filter(|change| {
                 change.effective_tick <= boundary
+                    && !moves
+                        .iter()
+                        .any(|event| event.reroute.as_ref() == Some(*change))
                     && !parent.authored.iter().any(|authored| {
                         authored.disposition == AuthoredDisposition::Applied
                             && authored.run == change.run
@@ -76,12 +85,38 @@ impl Simulation {
             "the reconstructed initial state differs from the parent"
         );
         let mut next = caller_changes.into_iter().peekable();
+        let mut next_move = moves.iter().peekable();
         for tick in 1..=boundary {
             ensure!(
                 !stop.is_cancelled() && !world.finished(),
                 "the physical prefix could not reach the selected point"
             );
-            if next
+            if next_move
+                .peek()
+                .is_some_and(|event| event.effective_tick == tick)
+            {
+                let expected = next_move.next().context("missing retained native move")?;
+                let mut request = expected.request.clone();
+                request.point = world.ledger.head()?.into();
+                ensure!(
+                    request.point.point().step == expected.request.point.point().step,
+                    "the reconstructed native move predecessor differs from the parent"
+                );
+                let prepared = world
+                    .prepare_move(request)
+                    .map_err(|_| anyhow::anyhow!("the reconstructed native move was refused"))?;
+                let actual = world
+                    .advance_with_move(None, Some(prepared))?
+                    .context("the reconstructed native move was not recorded")?;
+                ensure!(
+                    actual.point.point().step == expected.point.point().step
+                        && actual.effective_tick == expected.effective_tick
+                        && actual.reroute == expected.reroute
+                        && serde_json::to_vec(&actual.receipt)?
+                            == serde_json::to_vec(&expected.receipt)?,
+                    "the reconstructed native move receipt differs from the parent"
+                );
+            } else if next
                 .peek()
                 .is_some_and(|change| change.effective_tick == tick)
             {
@@ -115,11 +150,14 @@ impl Simulation {
         }
         let inherited = parent
             .deliveries
-            .into_iter()
+            .iter()
             .take_while(|delivery| delivery.tick <= boundary)
+            .cloned()
             .collect::<Vec<_>>();
         ensure!(
             !world.finished()
+                && next.peek().is_none()
+                && next_move.peek().is_none()
                 && parent.point.step == world.ledger.head()?.step
                 && delivery_facts(&world.recording.deliveries)? == delivery_facts(&inherited)?
                 && world.recording.reroutes.iter().eq(parent
@@ -136,14 +174,14 @@ impl Simulation {
         world.ledger = Ledger::fork(
             store_path,
             task,
-            parent.binding.parent_task,
-            parent.point,
+            &parent,
             &inherited,
-            &parent.snapshot,
+            &moves,
             world.economics.as_ref(),
         )?;
         world.recording.native_head = world.ledger.head()?;
         world.recording.deliveries = inherited;
+        world.recording.native_moves = moves;
         world.recording.route_ancestors = prefix_lineage(&parent.recording, boundary);
         world.recording.invocation = task;
         if let Some(ScheduledReroute {

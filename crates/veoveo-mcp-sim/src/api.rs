@@ -111,6 +111,9 @@ pub struct NexusRunRequest {
     /// Optional native point for a physical child of the caller's own retained run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_point: Option<String>,
+    /// The optional authored move to apply at the first real child tick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fork_move: Option<crate::nexus::economy::ForkMove>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -269,6 +272,15 @@ pub struct RunTimeline {
     /// Nexus delivery ticks verified against the native snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nexus_deliveries: Option<Vec<NexusTimelineDelivery>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nexus_moves: Option<Vec<NexusTimelineMove>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NexusTimelineMove {
+    pub tick: u32,
+    pub point: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

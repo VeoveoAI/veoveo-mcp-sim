@@ -130,6 +130,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         let store_path = store_path.clone();
         let stop = stop.clone();
         let live = work.live.clone();
+        let starting_move = nexus.request.fork_move.clone();
         tokio::task::spawn_blocking(move || {
             let lease = live.start(task)?;
             physics::run_with_parent(
@@ -139,6 +140,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
                 &stop,
                 Some(lease),
                 parent_evidence,
+                starting_move,
             )
         })
         .await
@@ -174,6 +176,10 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
             }));
             if let (Some(physical), Some(economy)) = (&mut physical, &recording.native_economy) {
                 physical["mission"]["nativeEconomy"] = serde_json::to_value(economy)?;
+                if !recording.native_moves.is_empty() {
+                    physical["mission"]["nativeMoves"] =
+                        serde_json::to_value(&recording.native_moves)?;
+                }
             }
         }
         Err(error) => {

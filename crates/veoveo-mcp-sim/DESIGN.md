@@ -2304,7 +2304,9 @@ The parent report, snapshot and refs are immutable.
 An optional Rhai scenario `nativeEconomy` declares an ordinary package URL,
 one native `initialRef`, the native candidate sets to use, and optional
 `effects` which map an exact native exchange to a typed vehicle reroute.
-The authored package is a size-bounded, uncompressed native redb export.
+The package is a raw native redb export or the standard single-file Studio
+ZIP. Both fetched and decoded bytes are bounded. Sim reads that ZIP in memory
+without extracting paths. Digests identify the original published bytes.
 Sim reads it through the scenario's caller-authorized source boundary and
 adds its bytes to the ordered setup digests. It installs the native opening
 point and the selected candidate definitions with their dependencies, without
@@ -2319,10 +2321,22 @@ child, solver acknowledgement at its effective tick and idempotent recording
 on that child's native timeline. Studio's Moves and Apply use the currently
 offered exchange and native assessment at the child's current point. A
 purely economic move has no vehicle command. A vehicle effect is available
-only for its exact authored exchange. Moves cannot apply `deliver` or change
+only for its exact authored exchange. A declined native assessment remains
+visible on an offered move. Moves cannot apply `deliver` or change
 the reserved delivery accounts' cargo/delivered balances. An exchange that
 commands physics also records the actual applied command and tick; delivery
-receipts still require measured arrival. Delivery poses and semantic points alone do
+receipts still require measured arrival. Sim lists the candidate sets at the
+live child's current native head. Apply requires the selected point and the
+same offered program and uses the existing run-control grant. A successful
+command records the native exchange at the solver's acknowledged tick before
+delivery observations at that tick. Sim returns the same receipt on an
+identical command retry and refuses reuse for another move.
+The Timeline also previews the native candidate set from a verified retained
+point before any child starts. The ordinary run Task can carry one selected
+`forkMove` with its `forkPoint`. Start and control must both be authorized.
+The worker reconstructs and reassesses the selected move before applying it
+at the first child step. Deliberation uses no live solver or GPU permit.
+Delivery poses and semantic points alone do
 not restore those physical states. The read-only review exposes no action or
 fork until those execution paths are qualified.
 

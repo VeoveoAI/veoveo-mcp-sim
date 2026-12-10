@@ -1,10 +1,10 @@
 //! Revalidate a retained native point and its physical prefix as the caller.
-use super::{InputDigests, ledger::Delivery, physics::AuthoredReroute};
+use super::{InputDigests, economy::AppliedMove, ledger::Delivery, physics::AuthoredReroute};
 use crate::{
     admission::digest,
     api::{
         Digest, RunInspection,
-        replay::{MAX_RECORDING_BYTES, MAX_ROUTE_ANCESTORS, Replay},
+        replay::{MAX_RECORDING_BYTES, MAX_ROUTE_ANCESTORS, Replay, route_run},
     },
     history::{nexus::project_nexus, producer_revision, snapshot_bytes, snapshot_member},
 };
@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use axionomy_store::Point;
 use axionomy_studio_api::PointId;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 use tokio::io::AsyncReadExt as _;
 use veoveo_mcp_artifact::client::ArtifactClient;
 use veoveo_types::TaskId;
@@ -32,6 +32,7 @@ pub(super) struct Evidence {
     pub recording: Replay,
     pub authored: Vec<AuthoredReroute>,
     pub deliveries: Vec<Delivery>,
+    pub moves: Vec<AppliedMove>,
     pub snapshot: Vec<u8>,
 }
 
@@ -43,6 +44,8 @@ struct RecordingFacts {
     #[serde(default)]
     authored_reroutes: Vec<AuthoredReroute>,
     deliveries: Vec<Delivery>,
+    #[serde(default)]
+    native_moves: Vec<AppliedMove>,
 }
 
 pub(super) async fn read(
@@ -99,6 +102,38 @@ pub(super) async fn read(
             serde_json::to_vec(&deliveries)? == serde_json::to_vec(&facts.deliveries)?,
             "the retained parent delivery facts disagree"
         );
+        let moves: Vec<AppliedMove> = report.document["physical"]["mission"]
+            .get("nativeMoves")
+            .map_or(Ok(Vec::new()), |value| {
+                serde_json::from_value(value.clone())
+            })?;
+        ensure!(
+            serde_json::to_vec(&moves)? == serde_json::to_vec(&facts.native_moves)?,
+            "the retained parent native moves disagree"
+        );
+        let mut commands = BTreeSet::new();
+        ensure!(
+            moves
+                .windows(2)
+                .all(|pair| pair[0].effective_tick < pair[1].effective_tick)
+                && moves.iter().all(|event| {
+                    let tick = event.effective_tick;
+                    let run = route_run(&recording.route_ancestors, recording.invocation, tick);
+                    let command = event.request.command_id;
+                    commands.insert(command)
+                        && event.request.run == run
+                        && event.reroute.as_ref()
+                            == recording
+                                .reroutes
+                                .iter()
+                                .find(|route| route.command_id == command)
+                        && event
+                            .reroute
+                            .as_ref()
+                            .is_none_or(|route| route.effective_tick == tick)
+                }),
+            "a native move disagrees with its acknowledged physical route"
+        );
         let projected = project_nexus(
             report.report,
             snapshot_id,
@@ -129,6 +164,7 @@ pub(super) async fn read(
             recording,
             authored: facts.authored_reroutes,
             deliveries,
+            moves,
             snapshot,
         })
     })
@@ -139,19 +175,32 @@ fn boundary_tick(projected: &crate::api::RunTimeline, recording: &Replay) -> Res
     let tick = if projected.ancestors.first() == Some(&projected.point) {
         0
     } else {
-        let deliveries = projected.nexus_deliveries.as_deref().unwrap_or_default();
-        let index = deliveries
+        let events = projected
+            .nexus_deliveries
             .iter()
-            .position(|event| event.point == projected.point)
+            .flatten()
+            .map(|fact| (&fact.point, fact.tick))
+            .chain(
+                projected
+                    .nexus_moves
+                    .iter()
+                    .flatten()
+                    .map(|fact| (&fact.point, fact.tick)),
+            )
+            .collect::<Vec<_>>();
+        let (_, tick) = events
+            .iter()
+            .find(|(point, _)| point.as_str() == projected.point)
             .context("the native point has no verified physics boundary")?;
-        let tick = deliveries[index].tick;
+        let selected: PointId = projected.point.parse()?;
         ensure!(
-            deliveries
-                .get(index + 1)
-                .is_none_or(|next| next.tick != tick),
+            !events.iter().any(|(point, event_tick)| event_tick == tick
+                && point
+                    .parse::<PointId>()
+                    .is_ok_and(|other| other.point().step > selected.point().step)),
             "the native point is within several receipts recorded at one physics tick"
         );
-        tick
+        *tick
     };
     ensure!(
         tick < recording.last_tick(),

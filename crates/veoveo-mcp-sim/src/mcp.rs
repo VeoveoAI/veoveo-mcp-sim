@@ -218,6 +218,20 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             |domain, request, context| async move {
                 Ok::<_, veoveo_hub_sdk::hosting::ToolError>(domain.live()?.inspect_moves(request, &context).await?)
             },
+        )
+        .tool::<crate::nexus::economy::ApplyMove, _, _>(
+            "Apply a still-offered native exchange to your active child at its selected point.",
+            RoutePolicy::permission(SimPermission::RunsControl).expect("simulation control permission"),
+            |domain, request, context| async move {
+                Ok::<_, veoveo_hub_sdk::hosting::ToolError>(domain.live()?.apply_move(request, &context).await?)
+            },
+        )
+        .tool::<crate::nexus::economy::InspectForkMoves, _, _>(
+            "Read the authored native moves at a retained, authorized physical fork point.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"),
+            |domain, request, context| async move {
+                Ok::<_, veoveo_hub_sdk::hosting::ToolError>(domain.live()?.inspect_fork_moves(domain.hub.clone(), request, &context).await?)
+            },
         );
     #[cfg(feature = "scoped-skills")]
     let routes = routes.scoped_skills(
@@ -242,6 +256,10 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 RunCall::TOOL,
                 #[cfg(feature = "nexus")]
                 crate::nexus::economy::InspectMoves::TOOL,
+                #[cfg(feature = "nexus")]
+                crate::nexus::economy::ApplyMove::TOOL,
+                #[cfg(feature = "nexus")]
+                crate::nexus::economy::InspectForkMoves::TOOL,
             ],
             &[UiVisibility::Model, UiVisibility::App],
         )

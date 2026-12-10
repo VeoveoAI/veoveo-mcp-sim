@@ -622,6 +622,7 @@ fn project_engine(
         recorded_point: axionomy_studio_api::PointId::from(recorded).to_string(),
         ancestors,
         nexus_deliveries: None,
+        nexus_moves: None,
     };
     validate_projection(&result)?;
     Ok(result)

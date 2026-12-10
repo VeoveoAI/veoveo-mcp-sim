@@ -14,7 +14,7 @@ workspace = true
 [features]
 replay-viewer = ["contract", "dep:anyhow", "dep:bevy", "dep:bevy_ecs", "dep:clap", "dep:futures", "dep:tokio", "dep:url", "dep:veoveo-hub-sdk-cli", "veoveo-hub-sdk/client"]
 scoped-skills = ["nexus", "dep:percent-encoding"]
-nexus = ["server", "dep:bevy_app", "dep:bevy_ecs", "dep:khal", "dep:nexus3d", "dep:pollster", "dep:quick-xml", "dep:rapier3d-urdf", "dep:wasmi", "dep:wgpu"]
+nexus = ["server", "dep:bevy_app", "dep:bevy_ecs", "dep:khal", "dep:nexus3d", "dep:pollster", "dep:quick-xml", "dep:rapier3d-urdf", "dep:wasmi", "dep:wgpu", "dep:zip"]
 default = ["engine"]
 engine = ["dep:rhai", "dep:axionomy", "dep:axionomy-engine", "dep:axionomy-store", "dep:axionomy-studio-api"]
 contract = ["dep:schemars", "dep:veoveo-hub-sdk", "veoveo-hub-sdk/contract", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "veoveo-mcp-artifact/contract"]
@@ -35,6 +35,7 @@ pollster = { workspace = true, optional = true }
 percent-encoding = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 wasmi = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }
 veoveo-mcp-repo = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 veoveo-mcp-thumb = { workspace = true, optional = true }

@@ -541,6 +541,10 @@ where
     Fut: Future<Output = Option<TaskSnapshot>> + Send,
 {
     let prepare = async {
+        ensure!(
+            request.fork_move.is_none() || request.fork_point.is_some(),
+            "a starting move requires a native fork point"
+        );
         let parent = if let Some(artifact) = request.parent_report {
             let artifacts = ArtifactClient::new(caller.clone(), reqwest::Client::new());
             let report = crate::runs::inspect_report(artifact, &artifacts)
@@ -572,7 +576,7 @@ where
                 }
             }
             let fork = match request.fork_point.as_deref() {
-                Some(point) => Some(fork::read(&report, run, point, &artifacts).await?.binding),
+                Some(point) => Some(fork::read(&report, run, point, &artifacts).await?),
                 None => None,
             };
             Some((
@@ -594,22 +598,107 @@ where
             );
             None
         };
-        let input = load(
+        let prepared = load(
             hub,
             caller,
             &request,
             parent.as_ref().map(|(_, input, _)| input),
         )
-        .await?
-        .digests;
+        .await?;
+        if let Some(choice) = &request.fork_move {
+            let evidence = parent
+                .as_ref()
+                .and_then(|(_, _, fork)| fork.as_ref())
+                .context("missing native fork evidence")?;
+            let economy = prepared
+                .economics
+                .as_ref()
+                .context("this scenario has no authored native moves")?;
+            let engine = axionomy_engine::Engine::new(axionomy_store::Store::from_bytes(
+                &evidence.snapshot,
+            )?)?;
+            let command = choice.request(evidence.binding.parent_task, evidence.point);
+            let rovers = prepared
+                .scenario
+                .vehicles
+                .iter()
+                .map(|vehicle| ledger::account(&vehicle.entity))
+                .collect::<Result<Vec<_>>>()?;
+            economy
+                .check(&engine, &command, &rovers)
+                .map_err(|error| anyhow::anyhow!("{}", error.message()))?;
+        }
         Ok::<_, anyhow::Error>(AdmittedNexus {
             request,
-            input,
-            fork: parent.as_ref().and_then(|(_, _, fork)| fork.clone()),
+            input: prepared.digests,
+            fork: parent
+                .as_ref()
+                .and_then(|(_, _, fork)| fork.as_ref().map(|fork| fork.binding.clone())),
             parent_report: parent.map(|(binding, _, _)| binding),
         })
     };
     prepare
+        .await
+        .map_err(|error| InvalidScenario(error.to_string()))
+}
+
+pub(crate) async fn inspect_fork_moves<F, Fut>(
+    hub: url::Url,
+    caller: HubClient,
+    input: economy::InspectForkMoves,
+    owned_task: F,
+) -> Result<economy::MoveList, InvalidScenario>
+where
+    F: FnOnce(TaskId) -> Fut + Send,
+    Fut: Future<Output = Option<TaskSnapshot>> + Send,
+{
+    let inspect = async {
+        let artifacts = ArtifactClient::new(caller.clone(), reqwest::Client::new());
+        let report = crate::runs::inspect_report(input.report, &artifacts)
+            .await
+            .map_err(|_| ParentUnavailable)?;
+        ensure!(report.document["backend"] == "nexus", ParentUnavailable);
+        let required: InputDigests =
+            serde_json::from_value(report.document["inputDigests"].clone())
+                .map_err(|_| ParentUnavailable)?;
+        let task: TaskId = serde_json::from_value(report.document["taskId"].clone())
+            .map_err(|_| ParentUnavailable)?;
+        let scenario_url = owned_task(task)
+            .await
+            .filter(TaskSnapshot::is_terminal)
+            .and_then(|task| saved_scenario(task.request, &required))
+            .context(ParentUnavailable)?;
+        let point = input.point.to_string();
+        let evidence = fork::read(&report, task, &point, &artifacts).await?;
+        let prepared = load(
+            hub,
+            caller,
+            &NexusRunRequest {
+                scenario_url: Some(scenario_url),
+                parent_report: Some(input.report),
+                fork_point: Some(point),
+                fork_move: None,
+            },
+            Some(&required),
+        )
+        .await?;
+        let economy = prepared
+            .economics
+            .as_ref()
+            .context("this scenario has no authored native moves")?;
+        let engine =
+            axionomy_engine::Engine::new(axionomy_store::Store::from_bytes(&evidence.snapshot)?)?;
+        let rovers = prepared
+            .scenario
+            .vehicles
+            .iter()
+            .map(|vehicle| ledger::account(&vehicle.entity))
+            .collect::<Result<Vec<_>>>()?;
+        economy
+            .offers(&engine, evidence.point, input.set, &rovers)
+            .map_err(|error| anyhow::anyhow!("{}", error.message()))
+    };
+    inspect
         .await
         .map_err(|error| InvalidScenario(error.to_string()))
 }
@@ -676,6 +765,7 @@ mod rerun_tests {
                     scenario_url: Some("https://scenario.example/original.rhai".into()),
                     parent_report: None,
                     fork_point: None,
+                    fork_move: None,
                 },
                 input: expected.clone(),
                 parent_report: None,
@@ -837,6 +927,7 @@ mod gpu_integration {
             scenario_url: Some(format!("{origin}/delivery.rhai")),
             parent_report: None,
             fork_point: None,
+            fork_move: None,
         };
         let models = list_models(
             hub.clone(),
@@ -861,6 +952,7 @@ mod gpu_integration {
                 scenario_url: Some(format!("{origin}/{name}.rhai")),
                 parent_report: None,
                 fork_point: None,
+                fork_move: None,
             };
             let admitted = admit(hub.clone(), caller.clone(), request.clone(), |_| {
                 std::future::ready(None)
@@ -1101,6 +1193,7 @@ mod gpu_integration {
                 scenario_url: Some(format!("{origin}/{name}.rhai")),
                 parent_report: None,
                 fork_point: None,
+                fork_move: None,
             };
             let admitted = admit(hub.clone(), caller.clone(), request.clone(), |_| {
                 std::future::ready(None)
@@ -1186,11 +1279,13 @@ mod gpu_integration {
             scenario_url: Some(format!("{origin}/long.rhai")),
             parent_report: None,
             fork_point: None,
+            fork_move: None,
         };
         let scripted = NexusRunRequest {
             scenario_url: Some(format!("{origin}/scripted.rhai")),
             parent_report: None,
             fork_point: None,
+            fork_move: None,
         };
         let input = admit(hub.clone(), caller.clone(), request.clone(), |_| {
             std::future::ready(None)

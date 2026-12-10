@@ -22,6 +22,7 @@ pollster = "0.4.0"
 percent-encoding = "2.3.2"
 wgpu = { version = "30", default-features = false }
 wasmi = { version = "=2.0.5", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"] }
+zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 axum = "=0.8.9"
 base64 = "0.22.1"
 axionomy = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }

@@ -1,6 +1,6 @@
 //! Project the task's native delivery ledger through Studio without changing its Artifact.
 use super::*;
-use crate::api::{NexusTimelineDelivery, RunInspection};
+use crate::api::{NexusTimelineDelivery, NexusTimelineMove, RunInspection};
 use anyhow::{Context as _, ensure};
 use axionomy::{Quantity, path, paths};
 use axionomy_engine::{CandidatesPath, Contents, PackagePath, Version};
@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use veoveo_types::TaskId;
 
 const MAX_DELIVERIES: usize = 4;
+const MAX_MOVES: usize = 32;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,6 +51,22 @@ struct RecordedDelivery {
 struct Mission {
     last_tick: u32,
     deliveries: Vec<RecordedDelivery>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordedMove {
+    request: MoveRequest,
+    point: PointId,
+    effective_tick: u32,
+    receipt: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MoveRequest {
+    point: PointId,
+    command_id: uuid::Uuid,
 }
 
 pub(super) async fn inspect(
@@ -184,6 +201,42 @@ pub(crate) fn project_nexus(
             == deliveries.len(),
         "native task has an unbound delivery ref"
     );
+    let move_values = saved.get("nativeMoves").map_or(Ok(&[][..]), |value| {
+        value
+            .as_array()
+            .map(Vec::as_slice)
+            .context("invalid retained native moves")
+    })?;
+    let moves = move_points(
+        &engine,
+        &reader,
+        &package,
+        recorded,
+        mission.last_tick,
+        move_values,
+        &mut refs,
+    )?;
+    let mut cues = deliveries
+        .iter()
+        .map(|delivery| (&delivery.point, delivery.tick, false))
+        .chain(
+            moves
+                .iter()
+                .map(|movement| (&movement.point, movement.tick, true)),
+        )
+        .map(|(point, tick, is_move)| -> anyhow::Result<_> {
+            Ok((point.parse::<PointId>()?.point().step, tick, is_move))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    cues.sort_unstable();
+    ensure!(
+        cues.windows(2).all(|pair| {
+            pair[0].0 < pair[1].0
+                && pair[0].1 <= pair[1].1
+                && !(pair[0].1 == pair[1].1 && pair[1].2)
+        }),
+        "native event order differs from the physics clock"
+    );
     drop(reader);
     let copy = Store::memory()?;
     let definitions = match saved.get("nativeEconomy") {
@@ -216,6 +269,74 @@ pub(crate) fn project_nexus(
         ProjectionExtent::Selected,
     )?;
     result.nexus_deliveries = Some(deliveries);
+    result.nexus_moves = Some(moves);
     validate_projection(&result)?;
+    Ok(result)
+}
+
+fn move_points(
+    engine: &Engine,
+    reader: &axionomy_store::Reader,
+    package: &PackagePath,
+    recorded: Point,
+    last_tick: u32,
+    values: &[Value],
+    refs: &mut Vec<RefPath>,
+) -> anyhow::Result<Vec<NexusTimelineMove>> {
+    ensure!(values.len() <= MAX_MOVES, "too many retained native moves");
+    let mut result = Vec::with_capacity(values.len());
+    let mut previous_step = 0;
+    for value in values {
+        let movement: RecordedMove = serde_json::from_value(value.clone())?;
+        let selected = movement.point.point();
+        let before = movement.request.point.point();
+        let reference: RefPath =
+            format!("{package}/move/{}", movement.request.command_id).parse()?;
+        ensure!(
+            selected.step > previous_step
+                && selected.step <= recorded.step
+                && movement.effective_tick > 0
+                && movement.effective_tick <= last_tick
+                && selected == engine.ancestor(recorded, selected.step)?
+                && before == engine.ancestor(recorded, selected.step - 1)?
+                && !refs.contains(&reference)
+                && reader.reference(&reference)? == Some(Target::Step(selected)),
+            "a retained move is outside this run's native history"
+        );
+        let fact: Value = serde_json::from_slice(
+            &reader
+                .definition(&format!("{reference}/observation").parse()?)?
+                .context("missing retained move observation")?,
+        )?;
+        ensure!(
+            fact == *value,
+            "the retained move observation differs from the report"
+        );
+        let mut state = reader
+            .state::<paths::Paths>(before)?
+            .context("missing native move predecessor")?;
+        let receipts = reader.replay(&mut state, selected.run, before.step, selected.step)?;
+        let [receipt] = receipts.as_slice() else {
+            anyhow::bail!("the native move has no single receipt")
+        };
+        ensure!(
+            receipt.exchange().rate() != &path!("deliver")
+                && serde_json::to_value(receipt)? == movement.receipt,
+            "a native move changed its receipt"
+        );
+        previous_step = selected.step;
+        refs.push(reference);
+        result.push(NexusTimelineMove {
+            point: movement.point.to_string(),
+            tick: movement.effective_tick,
+        });
+    }
+    ensure!(
+        reader
+            .refs(&format!("{package}/move/"), MAX_MOVES + 1)?
+            .len()
+            == result.len(),
+        "native task has an unbound move ref"
+    );
     Ok(result)
 }

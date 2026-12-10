@@ -1,18 +1,26 @@
 //! A scenario can use one ordinary Axionomy package for its actor economy.
 use super::{Rover, in_arena, ledger};
 use crate::api::SimProvider;
+use crate::api::live::AppliedReroute;
 use crate::history::nexus::EconomyDescription;
 use anyhow::{Context, Result, ensure};
 use axionomy::{Quantity, path, paths};
-use axionomy_engine::{CandidatesPath, Contents, Engine, HOST_API};
+use axionomy_engine::{CandidatesPath, Contents, Engine, HOST_API, RhaiInput};
 use axionomy_store::{FORMAT_VERSION, Point, RefPath, Store};
-use axionomy_studio_api::{Candidate, CandidatesQuery, PointId, Refusal, candidates};
+use axionomy_studio_api::{
+    AssessRequest, Candidate, CandidatesQuery, PointId, Refusal, assess, candidates,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::{
+    borrow::Cow,
+    io::{Cursor, Read},
+};
 use veoveo_types::TaskId;
 
 pub(super) const MAX_PACKAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_EFFECTS: usize = 32;
+pub(crate) const MAX_APPLIED_MOVES: usize = 32;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -35,8 +43,8 @@ struct Effect {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RouteEffect {
-    entity: String,
-    destination_xz_m: [f32; 2],
+    pub entity: String,
+    pub destination_xz_m: [f32; 2],
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -45,6 +53,63 @@ pub(crate) struct RouteEffect {
 pub(crate) struct InspectMoves {
     pub run: TaskId,
     pub set: Option<CandidatesPath>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = MoveList, name = "inspect_fork_moves")]
+pub(crate) struct InspectForkMoves {
+    pub report: veoveo_mcp_artifact::contract::ArtifactId,
+    pub point: PointId,
+    pub set: Option<CandidatesPath>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ForkMove {
+    pub set: CandidatesPath,
+    pub program: String,
+    pub command_id: uuid::Uuid,
+}
+
+impl ForkMove {
+    pub fn request(&self, run: TaskId, point: Point) -> ApplyMove {
+        ApplyMove {
+            run,
+            point: point.into(),
+            set: self.set.clone(),
+            program: self.program.clone(),
+            command_id: self.command_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = AppliedMove, name = "apply_move")]
+pub(crate) struct ApplyMove {
+    pub run: TaskId,
+    pub point: PointId,
+    pub set: CandidatesPath,
+    pub program: String,
+    pub command_id: uuid::Uuid,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AppliedMove {
+    pub request: ApplyMove,
+    pub point: PointId,
+    pub effective_tick: u32,
+    pub receipt: paths::Receipt,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reroute: Option<AppliedReroute>,
+}
+
+impl AppliedMove {
+    pub fn event(&self) -> String {
+        format!("move/{}", self.request.command_id)
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
@@ -72,13 +137,8 @@ pub(super) struct Authored {
 
 impl Authored {
     pub fn admit(spec: &Specification, bytes: &[u8], rovers: &[Rover]) -> Result<Self> {
-        ensure!(
-            !bytes.is_empty()
-                && bytes.len() <= MAX_PACKAGE_BYTES
-                && !bytes.starts_with(b"PK\x03\x04"),
-            "expected a bounded uncompressed native economy package"
-        );
-        let engine = Engine::new(Store::from_bytes(bytes)?)?;
+        let bytes = native_package_bytes(bytes)?;
+        let engine = Engine::new(Store::from_bytes(&bytes)?)?;
         let mut manifests = engine
             .manifests()?
             .into_iter()
@@ -208,8 +268,9 @@ impl Authored {
                 if candidate.exchange.rate() == &path!("deliver") {
                     return None;
                 }
-                let receipt = state.clone().apply(candidate.exchange.clone()).ok()?;
-                if !delivery_accounts_are_preserved(&receipt, rovers) {
+                if let Ok(receipt) = state.clone().apply(candidate.exchange.clone())
+                    && !delivery_accounts_are_preserved(&receipt, rovers)
+                {
                     return None;
                 }
                 let reroute = self.effect(&candidate.exchange);
@@ -223,6 +284,83 @@ impl Authored {
             moves,
         })
     }
+
+    pub fn check(
+        &self,
+        engine: &Engine,
+        command: &ApplyMove,
+        rovers: &[axionomy::AccountPath],
+    ) -> Result<Option<RouteEffect>, Refusal> {
+        if command.program.is_empty() || command.program.len() > 4096 {
+            return Err(Refusal::BadRequest(
+                "the native candidate program is outside its bounds".into(),
+            ));
+        }
+        let offers = self.offers(
+            engine,
+            command.point.point(),
+            Some(command.set.clone()),
+            rovers,
+        )?;
+        let selected = offers
+            .moves
+            .into_iter()
+            .find(|offer| offer.candidate.program == command.program)
+            .ok_or_else(|| {
+                Refusal::BadRequest("the move is no longer offered at the selected point".into())
+            })?;
+        let assessed = assess(
+            engine,
+            command.point,
+            AssessRequest {
+                program: RhaiInput::Source(command.program.clone()),
+            },
+        )?;
+        if assessed.exchange != selected.candidate.exchange {
+            return Err(Refusal::BadRequest(
+                "the assessment names a different native exchange".into(),
+            ));
+        }
+        let mut state = engine.reach(command.point.point())?.state.clone();
+        let receipt = state
+            .apply(assessed.exchange)
+            .map_err(|error| Refusal::BadRequest(error.to_string()))?;
+        if !delivery_accounts_are_preserved(&receipt, rovers) {
+            return Err(Refusal::Forbidden(
+                "the move would change the measured delivery accounts".into(),
+            ));
+        }
+        Ok(selected.reroute)
+    }
+}
+
+fn native_package_bytes(bytes: &[u8]) -> Result<Cow<'_, [u8]>> {
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= MAX_PACKAGE_BYTES,
+        "the native economy package exceeds its byte limit"
+    );
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+    ensure!(
+        archive.len() == 1,
+        "expected a native Studio ZIP with one redb entry"
+    );
+    let store = archive.by_name("package.redb")?;
+    let size = store.size();
+    let limit = MAX_PACKAGE_BYTES as u64;
+    ensure!(
+        (1..=limit).contains(&size),
+        "the expanded native economy package exceeds its byte limit"
+    );
+    let mut output = Vec::new();
+    store.take(limit + 1).read_to_end(&mut output)?;
+    ensure!(
+        output.len() as u64 == size,
+        "the native package ZIP length differs"
+    );
+    Ok(Cow::Owned(output))
 }
 
 fn delivery_accounts_are_preserved(
@@ -279,6 +417,10 @@ mod tests {
                         path!("false-cargo"),
                         paths::Rate::new().produce(path!("rover"), basket([(path!("cargo"), 1)])),
                     )
+                    .rate(
+                        path!("storage-fee"),
+                        paths::Rate::new().consume(path!("rover"), basket([(path!("cash"), 1)])),
+                    )
                     .build()
                     .unwrap(),
             )
@@ -292,6 +434,7 @@ mod tests {
         };
         let detour = exchange(path!("detour"));
         let set: CandidatesPath = path!("warehouse/dispatch");
+        let fees: CandidatesPath = path!("warehouse/fees");
         engine
             .keep_candidates(
                 &set,
@@ -301,6 +444,23 @@ mod tests {
                     exchange(path!("deliver")),
                     exchange(path!("false-cargo")),
                 ]),
+            )
+            .unwrap();
+        engine
+            .keep_script(
+                &path!("warehouse/policy"),
+                r#"
+            fn fees(state) { [exchange("storage-fee", #{rover: "rover/cart"}, 1)] }
+        "#,
+            )
+            .unwrap();
+        engine
+            .keep_candidates(
+                &fees,
+                &CandidateSet::Script(axionomy_engine::ScriptCall::new(
+                    path!("warehouse/policy"),
+                    "fees".parse().unwrap(),
+                )),
             )
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -316,14 +476,17 @@ mod tests {
                 },
                 Contents {
                     refs: vec![initial, hidden.clone()],
-                    definitions: vec!["candidates/warehouse/dispatch".parse().unwrap()],
+                    definitions: vec![
+                        "candidates/warehouse/dispatch".parse().unwrap(),
+                        "candidates/warehouse/fees".parse().unwrap(),
+                    ],
                 },
                 &store,
             )
             .unwrap();
         drop(store);
         let specification = serde_json::from_value(json!({
-            "url": "authored.redb", "initialRef": "warehouse/start", "candidateSets": [set],
+            "url": "authored.redb", "initialRef": "warehouse/start", "candidateSets": [set, fees],
             "effects":[{"exchange":detour,"reroute":{"entity":"cart","destinationXzM":[9.0,1.0]}}]
         }))
         .unwrap();
@@ -331,8 +494,16 @@ mod tests {
             "vehicleUrl":"cart.wasm","entity":"cart","startXzM":[0.0,0.0],"destinationXzM":[5.0,0.0],
             "cruiseMps":1.0,"arrivalRadiusM":0.5,"settleTicks":12
         })).unwrap();
+        let bytes = std::fs::read(package).unwrap();
         let authored =
-            Authored::admit(&specification, &std::fs::read(package).unwrap(), &[rover]).unwrap();
+            Authored::admit(&specification, &bytes, std::slice::from_ref(&rover)).unwrap();
+        let normal_zip = axionomy_engine::zipped(&bytes).unwrap();
+        assert_eq!(
+            Authored::admit(&specification, &normal_zip, &[rover])
+                .unwrap()
+                .opening,
+            opening
+        );
         let run_store = Store::memory().unwrap();
         assert_eq!(authored.install(&run_store).unwrap(), opening);
         let run = Engine::new(run_store).unwrap();
@@ -349,5 +520,86 @@ mod tests {
         assert_eq!(reroute.destination_xz_m, [9.0, 1.0]);
         assert_eq!(scan.candidate.exchange.rate(), &path!("scan"));
         assert!(scan.reroute.is_none());
+
+        let task = TaskId::new();
+        let path = dir.path().join("child.redb");
+        let ledger = ledger::Ledger::open(&path, task, ["cart".into()], Some(&authored)).unwrap();
+        let native = ledger.engine().unwrap();
+        let accounts = [path!("rover/cart")];
+        let offers = authored
+            .offers(&native, opening, Some(fees.clone()), &accounts)
+            .unwrap();
+        let [declined] = offers.moves.as_slice() else {
+            panic!("the native script's declined choice stays visible")
+        };
+        assert_eq!(
+            serde_json::to_value(&declined.candidate.proposal).unwrap()["assessment"]["status"],
+            "infeasible"
+        );
+        let refused = ApplyMove {
+            run: task,
+            point: opening.into(),
+            set: fees,
+            program: declined.candidate.program.clone(),
+            command_id: uuid::Uuid::new_v4(),
+        };
+        assert!(
+            !authored
+                .check(&native, &refused, &accounts)
+                .unwrap_err()
+                .message()
+                .is_empty()
+        );
+        assert_eq!(ledger.head().unwrap(), opening);
+        let command = ApplyMove {
+            set,
+            program: scan.candidate.program.clone(),
+            ..refused
+        };
+        assert!(
+            authored
+                .check(&native, &command, &accounts)
+                .unwrap()
+                .is_none()
+        );
+        let applied = ledger.apply_move(command, 5, None).unwrap();
+        assert_eq!(ledger.head().unwrap(), applied.point.point());
+        assert_eq!(applied.receipt.exchange().rate(), &path!("scan"));
+        assert!(applied.reroute.is_none());
+        let reached = native.reach(applied.point.point()).unwrap();
+        assert_eq!(
+            reached.state.economy.balance(&accounts[0], &path!("cargo")),
+            Quantity::new(3)
+        );
+        assert_eq!(
+            reached
+                .state
+                .economy
+                .balance(&accounts[0], &path!("delivered")),
+            Quantity::new(2)
+        );
+        drop(native);
+        drop(ledger);
+        let snapshot = std::fs::read(path).unwrap();
+        let report = json!({"taskId":task,"physical":{"mission":{"lastTick":5,"point":applied.point.point(),
+            "deliveries":[],"nativeMoves":[applied],"nativeEconomy":authored.description()}}});
+        let projection = crate::history::nexus::project_nexus(
+            veoveo_mcp_artifact::contract::ArtifactId::new(),
+            veoveo_mcp_artifact::contract::ArtifactId::new(),
+            crate::admission::digest(&snapshot),
+            None,
+            &report,
+            None,
+            &snapshot,
+        )
+        .unwrap();
+        assert_eq!(projection.nexus_moves.unwrap()[0].tick, 5);
+    }
+
+    #[test]
+    fn rejects_a_native_zip_whose_expanded_entry_exceeds_the_limit() {
+        let compressed = axionomy_engine::zipped(&vec![0; MAX_PACKAGE_BYTES + 1]).unwrap();
+        assert!(compressed.len() < MAX_PACKAGE_BYTES);
+        assert!(native_package_bytes(&compressed).is_err());
     }
 }

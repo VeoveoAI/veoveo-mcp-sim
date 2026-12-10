@@ -122,8 +122,22 @@ impl DurableTaskService for SimTasks {
         ))
         .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
         #[cfg(feature = "nexus")]
-        let admitted = match run.source {
+        let (admitted, idempotency_key) = match run.source {
             crate::api::RunSource::Nexus(request) => {
+                if request.fork_move.is_some()
+                    && !caller
+                        .identity
+                        .grants(&crate::api::SimPermission::RunsControl.name())
+                {
+                    return Err(McpError::invalid_request(
+                        "simulation control permission was not granted",
+                        None,
+                    ));
+                }
+                let key = request
+                    .fork_move
+                    .as_ref()
+                    .map(|choice| format!("fork-move:{}", choice.command_id));
                 let owner = task_owner(&caller.identity)?;
                 let nexus = crate::nexus::admit(
                     self.work.hub.clone(),
@@ -137,12 +151,17 @@ impl DurableTaskService for SimTasks {
                 )
                 .await
                 .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
-                serde_json::to_value(crate::nexus::Admitted { nexus }).map_err(internal)?
+                (
+                    serde_json::to_value(crate::nexus::Admitted { nexus }).map_err(internal)?,
+                    key,
+                )
             }
-            crate::api::RunSource::Legacy(request) => self.admit_legacy(*request, caller).await?,
+            crate::api::RunSource::Legacy(request) => {
+                (self.admit_legacy(*request, caller).await?, None)
+            }
         };
         #[cfg(not(feature = "nexus"))]
-        let admitted = self.admit_legacy(run, caller).await?;
+        let (admitted, idempotency_key) = (self.admit_legacy(run, caller).await?, None);
         let created = self
             .runtime
             .create(CreateTask {
@@ -152,7 +171,7 @@ impl DurableTaskService for SimTasks {
                 task_type: RUN,
                 request: admitted,
                 recovery_class: RecoveryClass::InterruptedIndeterminate,
-                idempotency_key: None,
+                idempotency_key,
                 ttl_ms: None,
                 poll_interval_ms: Some(1000),
                 retention_pins: pins,

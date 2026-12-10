@@ -1062,7 +1062,7 @@ const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
 const nexusOrigin=$('nexus-launch').dataset.nexusOrigin;
 let startingTask=false;
-let nexusParentReport=null,nexusForkPoint=null;
+let nexusParentReport=null,nexusForkPoint=null,nexusForkMove=null;
 /* nexus-navigation:start */
 const uuidPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 function scenarioUrl(input){
@@ -1093,7 +1093,8 @@ function nexusTick(history){
  const point=history?.nexusSelectedPoint??history?.data?.point;
  if(!point||history?.nexusPending)return undefined;
  if(history.data?.ancestors?.[0]===point)return 0;
- return history.data?.nexusDeliveries?.find(fact=>fact.point===point)?.tick;
+ return history.data?.nexusDeliveries?.find(fact=>fact.point===point)?.tick
+  ??history.data?.nexusMoves?.find(fact=>fact.point===point)?.tick;
 }
 function nexusLiveLink(task){
  if(!['working','input_required'].includes(task.status))return null;
@@ -1117,9 +1118,10 @@ function prefillNexus(input,focus=false){
  $('nexus-url').value=url;
  if(focus)$('nexus-url').focus();
 }
-function setNexusParent(report,point=null){
+function setNexusParent(report,point=null,move=null){
  nexusParentReport=report;
  nexusForkPoint=point;
+ nexusForkMove=move;
  $('nexus-rerun-context').hidden=!report;
  $('nexus-rerun-context').textContent=point?'Continue the selected point using a fresh URL for the same inputs.':'Rerun the selected report with a fresh URL for the same inputs.';
  $('nexus-new-run').hidden=!report;
@@ -1552,7 +1554,7 @@ function reportReadState(id,entry,generation,failed=false){
 async function open(id,entry=null){
  const generation=++openGeneration;$('error').textContent='';$('open').disabled=true;
  if(nexusParentReport&&nexusParentReport!==id)setNexusParent(null);
- if(activeHistory){window.SimNativeHistory.close(activeHistory.element);activeHistory=null;}
+ if(activeHistory){window.SimNativeHistory.close(activeHistory.element);closeForkMoves(activeHistory);activeHistory=null;}
  if(activePlayer){activePlayer.video.pause();activePlayer=null;}
  reportReadState(id,entry,generation);
  try{const value=await tool('inspect_run',{report:id});if(generation!==openGeneration)return;
@@ -1775,6 +1777,12 @@ function renderNexus(value){
  events.setAttribute('aria-label','Delivery points');tick.setAttribute('aria-live','polite');
  history.nexusLinks=events;history.nexusTick=tick;
  root.append(node('h2','Timeline'),events,tick,history.status,history.element);
+ if(value.document.physical?.mission?.nativeEconomy){
+  closeForkMoves(history);
+  history.nexusMovePanel=node('section',undefined,'source-note');
+  history.nexusMovePanel.hidden=true;
+  root.append(history.nexusMovePanel);
+ }
  updateNexusTimeline(value,history);
  if(fullReview)return;
  if(!nexusRecordingLink(value)){
@@ -1918,11 +1926,13 @@ async function loadHistory(value,history,point=null){
    history.nexusPending=true;updateNexusTick(history);
    const data=await tool('inspect_timeline',{report:value.report,point});
    if(activeHistory!==history||history.query!==query)return;
+   const validTick=fact=>nativePointId(fact.point)&&Number.isSafeInteger(fact.tick)&&fact.tick>0;
    if(data.report!==value.report||!nativePointId(data.recordedPoint)||!nativePointId(data.point)
     ||(point&&data.point!==point)||!Array.isArray(data.ancestors)||data.ancestors.at(-1)!==data.point
     ||!data.ancestors.every(ancestor=>nativePointId(ancestor)===ancestor)||!Array.isArray(data.nexusDeliveries)
-    ||!data.nexusDeliveries.every(fact=>nativePointId(fact.point)&&typeof fact.entity==='string'
-      &&Number.isSafeInteger(fact.tick)&&fact.tick>0))throw Error('The native Timeline does not belong to this report.');
+    ||!data.nexusDeliveries.every(fact=>validTick(fact)&&typeof fact.entity==='string')
+    ||(data.nexusMoves!==undefined&&(!Array.isArray(data.nexusMoves)||!data.nexusMoves.every(validTick))))
+    throw Error('The native Timeline does not belong to this report.');
    history.data=data;history.nexusSelectedPoint=data.point;history.nexusPending=false;
    updateNexusTimeline(value,history);
    window.SimNativeHistory.show(history.element,{...data,focusStep:data.ancestors.length-1},
@@ -1957,15 +1967,20 @@ function updateNexusTick(history){
  const label=history.nexusTick;
  if(!label)return;
  if(history.nexusFork)history.nexusFork.hidden=true;
- if(history.nexusPending){label.textContent='';return;}
+ if(history.nexusMoveButton)history.nexusMoveButton.hidden=true;
+ if(history.nexusPending){closeForkMoves(history);label.textContent='';return;}
  const point=history.nexusSelectedPoint??history.data?.point;
+ if(history.nexusMoveSelection?.point!==point)closeForkMoves(history);
  const tick=nexusTick(history);
- if(history.nexusFork&&tick!==undefined&&!history.data?.nexusDeliveries.some((fact,index,all)=>
-  fact.point===point&&all[index+1]?.tick===tick)){
+ const cues=[...(history.data?.nexusDeliveries??[]),...(history.data?.nexusMoves??[])];
+ if(history.nexusFork&&tick!==undefined&&!cues.some(fact=>
+  fact.tick===tick&&Number(fact.point.split(':')[1])>Number(point.split(':')[1]))){
   history.nexusFork.hidden=tick>=history.nexusLastTick;
+  if(history.nexusMoveButton)history.nexusMoveButton.hidden=history.nexusFork.hidden;
  }
  const delivery=history.data?.nexusDeliveries?.find(fact=>fact.point===point);
  label.textContent=delivery?`${delivery.entity} delivered at tick ${delivery.tick}.`
+  :history.data?.nexusMoves?.some(fact=>fact.point===point)?`Native move applied at tick ${tick}.`
   :point&&nexusTick(history)===0?'Initial semantic state · tick 0.'
   :point?'This native point has no matching recorded physics tick.':'';
 }
@@ -1974,6 +1989,7 @@ function updateNexusTimeline(value,history){
  if(!nav)return;
  nav.replaceChildren();
  history.nexusFork=null;
+ history.nexusMoveButton=null;
  if(history.data&&nexusOrigin&&!fullReview&&uuidPattern.test(value.report)){
   const rerun=node('button','Run again','link');
   rerun.onclick=()=>{
@@ -1993,6 +2009,12 @@ function updateNexusTimeline(value,history){
     return runAgain({parentReport:value.report,forkPoint:point});
    };
    nav.append(fork);
+   if(history.nexusMovePanel){
+    const moves=node('button','Choose a move','link');
+    moves.onclick=()=>inspectForkMoves(value,history);
+    history.nexusMoveButton=moves;
+    nav.append(moves);
+   }
   }
  }
  for(const fact of history.data?.nexusDeliveries??[]){
@@ -2001,6 +2023,40 @@ function updateNexusTimeline(value,history){
   nav.append(button);
  }
  updateNexusTick(history);
+}
+
+function closeForkMoves(history){
+ const selection=history.nexusMoveSelection;
+ if(selection?.offers)window.SimNativeHistory.close(selection.offers);
+ history.nexusMoveSelection=null;
+ if(history.nexusMovePanel)history.nexusMovePanel.hidden=true;
+}
+async function inspectForkMoves(value,history,set){
+ if(activeHistory!==history||history.nexusMoveButton?.hidden||startingTask||currentTask)return;
+ const point=history.nexusSelectedPoint,panel=history.nexusMovePanel;
+ closeForkMoves(history);panel.hidden=false;
+ const status=node('p','Reading the native candidate set…');
+ const state={point,offers:node('div'),commands:new Map()};history.nexusMoveSelection=state;
+ panel.replaceChildren(node('h3','Moves'),status,state.offers);
+ try{
+  const input={report:value.report,point};
+  if(set)input.set=set;
+  const view=await tool('inspect_fork_moves',input);
+  if(activeHistory!==history||history.nexusMoveSelection!==state)return;
+  if(view.point!==point||!Array.isArray(view.sets)||!view.sets.includes(view.set)||!Array.isArray(view.moves))
+   throw Error('The move offers did not name the selected native point.');
+  const label=node('label','Candidate set '),select=node('select');
+  for(const set of view.sets){const option=node('option',set);option.value=set;select.append(option);}
+  select.value=view.set;select.onchange=()=>inspectForkMoves(value,history,select.value);
+  label.append(select);panel.replaceChildren(node('h3','Moves'),label,state.offers);status.textContent='';
+  window.SimNativeHistory.showMoves(state.offers,view.moves,async program=>{
+   if(activeHistory!==history||history.nexusMoveSelection!==state||startingTask||currentTask)return;
+   if(!state.commands.has(program))state.commands.set(program,crypto.randomUUID());
+   const forkMove={set:view.set,program,commandId:state.commands.get(program)};
+   setNexusParent(value.report,point,forkMove);$('nexus-url').value='';
+   await runAgain({parentReport:value.report,forkPoint:point,forkMove});
+  });
+ }catch(failure){if(activeHistory===history&&history.nexusMoveSelection===state)status.textContent=failure.message;}
 }
 
 function retryRecording(element){
@@ -2338,6 +2394,7 @@ $('nexus-launch').onsubmit=event=>{
  const input={scenarioUrl:url};
  if(nexusParentReport)input.parentReport=nexusParentReport;
  if(nexusForkPoint)input.forkPoint=nexusForkPoint;
+ if(nexusForkMove)input.forkMove=nexusForkMove;
  requestedProjects=false;projects.mode(false);runAgain(input);
 };
 if(fullReview){canonicalReviewTrial();$('view-projects').hidden=true;$('view-runs').hidden=true;}

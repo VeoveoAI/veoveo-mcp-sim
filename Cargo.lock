@@ -8738,6 +8738,7 @@ dependencies = [
  "veoveo-types",
  "wasmi",
  "wgpu",
+ "zip",
 ]
 
 [[package]]

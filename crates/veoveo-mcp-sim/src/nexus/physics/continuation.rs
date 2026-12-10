@@ -129,6 +129,7 @@ async fn reconstructs_a_real_delivery_boundary_before_the_child_diverges() {
         scenario_url: Some(format!("{origin}/delivery.rhai")),
         parent_report: None,
         fork_point: None,
+        fork_move: None,
     };
     let admitted = admit(hub.clone(), caller.clone(), request.clone(), |_| {
         std::future::ready(None)
@@ -221,6 +222,7 @@ fn check_continuation(first: super::Loaded, fresh: super::Loaded) {
         )
         .unwrap(),
         deliveries: recording.deliveries.clone(),
+        moves: Vec::new(),
         snapshot: retained.clone(),
     };
     let mut reconstructed = Simulation::continue_from(
@@ -276,8 +278,8 @@ fn check_continuation(first: super::Loaded, fresh: super::Loaded) {
         "physical": {"mission": {"point": child_point, "lastTick": reconstructed.tick,
             "deliveries": reconstructed.recording.deliveries}}
     });
-    let child_replay =
-        Replay::read(&serde_json::to_vec(&reconstructed.recording).unwrap()).unwrap();
+    let child_recording = serde_json::to_vec(&reconstructed.recording).unwrap();
+    let child_replay = Replay::read(&child_recording).unwrap();
     assert_eq!(child_replay.reroutes[0].run, parent);
     let east = child_replay
         .vehicles
@@ -327,14 +329,25 @@ fn check_continuation(first: super::Loaded, fresh: super::Loaded) {
     );
     assert_eq!(std::fs::read(parent_replay_path).unwrap(), replay);
     assert_eq!(std::fs::read(parent_path).unwrap(), retained);
+    if let Some(directory) = std::env::var_os("VEOVEO_NEXUS_TEST_RECORDING_DIRECTORY") {
+        use std::io::Write;
+        let output = std::path::PathBuf::from(directory).join("nexus-fork-child.json");
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(output)
+            .unwrap()
+            .write_all(&child_recording)
+            .unwrap();
+    }
     println!(
         "fork_tick={} unchanged_ticks={} child_command_tick={} parent_delivery_tick={} child_delivery_tick={} parent_recording={} parent_native={}",
         selected.tick,
         UNCHANGED_TICKS,
         action.effective_tick,
         parent_later.tick,
-        child_later.tick,
-        digest(&replay),
-        digest(&retained)
+        child_tick,
+        digest(&replay).as_str(),
+        digest(&retained).as_str()
     );
 }

@@ -1,5 +1,6 @@
 //! One native Axionomy transaction records an event, exchange and receipt.
-use super::economy::Authored;
+use super::economy::{AppliedMove, ApplyMove, Authored};
+use crate::api::live::AppliedReroute;
 use anyhow::{Context, Result, ensure};
 use axionomy::{Quantity, basket, path, paths};
 use axionomy_store::{Checkpoints, Durability, Point, Selection, State, Store, StoreError, Target};
@@ -25,6 +26,63 @@ pub(super) struct Delivery {
 impl Ledger {
     pub fn engine(&self) -> Result<axionomy_engine::Engine> {
         Ok(axionomy_engine::Engine::new(self.store.clone())?)
+    }
+
+    pub fn apply_move(
+        &self,
+        request: ApplyMove,
+        effective_tick: u32,
+        reroute: Option<AppliedReroute>,
+    ) -> Result<AppliedMove> {
+        let from = request.point.point();
+        ensure!(
+            self.head()? == from,
+            "the native move head changed before application"
+        );
+        let applied = axionomy_studio_api::apply(
+            &self.engine()?,
+            request.point,
+            axionomy_studio_api::ApplyRequest {
+                program: axionomy_engine::RhaiInput::Source(request.program.clone()),
+            },
+        )
+        .map_err(|refusal| anyhow::anyhow!("{}", refusal.message()))?;
+        let point = applied.point.point();
+        let receipt = {
+            let reader = self.store.read()?;
+            let mut before = reader
+                .state::<paths::Paths>(from)?
+                .context("missing native move predecessor")?;
+            let receipts = reader.replay(&mut before, point.run, from.step, point.step)?;
+            let [receipt] = receipts.as_slice() else {
+                anyhow::bail!("the native move did not record exactly one exchange")
+            };
+            receipt.clone()
+        };
+        let accepted = AppliedMove {
+            request,
+            point: applied.point,
+            effective_tick,
+            receipt,
+            reroute,
+        };
+        let live = format!("runs/{}/head", self.task).parse()?;
+        let event = format!("runs/{}/{}", self.task, accepted.event());
+        let reference = event.parse()?;
+        let facts = format!("{event}/observation").parse()?;
+        let bytes = serde_json::to_vec(&accepted)?;
+        self.store
+            .transact(Durability::Immediate, move |txn| {
+                txn.compare_and_set_ref(
+                    &live,
+                    Some(Target::Step(from)),
+                    Some(Target::Step(point)),
+                )?;
+                txn.compare_and_set_ref(&reference, None, Some(Target::Step(point)))?;
+                txn.define(&facts, Some(&bytes))
+            })
+            .wait()?;
+        Ok(accepted)
     }
 
     pub fn open(
@@ -83,30 +141,39 @@ impl Ledger {
     pub fn fork(
         file: &Path,
         task: TaskId,
-        parent: TaskId,
-        selected: Point,
+        source: &super::fork::Evidence,
         deliveries: &[Delivery],
-        snapshot: &[u8],
+        moves: &[AppliedMove],
         authored: Option<&Authored>,
     ) -> Result<Self> {
-        let original = Store::from_bytes(snapshot)?;
+        let parent = source.binding.parent_task;
+        let selected = source.point;
+        let original = Store::from_bytes(&source.snapshot)?;
         let store = Store::open(file)?;
         let reader = original.read()?;
         ensure!(
             reader.last_step(selected.run)? == Some(selected.step),
             "the selected point is inside a retained native segment"
         );
-        let mut inherited = Vec::with_capacity(deliveries.len());
-        for delivery in deliveries {
-            let parent_fact = format!("runs/{parent}/{}/observation", delivery.event).parse()?;
+        let events = deliveries
+            .iter()
+            .map(|event| (event.event.clone(), event.point))
+            .chain(
+                moves
+                    .iter()
+                    .map(|event| (event.event(), event.point.point())),
+            );
+        let mut inherited = Vec::with_capacity(deliveries.len() + moves.len());
+        for (event, point) in events {
+            let parent_fact = format!("runs/{parent}/{event}/observation").parse()?;
             let fact = reader
                 .definition(&parent_fact)?
-                .context("missing inherited delivery observation")?;
-            let event = format!("runs/{task}/{}", delivery.event);
+                .context("missing inherited observation")?;
+            let event = format!("runs/{task}/{event}");
             inherited.push((
                 event.parse()?,
                 format!("{event}/observation").parse()?,
-                delivery.point,
+                point,
                 fact,
             ));
         }
