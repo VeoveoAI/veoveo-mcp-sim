@@ -54,6 +54,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
    const {nexusDeliveries,recordedPoint}=nexusTimeline;
    report.document={backend:'nexus',physical:{mission:{status:nexusDeliveries.length?'completed':'failed',
     lastTick:551,deliveries:nexusDeliveries,point:recordedPoint}},outputs:{semanticSnapshot:{artifact:'fixture-snapshot'}}};
+   if(nexusTimeline.continuationId)report.document.executables={nexusContinuation:nexusTimeline.continuationId};
    Object.assign(history,nexusTimeline,{report:report.report});
   }
   assets.report=report.report;assets.unavailable=null;assets.trial=null;
@@ -2045,4 +2046,32 @@ test('Run again uses only the current report and accepts a fresh explicit URL af
  await settle();
  assert.deepEqual(launched(),[{parentReport:report},{scenarioUrl:url,parentReport:report}]);
  assert.equal(app.ids.get('nexus-rerun-context').hidden,true);
+});
+
+test('Fork starts the ordinary Task at a checked native boundary and preserves it on a fresh URL retry',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const root='run-'+'a'.repeat(32)+':0',interior='run-'+'a'.repeat(32)+':1';
+ const boundary='run-'+'b'.repeat(32)+':2',head='run-'+'c'.repeat(32)+':3';
+ const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,interior,boundary,head],
+  continuationId:'ab'.repeat(32),nexusDeliveries:[
+   {entity:'first',tick:299,point:interior},{entity:'second',tick:299,point:boundary},{entity:'last',tick:551,point:head},
+  ],document:{frames:[{},{},{}]}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
+  nexusRecording:recording,nexusOrigin:'https://hub.example',refuseFirstRerun:true});
+ await settle();
+ const fork=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Fork at this point');
+ assert.equal(fork.hidden,true);
+ app.chooseNative(0,{point:interior,step:1});
+ assert.equal(fork.hidden,true);
+ app.chooseNative(0,{point:boundary,step:2});
+ assert.equal(fork.hidden,false);
+ await fork.onclick();
+ const launched=()=>app.nativeCalls.filter(call=>call.method==='tools/call'&&call.params.name==='run')
+  .map(call=>JSON.parse(JSON.stringify(call.params.arguments)));
+ assert.deepEqual(launched(),[{parentReport:report,forkPoint:boundary}]);
+ const scenarioUrl='https://scenarios.example/same-source.rhai';
+ app.ids.get('nexus-url').value=scenarioUrl;
+ app.ids.get('nexus-launch').onsubmit({preventDefault(){}});
+ await settle();
+ assert.deepEqual(launched(),[{parentReport:report,forkPoint:boundary},{scenarioUrl,parentReport:report,forkPoint:boundary}]);
 });

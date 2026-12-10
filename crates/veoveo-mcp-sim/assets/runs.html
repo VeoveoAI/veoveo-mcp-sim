@@ -1062,7 +1062,7 @@ const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
 const nexusOrigin=$('nexus-launch').dataset.nexusOrigin;
 let startingTask=false;
-let nexusParentReport=null;
+let nexusParentReport=null,nexusForkPoint=null;
 /* nexus-navigation:start */
 const uuidPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 function scenarioUrl(input){
@@ -1117,11 +1117,13 @@ function prefillNexus(input,focus=false){
  $('nexus-url').value=url;
  if(focus)$('nexus-url').focus();
 }
-function setNexusParent(report){
+function setNexusParent(report,point=null){
  nexusParentReport=report;
+ nexusForkPoint=point;
  $('nexus-rerun-context').hidden=!report;
+ $('nexus-rerun-context').textContent=point?'Continue the selected point using a fresh URL for the same inputs.':'Rerun the selected report with a fresh URL for the same inputs.';
  $('nexus-new-run').hidden=!report;
- $('nexus-start').textContent=report?'Rerun with this URL':'Run Nexus scenario';
+ $('nexus-start').textContent=point?'Fork with this URL':report?'Rerun with this URL':'Run Nexus scenario';
 }
 function pinnedNexusAction(container,source){
  const url=pinnedScenarioUrl(nexusOrigin,source);
@@ -1758,6 +1760,11 @@ function renderNexus(value){
  };
  header.append(title,open);
  root.replaceChildren(header,node('p',facts.outcome?human(facts.outcome):'Outcome unavailable','outcome'));
+ const origin=value.document.forkOrigin,parent=value.document.parentReport?.artifact;
+ if(origin&&uuidPattern.test(parent)&&nativePointId(origin.point)&&Number.isSafeInteger(origin.tick)){
+  root.append(node('p','Selected parent boundary · tick '+origin.tick,'source-note'),
+   link('Open parent point ↗',runsWorkspaceUrl(parent,origin.point)));
+ }
  if(facts.lastTick!==null)root.append(node('p','Final tick '+facts.lastTick));
  if(facts.deliveries.length){
   const deliveries=node('ul');
@@ -1949,8 +1956,14 @@ async function loadHistory(value,history,point=null){
 function updateNexusTick(history){
  const label=history.nexusTick;
  if(!label)return;
+ if(history.nexusFork)history.nexusFork.hidden=true;
  if(history.nexusPending){label.textContent='';return;}
  const point=history.nexusSelectedPoint??history.data?.point;
+ const tick=nexusTick(history);
+ if(history.nexusFork&&tick!==undefined&&!history.data?.nexusDeliveries.some((fact,index,all)=>
+  fact.point===point&&all[index+1]?.tick===tick)){
+  history.nexusFork.hidden=tick>=history.nexusLastTick;
+ }
  const delivery=history.data?.nexusDeliveries?.find(fact=>fact.point===point);
  label.textContent=delivery?`${delivery.entity} delivered at tick ${delivery.tick}.`
   :point&&nexusTick(history)===0?'Initial semantic state · tick 0.'
@@ -1960,6 +1973,7 @@ function updateNexusTimeline(value,history){
  const nav=history.nexusLinks;
  if(!nav)return;
  nav.replaceChildren();
+ history.nexusFork=null;
  if(history.data&&nexusOrigin&&!fullReview&&uuidPattern.test(value.report)){
   const rerun=node('button','Run again','link');
   rerun.onclick=()=>{
@@ -1968,6 +1982,18 @@ function updateNexusTimeline(value,history){
    return runAgain({parentReport:value.report});
   };
   nav.append(rerun);
+  const lastTick=nexusFacts(value).lastTick;
+  if(value.poseRecording&&lastTick!==null&&/^[a-f0-9]{64}$/.test(value.document.executables?.nexusContinuation||'')){
+   const fork=node('button','Fork at this point','link');
+   history.nexusFork=fork;history.nexusLastTick=lastTick;
+   fork.onclick=()=>{
+    if(activeHistory!==history||selected?.report!==value.report||fork.hidden||startingTask||currentTask)return;
+    const point=history.nexusSelectedPoint;
+    setNexusParent(value.report,point);$('nexus-url').value='';
+    return runAgain({parentReport:value.report,forkPoint:point});
+   };
+   nav.append(fork);
+  }
  }
  for(const fact of history.data?.nexusDeliveries??[]){
   const button=node('button',`Inspect ${fact.entity} delivery · tick ${fact.tick}`,'link');
@@ -2311,6 +2337,7 @@ $('nexus-launch').onsubmit=event=>{
  if(!url){error('Enter an HTTP(S) scenario URL without credentials or a fragment.');return;}
  const input={scenarioUrl:url};
  if(nexusParentReport)input.parentReport=nexusParentReport;
+ if(nexusForkPoint)input.forkPoint=nexusForkPoint;
  requestedProjects=false;projects.mode(false);runAgain(input);
 };
 if(fullReview){canonicalReviewTrial();$('view-projects').hidden=true;$('view-runs').hidden=true;}

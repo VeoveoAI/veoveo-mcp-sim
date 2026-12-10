@@ -3,13 +3,15 @@ use super::assembly::{PartLayout, recording_fits, valid_layout};
 use super::live::{
     AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame, REROUTES_PER_SOURCE,
 };
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use veoveo_types::TaskId;
 
 pub const RECORDING_FORMAT: &str = "https://veoveo.ai/formats/simulation-recording";
 pub const MAX_RECORDING_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TICK: u32 = 3600;
+pub(crate) const MAX_ROUTE_ANCESTORS: usize = 16;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecordingError {
@@ -42,6 +44,22 @@ pub struct ReplayDelivery {
     pub tick: u32,
 }
 
+/// The ancestor which executed the recording prefix through this inclusive
+/// tick. Earlier ancestors can own a shorter prefix in the same recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteAncestor {
+    pub run: TaskId,
+    pub through_tick: u32,
+}
+
+pub(crate) fn route_run(ancestors: &[RouteAncestor], current: TaskId, tick: u32) -> TaskId {
+    ancestors
+        .iter()
+        .find(|ancestor| tick <= ancestor.through_tick)
+        .map_or(current, |ancestor| ancestor.run)
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Replay {
@@ -53,6 +71,8 @@ pub struct Replay {
     pub vehicles: Vec<ReplayVehicle>,
     pub deliveries: Vec<ReplayDelivery>,
     pub reroutes: Vec<AppliedReroute>,
+    #[serde(default)]
+    pub route_ancestors: Vec<RouteAncestor>,
     frames: Vec<ObservationFrame>,
 }
 
@@ -165,11 +185,18 @@ impl Replay {
         let mut previous_tick = 0;
         let mut command_ids = BTreeSet::new();
         let mut changed = BTreeSet::new();
-        if self.reroutes.len() > 2 * REROUTES_PER_SOURCE {
+        if self.reroutes.len() > 2 * REROUTES_PER_SOURCE
+            || !route_ancestry_is_valid(&self.route_ancestors, self.invocation, self.last_tick())
+        {
             return Err(RecordingError::Contract);
         }
         for change in &self.reroutes {
-            if change.run != self.invocation
+            if change.run
+                != route_run(
+                    &self.route_ancestors,
+                    self.invocation,
+                    change.effective_tick,
+                )
                 || !names.contains(change.entity.as_str())
                 || !valid_location(change.destination_xz_m)
                 || !command_ids.insert(change.command_id)
@@ -184,6 +211,17 @@ impl Replay {
         }
         Ok(())
     }
+}
+
+fn route_ancestry_is_valid(ancestors: &[RouteAncestor], current: TaskId, last_tick: u32) -> bool {
+    let mut runs = BTreeSet::from([current]);
+    ancestors.len() <= MAX_ROUTE_ANCESTORS
+        && ancestors
+            .windows(2)
+            .all(|pair| pair[0].through_tick <= pair[1].through_tick)
+        && ancestors
+            .iter()
+            .all(|ancestor| ancestor.through_tick <= last_tick && runs.insert(ancestor.run))
 }
 
 fn valid_entity(value: &str) -> bool {
@@ -203,6 +241,40 @@ fn valid_location(value: [f32; 2]) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn inherited_route_acknowledgements_keep_their_exact_invocation_and_boundary() {
+        let [root, parent, child, foreign] = [(); 4].map(|()| TaskId::new());
+        let poses = json!([{
+            "entity":"rover", "translationM":[0.0,0.5,0.0],
+            "rotationXyzw":[0.0,0.0,0.0,1.0], "velocityMps":[0.0,0.0,0.0]
+        }]);
+        let mut recording = json!({
+            "format":RECORDING_FORMAT, "frame":NEXUS_FRAME, "invocation":child, "ticksPerSecond":60,
+            "vehicles":[{"entity":"rover","halfExtentsM":[0.2,0.2,0.2],"startXzM":[0.0,0.0],"destinationXzM":[8.0,0.0]}],
+            "frames":(0..=3).map(|tick| json!({"tick":tick,"poses":poses})).collect::<Vec<_>>(),
+            "routeAncestors":[{"run":root,"throughTick":1},{"run":parent,"throughTick":2}],
+            "deliveries":[],
+            "reroutes":[
+                {"run":root,"commandId":uuid::Uuid::new_v4(),"entity":"rover","destinationXzM":[9.0,0.0],"effectiveTick":1},
+                {"run":parent,"commandId":uuid::Uuid::new_v4(),"entity":"rover","destinationXzM":[10.0,0.0],"effectiveTick":2},
+                {"run":child,"commandId":uuid::Uuid::new_v4(),"entity":"rover","destinationXzM":[11.0,0.0],"effectiveTick":3}
+            ],
+        });
+        let read = |value: &serde_json::Value| Replay::read(&serde_json::to_vec(value).unwrap());
+        let replay = read(&recording).unwrap();
+        let vehicle = &replay.vehicles[0];
+        for (tick, destination) in [(0, 8.0), (1, 9.0), (2, 10.0), (3, 11.0)] {
+            assert_eq!(replay.destination(vehicle, tick), [destination, 0.0]);
+        }
+        recording["reroutes"][1]["run"] = json!(foreign);
+        assert!(read(&recording).is_err());
+        recording["reroutes"][1]["run"] = json!(root);
+        assert!(read(&recording).is_err());
+        recording["reroutes"][1]["run"] = json!(parent);
+        recording["routeAncestors"][1]["run"] = json!(root);
+        assert!(read(&recording).is_err());
+    }
 
     #[test]
     fn reads_decimal_assembly_geometry_and_link_transforms_as_a_recording() {

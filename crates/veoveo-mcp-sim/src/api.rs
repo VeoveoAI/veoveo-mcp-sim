@@ -108,6 +108,9 @@ pub struct NexusRunRequest {
     /// Optional retained Nexus report. Its admitted input bytes must match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_report: Option<ArtifactId>,
+    /// Optional native point for a physical child of the caller's own retained run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_point: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

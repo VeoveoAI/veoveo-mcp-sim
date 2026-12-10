@@ -2289,9 +2289,19 @@ Cross-adapter equivalence needs its own proof. A point inside several
 receipts recorded at one tick is not a physics boundary until the runtime
 can preserve and resume those ordered events.
 
-It creates a distinct child Task and native branch from the verified parent
-point, preserving the parent's completed report, snapshot and refs. An
-interactive action needs a typed, separately granted command on the live
+An ordinary `sim__run` request adds `forkPoint` to `parentReport` to select
+continuation. Fork admission checks the same owner's parent Task and the
+separately readable report, native snapshot, pose recording and source bytes.
+The worker repeats those checks before starting the child. A native point
+without a verified physics boundary remains available for history inspection.
+The child retains the prefix's actual run identities and assigns each
+completed reroute to the ancestor or child that acknowledged it at its
+effective tick. A pending Rhai reroute at the boundary is assigned to the
+child only when its solver applies it. The same bounded lineage represents
+subsequent forks without rewriting an earlier acknowledgement or route.
+The parent report, snapshot and refs are immutable.
+
+An interactive action needs a typed, separately granted command on the live
 child, solver acknowledgement at its effective tick and idempotent recording
 on that child's native timeline. Studio's Moves and Apply must assess and
 apply the authored exchange on that child through Axionomy. An exchange that

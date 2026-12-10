@@ -1,0 +1,187 @@
+//! Recreate the parent's real execution prefix before publishing a child.
+use super::*;
+use crate::{
+    api::replay::Replay,
+    nexus::{fork::Evidence, ledger::Delivery},
+};
+use std::{
+    fs::File,
+    io::{BufRead, BufReader},
+    sync::OnceLock,
+};
+use tokio::sync::oneshot;
+use veoveo_types::TaskId;
+
+static EXECUTABLE: OnceLock<Option<[u8; 32]>> = OnceLock::new();
+
+pub(super) fn continuation_id(backend: &WebGpu) -> Option<SimDigest> {
+    let executable = EXECUTABLE
+        .get_or_init(|| {
+            let mut file = BufReader::new(File::open(std::env::current_exe().ok()?).ok()?);
+            let mut hash = Sha256::new();
+            loop {
+                let bytes = file.fill_buf().ok()?;
+                if bytes.is_empty() {
+                    return Some(hash.finalize().into());
+                }
+                let length = bytes.len();
+                hash.update(bytes);
+                file.consume(length);
+            }
+        })
+        .as_ref()?;
+    let mut hash = Sha256::new();
+    hash.update(b"veoveo-nexus-physical-continuation\0");
+    hash.update(executable);
+    hash.update(format!("{:?}", backend.device().adapter_info()).as_bytes());
+    hex::encode(hash.finalize()).try_into().ok()
+}
+
+impl Simulation {
+    pub(super) fn continue_from(
+        loaded: Loaded,
+        task: TaskId,
+        store_path: &Path,
+        stop: &CancellationToken,
+        parent: Evidence,
+    ) -> Result<Self> {
+        let scratch =
+            tempfile::tempdir_in(store_path.parent().context("missing child run directory")?)?;
+        let mut world = Self::new(
+            loaded,
+            parent.binding.parent_task,
+            &scratch.path().join("prefix.redb"),
+        )?;
+        ensure!(
+            world.recording.continuation_id.as_ref() == Some(&parent.continuation_id),
+            "the parent and child require the same physics executable and GPU profile"
+        );
+        world.recording.route_ancestors = parent.recording.route_ancestors.clone();
+        let boundary = parent.binding.tick;
+        let caller_changes = parent
+            .recording
+            .reroutes
+            .iter()
+            .filter(|change| {
+                change.effective_tick <= boundary
+                    && !parent.authored.iter().any(|authored| {
+                        authored.disposition == AuthoredDisposition::Applied
+                            && authored.run == change.run
+                            && authored.command_id == change.command_id
+                    })
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            world.recording.frames.first() == Some(parent.recording.frame(0)),
+            "the reconstructed initial state differs from the parent"
+        );
+        let mut next = caller_changes.into_iter().peekable();
+        for tick in 1..=boundary {
+            ensure!(
+                !stop.is_cancelled() && !world.finished(),
+                "the physical prefix could not reach the selected point"
+            );
+            if next
+                .peek()
+                .is_some_and(|change| change.effective_tick == tick)
+            {
+                let expected = next.next().context("missing retained caller change")?;
+                let (reply, mut received) = oneshot::channel();
+                world.advance(Some(Command {
+                    request: RerouteVehicle {
+                        run: expected.run,
+                        command_id: expected.command_id,
+                        entity: expected.entity.clone(),
+                        destination_xz_m: expected.destination_xz_m,
+                    },
+                    reply,
+                }))?;
+                ensure!(
+                    received
+                        .try_recv()
+                        .ok()
+                        .and_then(|result| result.ok())
+                        .as_ref()
+                        == Some(expected),
+                    "the reconstructed caller control differs from the parent"
+                );
+            } else {
+                world.advance(None)?;
+            }
+            ensure!(
+                world.recording.frames.last() == Some(parent.recording.frame(tick)),
+                "the reconstructed physics differs from the parent at tick {tick}"
+            );
+        }
+        let inherited = parent
+            .deliveries
+            .into_iter()
+            .take_while(|delivery| delivery.tick <= boundary)
+            .collect::<Vec<_>>();
+        ensure!(
+            !world.finished()
+                && parent.point.step == world.ledger.head()?.step
+                && delivery_facts(&world.recording.deliveries)? == delivery_facts(&inherited)?
+                && world.recording.reroutes.iter().eq(parent
+                    .recording
+                    .reroutes
+                    .iter()
+                    .take_while(|change| change.effective_tick <= boundary))
+                && world.recording.authored_reroutes.iter().eq(parent
+                    .authored
+                    .iter()
+                    .take_while(|action| action.source_tick < boundary)),
+            "the reconstructed events differ from the parent at the selected physical boundary"
+        );
+        world.ledger = Ledger::fork(
+            store_path,
+            task,
+            parent.binding.parent_task,
+            parent.point,
+            &inherited,
+            &parent.snapshot,
+        )?;
+        world.recording.native_head = world.ledger.head()?;
+        world.recording.deliveries = inherited;
+        world.recording.route_ancestors = prefix_lineage(&parent.recording, boundary);
+        world.recording.invocation = task;
+        if let Some(ScheduledReroute {
+            source_tick,
+            request,
+        }) = world.pending_reroute.take()
+        {
+            let route = AuthoredRoute {
+                entity: request.entity,
+                destination_xz_m: request.destination_xz_m,
+            };
+            world.pending_reroute = Some(ScheduledReroute::new(task, source_tick, route));
+        }
+        Ok(world)
+    }
+}
+
+fn delivery_facts(deliveries: &[Delivery]) -> Result<Vec<u8>> {
+    let ordered = deliveries
+        .iter()
+        .map(|fact| (&fact.entity, fact.tick, &fact.receipt))
+        .collect::<Vec<_>>();
+    Ok(serde_json::to_vec(&ordered)?)
+}
+
+fn prefix_lineage(parent: &Replay, boundary: u32) -> Vec<RouteAncestor> {
+    let mut lineage = Vec::new();
+    for ancestor in &parent.route_ancestors {
+        lineage.push(RouteAncestor {
+            run: ancestor.run,
+            through_tick: ancestor.through_tick.min(boundary),
+        });
+        if ancestor.through_tick >= boundary {
+            return lineage;
+        }
+    }
+    lineage.push(RouteAncestor {
+        run: parent.invocation,
+        through_tick: boundary,
+    });
+    lineage
+}

@@ -1,6 +1,7 @@
 //! Caller-authorized Nexus scenarios and per-vehicle WebAssembly.
 mod assembly;
 mod fetch;
+mod fork;
 mod ledger;
 pub(crate) mod live;
 mod model;
@@ -531,26 +532,41 @@ where
             let required: InputDigests =
                 serde_json::from_value(report.document["inputDigests"].clone())
                     .map_err(|_| ParentUnavailable)?;
-            if request.scenario_url.is_none() {
-                let run: TaskId = serde_json::from_value(report.document["taskId"].clone())
-                    .map_err(|_| ParentUnavailable)?;
-                request.scenario_url = owned_task(run)
+            let run: TaskId = serde_json::from_value(report.document["taskId"].clone())
+                .map_err(|_| ParentUnavailable)?;
+            if request.scenario_url.is_none() || request.fork_point.is_some() {
+                let saved = owned_task(run)
                     .await
                     .filter(TaskSnapshot::is_terminal)
                     .and_then(|task| saved_scenario(task.request, &required));
-                ensure!(
-                    request.scenario_url.is_some(),
-                    "the original Task source is unavailable; supply a fresh scenario URL"
-                );
+                if request.fork_point.is_some() {
+                    ensure!(saved.is_some(), ParentUnavailable);
+                }
+                if request.scenario_url.is_none() {
+                    request.scenario_url = saved;
+                    ensure!(
+                        request.scenario_url.is_some(),
+                        "the original Task source is unavailable; supply a fresh scenario URL"
+                    );
+                }
             }
+            let fork = match request.fork_point.as_deref() {
+                Some(point) => Some(fork::read(&report, run, point, &artifacts).await?.binding),
+                None => None,
+            };
             Some((
                 ParentRun {
                     artifact,
                     sha256: report.sha256,
                 },
                 required,
+                fork,
             ))
         } else {
+            ensure!(
+                request.fork_point.is_none(),
+                "a fork point requires a parent report"
+            );
             ensure!(
                 request.scenario_url.is_some(),
                 "a scenario URL or parent report is required"
@@ -561,14 +577,15 @@ where
             hub,
             caller,
             &request,
-            parent.as_ref().map(|(_, input)| input),
+            parent.as_ref().map(|(_, input, _)| input),
         )
         .await?
         .digests;
         Ok::<_, anyhow::Error>(AdmittedNexus {
             request,
             input,
-            parent_report: parent.map(|(binding, _)| binding),
+            fork: parent.as_ref().and_then(|(_, _, fork)| fork.clone()),
+            parent_report: parent.map(|(binding, _, _)| binding),
         })
     };
     prepare
@@ -635,9 +652,11 @@ mod rerun_tests {
                 request: NexusRunRequest {
                     scenario_url: Some("https://scenario.example/original.rhai".into()),
                     parent_report: None,
+                    fork_point: None,
                 },
                 input: expected.clone(),
                 parent_report: None,
+                fork: None,
             },
         };
         let value = serde_json::to_value(stored).unwrap();
@@ -794,6 +813,7 @@ mod gpu_integration {
         let request = NexusRunRequest {
             scenario_url: Some(format!("{origin}/delivery.rhai")),
             parent_report: None,
+            fork_point: None,
         };
         let models = list_models(
             hub.clone(),
@@ -817,6 +837,7 @@ mod gpu_integration {
             let request = NexusRunRequest {
                 scenario_url: Some(format!("{origin}/{name}.rhai")),
                 parent_report: None,
+                fork_point: None,
             };
             let admitted = admit(hub.clone(), caller.clone(), request.clone(), |_| {
                 std::future::ready(None)
@@ -1056,6 +1077,7 @@ mod gpu_integration {
             let request = NexusRunRequest {
                 scenario_url: Some(format!("{origin}/{name}.rhai")),
                 parent_report: None,
+                fork_point: None,
             };
             let admitted = admit(hub.clone(), caller.clone(), request.clone(), |_| {
                 std::future::ready(None)
@@ -1140,10 +1162,12 @@ mod gpu_integration {
         let request = NexusRunRequest {
             scenario_url: Some(format!("{origin}/long.rhai")),
             parent_report: None,
+            fork_point: None,
         };
         let scripted = NexusRunRequest {
             scenario_url: Some(format!("{origin}/scripted.rhai")),
             parent_report: None,
+            fork_point: None,
         };
         let input = admit(hub.clone(), caller.clone(), request.clone(), |_| {
             std::future::ready(None)

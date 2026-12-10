@@ -197,7 +197,7 @@ impl LiveCursor {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[veoveo_hub_sdk::tool(provider = SimProvider, output = AppliedReroute, name = "reroute_vehicle")]
 pub struct RerouteVehicle {

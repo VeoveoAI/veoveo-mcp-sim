@@ -1,6 +1,7 @@
 //! Fixed-step Bevy host. Nexus owns the integrated physical state.
 #[cfg(test)]
 mod continuation;
+mod physical_fork;
 
 use super::{
     AuthoredRoute, InputDigests, Loaded, Rover, Rules, Scenario, TickRover,
@@ -14,7 +15,10 @@ use crate::api::live::{
     AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame, ObservedVehicle,
     PoseObservation, REROUTES_PER_SOURCE, RerouteVehicle,
 };
-use crate::api::replay::RECORDING_FORMAT;
+use crate::api::{
+    Digest as SimDigest,
+    replay::{RECORDING_FORMAT, RouteAncestor, route_run},
+};
 use anyhow::{Context, Result, ensure};
 use bevy_app::{App, FixedUpdate};
 use bevy_ecs::system::NonSendMut;
@@ -29,7 +33,7 @@ use nexus3d::{
         shaders::{dynamics::MultibodyInfo, queries::MAX_MANIFOLD_POINTS},
     },
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     path::Path,
@@ -51,6 +55,10 @@ pub(super) struct Recording {
     ticks_per_second: u32,
     pub input_digests: InputDigests,
     geographic_anchor: Option<GeographicAnchor>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    route_ancestors: Vec<RouteAncestor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation_id: Option<SimDigest>,
     vehicles: Vec<VehicleDescription>,
     pub frames: Vec<ObservationFrame>,
     reroutes: Vec<AppliedReroute>,
@@ -62,16 +70,18 @@ pub(super) struct Recording {
     pub native_head: axionomy_store::Point,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AuthoredReroute {
+pub(super) struct AuthoredReroute {
     source_tick: u32,
-    #[serde(flatten)]
-    request: RerouteVehicle,
+    run: veoveo_types::TaskId,
+    command_id: uuid::Uuid,
+    entity: String,
+    destination_xz_m: [f32; 2],
     disposition: AuthoredDisposition,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum AuthoredDisposition {
     Applied,
@@ -109,7 +119,10 @@ impl ScheduledReroute {
     fn finish(self, disposition: AuthoredDisposition) -> AuthoredReroute {
         AuthoredReroute {
             source_tick: self.source_tick,
-            request: self.request,
+            run: self.request.run,
+            command_id: self.request.command_id,
+            entity: self.request.entity,
+            destination_xz_m: self.request.destination_xz_m,
             disposition,
         }
     }
@@ -128,6 +141,7 @@ struct VehicleDescription {
     delivery_link: Option<String>,
 }
 
+#[cfg(test)]
 pub(super) fn run(
     loaded: Loaded,
     task: veoveo_types::TaskId,
@@ -135,7 +149,21 @@ pub(super) fn run(
     stop: &CancellationToken,
     live: Option<RunLease>,
 ) -> Result<Recording> {
-    let mut task_state = Simulation::new(loaded, task, store_path)?;
+    run_with_parent(loaded, task, store_path, stop, live, None)
+}
+
+pub(super) fn run_with_parent(
+    loaded: Loaded,
+    task: veoveo_types::TaskId,
+    store_path: &Path,
+    stop: &CancellationToken,
+    live: Option<RunLease>,
+    parent: Option<super::fork::Evidence>,
+) -> Result<Recording> {
+    let mut task_state = match parent {
+        Some(parent) => Simulation::continue_from(loaded, task, store_path, stop, parent)?,
+        None => Simulation::new(loaded, task, store_path)?,
+    };
     task_state.live = live;
     task_state.publish(&[]);
     let mut app = App::new();
@@ -218,14 +246,16 @@ impl Simulation {
             max_ticks,
             geographic_anchor,
         } = scenario;
-        let backend = GpuBackend::WebGpu(pollster::block_on(WebGpu::new(
+        let webgpu = pollster::block_on(WebGpu::new(
             wgpu::Features::default(),
             wgpu::Limits {
                 // The 3D Nexus shaders use this much workgroup storage.
                 max_compute_workgroup_storage_size: 19_904,
                 ..Default::default()
             },
-        ))?);
+        ))?;
+        let continuation_id = physical_fork::continuation_id(&webgpu);
+        let backend = GpuBackend::WebGpu(webgpu);
         let articulated = rovers.iter().any(|model| model.ground.is_some());
         let bodies = 1 + rovers
             .iter()
@@ -386,6 +416,8 @@ impl Simulation {
             ticks_per_second: TICKS_PER_SECOND,
             input_digests: digests,
             geographic_anchor,
+            route_ancestors: Vec::new(),
+            continuation_id,
             vehicles: active
                 .iter()
                 .map(|vehicle| VehicleDescription {
@@ -432,6 +464,10 @@ impl Simulation {
             .live
             .as_mut()
             .and_then(|live| live.commands.try_recv().ok());
+        self.advance(command)
+    }
+
+    fn advance(&mut self, command: Option<Command>) -> Result<()> {
         let caller = command.and_then(|command| self.begin_reroute(command));
         let script = self.begin_script_reroute(caller.as_ref().map(|(receipt, _)| receipt))?;
         let rbd = self
@@ -537,7 +573,11 @@ impl Simulation {
             return Ok(());
         };
         self.pending_reroute = Some(ScheduledReroute::new(
-            self.recording.invocation,
+            route_run(
+                &self.recording.route_ancestors,
+                self.recording.invocation,
+                self.tick + 1,
+            ),
             self.tick,
             route,
         ));

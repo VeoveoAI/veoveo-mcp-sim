@@ -1,8 +1,8 @@
 //! One native Axionomy transaction records an event, exchange and receipt.
 use anyhow::{Context, Result, ensure};
 use axionomy::{Quantity, basket, path, paths};
-use axionomy_store::{Checkpoints, Durability, Point, State, Store, StoreError, Target};
-use serde::Serialize;
+use axionomy_store::{Checkpoints, Durability, Point, Selection, State, Store, StoreError, Target};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use veoveo_types::TaskId;
 
@@ -11,14 +11,14 @@ pub(super) struct Ledger {
     task: TaskId,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Delivery {
-    entity: String,
+    pub entity: String,
     event: String,
-    tick: u32,
-    point: Point,
-    receipt: paths::Receipt,
+    pub tick: u32,
+    pub point: Point,
+    pub receipt: paths::Receipt,
 }
 
 impl Ledger {
@@ -72,6 +72,59 @@ impl Ledger {
             Some(Target::Step(point)) => Ok(point),
             _ => anyhow::bail!("delivery run is missing its native head"),
         }
+    }
+
+    pub fn fork(
+        file: &Path,
+        task: TaskId,
+        parent: TaskId,
+        selected: Point,
+        deliveries: &[Delivery],
+        snapshot: &[u8],
+    ) -> Result<Self> {
+        let original = Store::from_bytes(snapshot)?;
+        let store = Store::open(file)?;
+        let reader = original.read()?;
+        ensure!(
+            reader.last_step(selected.run)? == Some(selected.step),
+            "the selected point is inside a retained native segment"
+        );
+        let mut inherited = Vec::with_capacity(deliveries.len());
+        for delivery in deliveries {
+            let parent_fact = format!("runs/{parent}/{}/observation", delivery.event).parse()?;
+            let fact = reader
+                .definition(&parent_fact)?
+                .context("missing inherited delivery observation")?;
+            let event = format!("runs/{task}/{}", delivery.event);
+            inherited.push((
+                event.parse()?,
+                format!("{event}/observation").parse()?,
+                delivery.point,
+                fact,
+            ));
+        }
+        drop(reader);
+        original
+            .export(
+                Selection {
+                    points: vec![selected],
+                    ..Selection::default()
+                },
+                &store,
+            )
+            .wait()?;
+        let head = format!("runs/{task}/head").parse()?;
+        store
+            .transact(Durability::Immediate, move |txn| {
+                txn.compare_and_set_ref(&head, None, Some(Target::Step(selected)))?;
+                for (event, fact, point, bytes) in inherited {
+                    txn.compare_and_set_ref(&event, None, Some(Target::Step(point)))?;
+                    txn.define(&fact, Some(&bytes))?;
+                }
+                Ok(())
+            })
+            .wait()?;
+        Ok(Self { store, task })
     }
 
     pub fn post(

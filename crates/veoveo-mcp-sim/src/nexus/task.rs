@@ -1,5 +1,5 @@
 //! Runs the Nexus backend under the same durable Task and Artifact entry points.
-use super::{InputDigests, physics, verify};
+use super::{InputDigests, fork, physics, verify};
 use crate::{
     admission::digest,
     api::{NexusRunRequest, RunCall},
@@ -33,6 +33,8 @@ pub(crate) struct AdmittedNexus {
     pub input: InputDigests,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_report: Option<ParentRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<fork::Binding>,
 }
 
 pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition> {
@@ -40,6 +42,10 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     anyhow::ensure!(
         nexus.request.parent_report == nexus.parent_report.as_ref().map(|parent| parent.artifact),
         "the admitted parent report binding differs"
+    );
+    anyhow::ensure!(
+        nexus.request.fork_point.as_deref() == nexus.fork.as_ref().map(|fork| fork.point.as_str()),
+        "the admitted native fork point differs"
     );
     let task = ctx.task_id();
     let caller = ctx.client()?;
@@ -63,6 +69,34 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         }
     };
     relationships::reauthorize(nexus.parent_report.as_ref(), &client).await?;
+    let parent_evidence = if let Some(binding) = &nexus.fork {
+        let source = super::live::owned_run(ctx.runtime(), &ctx.task().owner, binding.parent_task)
+            .await
+            .map_err(|_| relationships::ParentUnavailable)?;
+        anyhow::ensure!(
+            source.is_terminal() && super::saved_scenario(source.request, &nexus.input).is_some(),
+            relationships::ParentUnavailable
+        );
+        let parent = nexus
+            .parent_report
+            .as_ref()
+            .context("missing admitted parent report")?;
+        let report = crate::runs::inspect_report(parent.artifact, &client)
+            .await
+            .map_err(|_| relationships::ParentUnavailable)?;
+        anyhow::ensure!(
+            report.sha256 == parent.sha256,
+            relationships::ParentUnavailable
+        );
+        let evidence = fork::read(&report, binding.parent_task, &binding.point, &client).await?;
+        anyhow::ensure!(
+            &evidence.binding == binding,
+            "the retained fork point differs from admission"
+        );
+        Some(evidence)
+    } else {
+        None
+    };
     ctx.checkpoint().await?;
     let parent = work.root.join(task.to_string());
     tokio::fs::create_dir(&parent)
@@ -98,7 +132,14 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         let live = work.live.clone();
         tokio::task::spawn_blocking(move || {
             let lease = live.start(task)?;
-            physics::run(verified, task, &store_path, &stop, Some(lease))
+            physics::run_with_parent(
+                verified,
+                task,
+                &store_path,
+                &stop,
+                Some(lease),
+                parent_evidence,
+            )
         })
         .await
     };
@@ -110,8 +151,10 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     let mut physical = None;
     let mut outcome = "infrastructure_failed";
     let mut infrastructure_error = None;
+    let mut continuation_id = None;
     match result {
         Ok(recording) => {
+            continuation_id = recording.continuation_id.clone();
             let bytes = serde_json::to_vec(&recording)?;
             anyhow::ensure!(
                 bytes.len() <= retention::NEXUS_RECORDING_LIMIT,
@@ -151,6 +194,12 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     });
     if let Some(parent) = &nexus.parent_report {
         report["parentReport"] = serde_json::to_value(parent)?;
+    }
+    if let Some(continuation) = continuation_id {
+        report["executables"]["nexusContinuation"] = serde_json::to_value(continuation)?;
+    }
+    if let Some(binding) = &nexus.fork {
+        report["forkOrigin"] = serde_json::to_value(binding)?;
     }
     retention::atomic(
         &parent.join(retention::READY),

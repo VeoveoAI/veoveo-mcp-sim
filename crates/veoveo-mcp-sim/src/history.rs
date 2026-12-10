@@ -270,7 +270,7 @@ fn log_history_failure(
     );
 }
 
-async fn snapshot_bytes(
+pub(crate) async fn snapshot_bytes(
     snapshot: ArtifactId,
     expected: &Digest,
     artifacts: &ArtifactClient,
@@ -487,7 +487,7 @@ fn binding(document: &Value) -> Result<SnapshotBinding, ToolError> {
     })
 }
 
-fn producer_revision(document: &Value) -> Result<Option<GitRevision>, ToolError> {
+pub(crate) fn producer_revision(document: &Value) -> Result<Option<GitRevision>, ToolError> {
     let Some(producer) = document["executables"].get("axionomyRevision") else {
         return Ok(None);
     };
@@ -507,7 +507,7 @@ fn producer_revision(document: &Value) -> Result<Option<GitRevision>, ToolError>
         .map_err(|_| refused("invalid snapshot producer revision"))
 }
 
-fn snapshot_member(document: &Value) -> Result<(ArtifactId, Digest), ToolError> {
+pub(crate) fn snapshot_member(document: &Value) -> Result<(ArtifactId, Digest), ToolError> {
     let snapshot: ArtifactId =
         serde_json::from_value(document["outputs"]["semanticSnapshot"]["artifact"].clone())
             .map_err(|_| refused("this report has no retained semantic snapshot"))?;

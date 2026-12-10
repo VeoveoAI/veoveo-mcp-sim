@@ -4,12 +4,19 @@ use super::*;
 use crate::{
     admission::digest,
     api::{NexusRunRequest, replay::Replay},
-    nexus::{admit, live::LiveRuns, verify},
+    history::nexus::project_nexus,
+    nexus::{
+        admit,
+        fork::{Binding, Evidence},
+        live::LiveRuns,
+        verify,
+    },
 };
 use axionomy_engine::Engine;
-use axionomy_store::{Durability, Point, Selection, Store, Target};
+use axionomy_store::Store;
+use axionomy_studio_api::PointId;
 use axum::{Router, response::IntoResponse, routing::get};
-use serde::Deserialize;
+use serde_json::json;
 use std::{
     future::Future,
     net::Ipv4Addr,
@@ -17,22 +24,11 @@ use std::{
     task::{Context as PollContext, Poll, Waker},
 };
 use veoveo_hub_sdk::client::{HubClient, StaticBearer};
+use veoveo_mcp_artifact::contract::ArtifactId;
 use veoveo_types::TaskId;
 
 const FIRST_CONTROL: u32 = 31;
 const UNCHANGED_TICKS: u32 = 12;
-
-#[derive(Deserialize)]
-struct ObservedDelivery {
-    entity: String,
-    tick: u32,
-    point: Point,
-    receipt: serde_json::Value,
-}
-
-fn delivery_fields(recording: &Recording) -> Vec<ObservedDelivery> {
-    serde_json::from_value(serde_json::to_value(&recording.deliveries).unwrap()).unwrap()
-}
 
 fn step_at(
     world: &mut Simulation,
@@ -90,68 +86,6 @@ fn boundary_readback(world: &Simulation) -> [u8; 32] {
     hash.finalize().into()
 }
 
-fn reconstruct_control(recording: &Recording, tick: u32) -> Option<RerouteVehicle> {
-    recording
-        .reroutes
-        .iter()
-        .find(|change| {
-            change.effective_tick == tick
-                && !recording.authored_reroutes.iter().any(|authored| {
-                    authored.disposition == AuthoredDisposition::Applied
-                        && authored.request.command_id == change.command_id
-                })
-        })
-        .map(|change| RerouteVehicle {
-            run: change.run,
-            command_id: change.command_id,
-            entity: change.entity.clone(),
-            destination_xz_m: change.destination_xz_m,
-        })
-}
-
-fn seed_child(
-    parent: TaskId,
-    child: TaskId,
-    selected: &ObservedDelivery,
-    retained: &[u8],
-    destination: &Path,
-) -> Ledger {
-    let parent_store = Store::from_bytes(retained).unwrap();
-    let child_store = Store::open(destination).unwrap();
-    let event = format!("runs/{parent}/delivery/{}", selected.entity);
-    let fact = parent_store
-        .read()
-        .unwrap()
-        .definition(&format!("{event}/observation").parse().unwrap())
-        .unwrap()
-        .unwrap();
-    parent_store
-        .export(
-            Selection {
-                points: vec![selected.point],
-                ..Selection::default()
-            },
-            &child_store,
-        )
-        .wait()
-        .unwrap();
-    let head = format!("runs/{child}/head").parse().unwrap();
-    let event = format!("runs/{child}/delivery/{}", selected.entity);
-    let inherited = event.parse().unwrap();
-    let inherited_fact = format!("{event}/observation").parse().unwrap();
-    let point = selected.point;
-    child_store
-        .transact(Durability::Immediate, move |txn| {
-            txn.compare_and_set_ref(&head, None, Some(Target::Step(point)))?;
-            txn.compare_and_set_ref(&inherited, None, Some(Target::Step(point)))?;
-            txn.define(&inherited_fact, Some(&fact))
-        })
-        .wait()
-        .unwrap();
-    drop(child_store);
-    Ledger::open(destination, child, []).unwrap()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires a native WebGPU adapter and the independently compiled ground_rover.wasm"]
 async fn reconstructs_a_real_delivery_boundary_before_the_child_diverges() {
@@ -194,6 +128,7 @@ async fn reconstructs_a_real_delivery_boundary_before_the_child_diverges() {
     let request = NexusRunRequest {
         scenario_url: Some(format!("{origin}/delivery.rhai")),
         parent_report: None,
+        fork_point: None,
     };
     let admitted = admit(hub.clone(), caller.clone(), request.clone(), |_| {
         std::future::ready(None)
@@ -242,7 +177,7 @@ fn check_continuation(first: super::Loaded, fresh: super::Loaded) {
         original.recording.mission_outcome = "completed";
         (original.recording, readbacks)
     };
-    let events = delivery_fields(&recording);
+    let events = &recording.deliveries;
     let [selected, parent_later] = events.as_slice() else {
         panic!("parent must record both native deliveries")
     };
@@ -268,50 +203,37 @@ fn check_continuation(first: super::Loaded, fresh: super::Loaded) {
     Replay::read(&replay).unwrap();
     std::fs::write(&parent_replay_path, &replay).unwrap();
 
-    let mut reconstructed =
-        Simulation::new(fresh, parent, &directory.path().join("reconstructed.redb")).unwrap();
-    reconstructed.live = Some(live.start(parent).unwrap());
-    for tick in 0..=selected.tick {
-        if tick != 0 {
-            step_at(
-                &mut reconstructed,
-                &live,
-                reconstruct_control(&recording, tick),
-            );
-        }
-        assert_eq!(
-            reconstructed.recording.frames.last(),
-            recording.frames.get(tick as usize),
-            "prefix tick {tick}"
-        );
-    }
-    assert_eq!(reconstructed.recording.reroutes, recording.reroutes);
-    let replayed_events = delivery_fields(&reconstructed.recording);
-    let [replayed] = replayed_events.as_slice() else {
-        panic!("selected point is not an end-of-tick boundary")
-    };
-    assert_eq!(
-        (&replayed.entity, replayed.tick, &replayed.receipt),
-        (&selected.entity, selected.tick, &selected.receipt)
-    );
-    assert_eq!(boundary_readback(&reconstructed), readbacks[0]);
-
     let child_path = directory.path().join("child.redb");
-    reconstructed.ledger = seed_child(parent, child, selected, &retained, &child_path);
+    let evidence = Evidence {
+        binding: Binding {
+            parent_task: parent,
+            point: PointId::from(selected.point).to_string(),
+            tick: selected.tick,
+        },
+        point: selected.point,
+        continuation_id: recording
+            .continuation_id
+            .clone()
+            .expect("exact executable and backend"),
+        recording: Replay::read(&replay).unwrap(),
+        authored: serde_json::from_value(
+            serde_json::to_value(&recording.authored_reroutes).unwrap(),
+        )
+        .unwrap(),
+        deliveries: recording.deliveries.clone(),
+        snapshot: retained.clone(),
+    };
+    let mut reconstructed = Simulation::continue_from(
+        fresh,
+        child,
+        &child_path,
+        &CancellationToken::new(),
+        evidence,
+    )
+    .unwrap();
+    assert_eq!(boundary_readback(&reconstructed), readbacks[0]);
     assert_eq!(reconstructed.ledger.head().unwrap(), selected.point);
-    let inherited_pose = reconstructed
-        .vehicles
-        .iter()
-        .find(|vehicle| vehicle.rover.entity == selected.entity)
-        .unwrap()
-        .delivery_observation();
-    reconstructed.recording.deliveries[0] = reconstructed
-        .ledger
-        .post(&selected.entity, selected.tick, &inherited_pose)
-        .unwrap();
-    reconstructed.live = None;
     reconstructed.live = Some(live.start(child).unwrap());
-    reconstructed.recording.invocation = child;
     for offset in 1..=UNCHANGED_TICKS {
         step_at(&mut reconstructed, &live, None);
         let expected_tick = selected.tick + offset;
@@ -335,22 +257,63 @@ fn check_continuation(first: super::Loaded, fresh: super::Loaded) {
     while !reconstructed.finished() {
         step_at(&mut reconstructed, &live, None);
     }
-    let child_events = delivery_fields(&reconstructed.recording);
+    let child_events = &reconstructed.recording.deliveries;
     let [child_first, child_later] = child_events.as_slice() else {
         panic!("continued world must measure the second delivery")
     };
     assert_eq!(child_first.point, selected.point);
-    assert_eq!(child_first.receipt, selected.receipt);
+    assert_eq!(
+        serde_json::to_vec(&child_first.receipt).unwrap(),
+        serde_json::to_vec(&selected.receipt).unwrap()
+    );
     assert!(child_later.tick > parent_later.tick);
     assert_ne!(child_later.point, parent_later.point);
     assert_eq!(reconstructed.ledger.head().unwrap(), child_later.point);
+    let child_point = child_later.point;
+    let child_tick = child_later.tick;
+    let child_report = json!({
+        "taskId": child,
+        "physical": {"mission": {"point": child_point, "lastTick": reconstructed.tick,
+            "deliveries": reconstructed.recording.deliveries}}
+    });
+    let child_replay =
+        Replay::read(&serde_json::to_vec(&reconstructed.recording).unwrap()).unwrap();
+    assert_eq!(child_replay.reroutes[0].run, parent);
+    let east = child_replay
+        .vehicles
+        .iter()
+        .find(|vehicle| vehicle.entity == "rover-east")
+        .unwrap();
+    assert_eq!(child_replay.destination(east, selected.tick), [8.75, -1.5]);
+    assert_eq!(
+        child_replay.destination(east, action.effective_tick),
+        [10.25, -1.5]
+    );
+    assert_eq!(child_replay.reroutes.last().unwrap().run, child);
     drop(reconstructed);
-    let child_store = Store::from_bytes(&std::fs::read(child_path).unwrap()).unwrap();
+    let child_native = std::fs::read(child_path).unwrap();
+    let child_store = Store::from_bytes(&child_native).unwrap();
+    let projected = project_nexus(
+        ArtifactId::new(),
+        ArtifactId::new(),
+        digest(&child_native),
+        None,
+        &child_report,
+        None,
+        &child_native,
+    )
+    .unwrap();
+    assert_eq!(
+        projected.recorded_point,
+        PointId::from(child_point).to_string()
+    );
+    assert_eq!(
+        projected.ancestors[1],
+        PointId::from(selected.point).to_string()
+    );
     let engine = Engine::new(child_store.clone()).unwrap();
     assert_eq!(
-        engine
-            .ancestor(child_later.point, selected.point.step)
-            .unwrap(),
+        engine.ancestor(child_point, selected.point.step).unwrap(),
         selected.point
     );
     assert!(engine.reach(parent_later.point).is_err());
