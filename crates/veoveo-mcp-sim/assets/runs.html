@@ -1096,11 +1096,14 @@ function nexusTick(history){
  return history.data?.nexusDeliveries?.find(fact=>fact.point===point)?.tick
   ??history.data?.nexusMoves?.find(fact=>fact.point===point)?.tick;
 }
+function nexusRunId(uri){
+ const match=typeof uri==='string'?/^sim:\/\/runs\/([a-f0-9-]+)\/observations$/.exec(uri):null;
+ return match&&uuidPattern.test(match[1])?match[1]:null;
+}
 function nexusLiveLink(task){
  if(!['working','input_required'].includes(task.status))return null;
- const uri=task._meta?.['ai.veoveo/sim-live']?.uri;
- const match=typeof uri==='string'?/^sim:\/\/runs\/([a-f0-9-]+)\/observations$/.exec(uri):null;
- return match?earthApp('run',match[1]):null;
+ const run=nexusRunId(task._meta?.['ai.veoveo/sim-live']?.uri);
+ return run?earthApp('run',run):null;
 }
 function nexusFacts(value){
  const mission=value?.document?.physical?.mission;
@@ -2229,9 +2232,9 @@ function nativeSelection(history,event){
 }
 /* single-recording-selection:end */
 
-function liveTaskMetadata(value,id){
- const meta=value?._meta?.['ai.veoveo/sim-live'];
- return value?.taskId===id&&meta?.uri==='sim://runs/'+id+'/observations'?meta:null;
+function liveTaskMetadata(value,task){
+ const meta=value?._meta?.['ai.veoveo/sim-live'],run=nexusRunId(meta?.uri);
+ return run&&value.taskId===task.id&&(!task.run||task.run===run)?{...meta,run}:null;
 }
 function closeLiveMoves(){
  if(liveMoveState?.offers)window.SimNativeHistory.close(liveMoveState.offers);
@@ -2271,10 +2274,10 @@ async function openNexusTask(id){
  try{
   const value=await readReopenedTask(id);
   if(closed||generation!==openGeneration||requestedNexusTask!==id)return;
-  if(!liveTaskMetadata(value,id))throw Error('unavailable');
+  if(!liveTaskMetadata(value,{id,run:id}))throw Error('unavailable');
   requestedNexusTask=null;
   if(['working','input_required'].includes(value.status)){
-   currentTask={id,nexus:true,reopened:true};updateNexusLaunch();taskView(value);schedule(value.pollIntervalMs);
+   currentTask={id,run:id,nexus:true,reopened:true};updateNexusLaunch();taskView(value);schedule(value.pollIntervalMs);
   }else{
    taskView(value);
    if(value.report)await open(value.report);
@@ -2302,7 +2305,7 @@ async function loadLiveMoves(state,set,notice){
  status.textContent=notice||'Reading live candidate sets…';panel.hidden=false;
  panel.replaceChildren(node('h3','Live moves'),status,offers);
  try{
-  const view=await tool('inspect_moves',{run:task.id,...(set?{set}:{})});
+  const view=await tool('inspect_moves',{run:task.run,...(set?{set}:{})});
   if(!active())return;
   if(!nativePointId(view.point)||!Array.isArray(view.sets)||!view.sets.includes(view.set)||!Array.isArray(view.moves))
    throw Error('The running simulation returned no current native candidate set.');
@@ -2317,7 +2320,7 @@ async function loadLiveMoves(state,set,notice){
    if(!active()||task.liveMeta?.canApply!==true)return;
    const key=JSON.stringify([view.point,view.set,program]);
    if(!state.commands.has(key))state.commands.set(key,crypto.randomUUID());
-   const input={run:task.id,point:view.point,set:view.set,program,commandId:state.commands.get(key)};
+   const input={run:task.run,point:view.point,set:view.set,program,commandId:state.commands.get(key)};
    try{
     const reply=await tool('apply_move',input);
     if(!active())return;
@@ -2332,16 +2335,19 @@ async function loadLiveMoves(state,set,notice){
  }catch{if(active())status.textContent=notice?notice+' The current candidate set is unavailable.':'The current candidate set is unavailable.';}
 }
 function taskView(t){
- $('task').hidden=false;$('task-status').textContent=human(t.state??t.status);$('task-detail').textContent=JSON.stringify(t,null,2);$('cancel').hidden=!currentTask||currentTask.reopened===true;
- const live=nexusLiveLink(t),button=$('earth-live');button.hidden=!live;button.onclick=live?()=>openLink(live):null;
- const active=['working','input_required'].includes(t.status);
- const meta=active?liveTaskMetadata(t,currentTask?.id):null;
+ const task=currentTask,active=['working','input_required'].includes(t.status);
+ const meta=active&&task?liveTaskMetadata(t,task):null;
+ const discovery={...t._meta};
+ if(!meta)delete discovery['ai.veoveo/sim-live'];
+ const shown={...t,_meta:Object.keys(discovery).length?discovery:undefined};
+ $('task').hidden=false;$('task-status').textContent=human(t.state??t.status);$('task-detail').textContent=JSON.stringify(shown,null,2);$('cancel').hidden=!task||task.reopened===true;
+ if(task){task.liveMeta=meta;if(meta){task.nexus=true;task.run=meta.run;}}
+ const live=meta?nexusLiveLink(t):null,button=$('earth-live');button.hidden=!live;button.onclick=live?()=>openLink(live):null;
  const measured=nativePointId(meta?.point)&&Number.isSafeInteger(meta?.lastTick)&&meta.lastTick>=0;
  const native=$('task-native');native.hidden=!measured;native.textContent=measured?'Observed tick '+meta.lastTick+' · native point '+meta.point:'';
- if(currentTask){currentTask.liveMeta=meta;if(meta)currentTask.nexus=true;}
- const parent=currentTask?.parent,back=$('task-parent');
+ const parent=task?.parent,back=$('task-parent');
  back.hidden=!parent;back.onclick=parent?()=>selectReport(parent):null;
- const show=$('live-moves');show.hidden=meta?.moves!==true;show.onclick=show.hidden?null:()=>inspectLiveMoves(currentTask);
+ const show=$('live-moves');show.hidden=meta?.moves!==true;show.onclick=show.hidden?null:()=>inspectLiveMoves(task);
  if(show.hidden||(liveMoveState&&liveMoveState.canApply!==meta.canApply))closeLiveMoves();
 }
 async function runAgain(args){
@@ -2365,7 +2371,7 @@ async function poll(){
  try{
   const value=task.reopened?await readReopenedTask(task.id):await request('tasks/get',{taskId:task.id});
   if(currentTask!==task||closed)return;
-  if(task.nexus&&!liveTaskMetadata(value,task.id))throw Error('Task unavailable');
+  if(task.nexus&&value.taskId!==task.id)throw Error('Task unavailable');
   taskView(value);
   if(['working','input_required'].includes(value.status)){schedule(value.pollIntervalMs);return}
   currentTask=null;$('cancel').hidden=true;$('task-parent').hidden=true;updateNexusLaunch();render();

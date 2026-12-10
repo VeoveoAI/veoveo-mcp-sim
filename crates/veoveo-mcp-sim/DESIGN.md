@@ -2365,7 +2365,10 @@ same Sim deployment. This read-only resource identifies the native Task
 state, current observations and any presently readable retained report.
 It uses the native Task snapshot and never returns the Task request.
 The Hub App bridge still reserves `tasks/get`, `tasks/update` and
-`tasks/cancel` for Tasks started by the current page. Reopening a run
+`tasks/cancel` for Tasks started by the current page. The page keeps that Task handle
+separate from the native run UUID in authorized Sim observation metadata.
+An absent or changed observation binding retires live controls while the
+Task status remains available. Reopening a run
 does not enable those operations. Opening or closing its view leaves
 all other Tasks and their clocks running. The Task panel can return
 to its known parent and start another child in the same tab; returning retires
