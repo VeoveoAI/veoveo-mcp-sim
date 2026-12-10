@@ -2327,8 +2327,10 @@ the reserved delivery accounts' cargo/delivered balances. An exchange that
 commands physics also records the actual applied command and tick; delivery
 receipts still require measured arrival. Sim lists the candidate sets at the
 live child's current native head. Apply requires the selected point and the
-same offered program and uses the existing run-control grant. A successful
-command records the native exchange at the solver's acknowledged tick before
+same offered program and uses the existing run-control grant. Studio
+assessment evaluates the candidate's single exchange. Native Apply takes a
+batch with that same exchange as its only member. A successful command
+records the native exchange at the solver's acknowledged tick before
 delivery observations at that tick. Sim returns the same receipt on an
 identical command retry and refuses reuse for another move.
 The Timeline also previews the native candidate set from a verified retained

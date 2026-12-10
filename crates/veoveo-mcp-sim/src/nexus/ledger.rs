@@ -43,7 +43,7 @@ impl Ledger {
             &self.engine()?,
             request.point,
             axionomy_studio_api::ApplyRequest {
-                program: axionomy_engine::RhaiInput::Source(request.program.clone()),
+                program: axionomy_engine::RhaiInput::Source(format!("[{}]", request.program)),
             },
         )
         .map_err(|refusal| anyhow::anyhow!("{}", refusal.message()))?;
