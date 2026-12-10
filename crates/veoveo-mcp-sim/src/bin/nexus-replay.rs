@@ -1,10 +1,13 @@
 //! Local metre-space rendering of a retained Nexus recording.
 #[path = "nexus-replay/follow.rs"]
 mod follow;
+#[path = "nexus-replay/framing.rs"]
+mod framing;
 
 use bevy::{core_pipeline::tonemapping::Tonemapping, prelude::*};
 use clap::Parser;
 use follow::Follow;
+use framing::CourseBounds;
 use std::{fs::File, io::Read, path::PathBuf};
 use veoveo_mcp_sim::api::assembly::{PartGeometry, PartLayout};
 use veoveo_mcp_sim::api::live::{LiveCursor, ObservationFrame, ObservationState};
@@ -124,6 +127,9 @@ enum RenderPose {
 #[derive(Component)]
 struct Status;
 
+#[derive(Component)]
+struct ReplayHud;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let source = if let Some(path) = args.recording {
@@ -157,7 +163,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .insert_resource(ClearColor(Color::srgb(0.055, 0.080, 0.10)))
         .add_systems(Startup, setup)
-        .add_systems(Update, (input, advance, draw).chain())
+        .add_systems(Update, (input, advance, draw, fit_camera).chain())
         .run();
     Ok(())
 }
@@ -187,12 +193,23 @@ fn setup(
     let centre = (maximum + minimum) * 0.5;
     let distance = (maximum - minimum).max_element().max(8.0);
     let target = Vec3::new(centre.x, 0.0, centre.y);
-    commands.spawn((
-        Camera3d::default(),
-        Tonemapping::ReinhardLuminance,
-        Transform::from_translation(target + Vec3::new(0.48, 0.95, 0.85) * distance)
-            .looking_at(target, Vec3::Y),
-    ));
+    let camera = Transform::from_translation(target + Vec3::new(0.48, 0.95, 0.85) * distance)
+        .looking_at(target, Vec3::Y);
+    let mut bounds = CourseBounds::new(camera.rotation);
+    bounds.include_routes(&layouts);
+    for reroute in reroutes {
+        bounds.include_destination(reroute.destination_xz_m);
+    }
+    match &display.source {
+        Source::Recording(replay) => {
+            for tick in 0..=replay.last_tick() {
+                bounds.include_frame(&layouts, replay.frame(tick));
+            }
+        }
+        Source::Live(_) => bounds.include_frame(&layouts, display.frame()),
+    }
+    commands.insert_resource(bounds);
+    commands.spawn((Camera3d::default(), Tonemapping::ReinhardLuminance, camera));
     commands.spawn((
         DirectionalLight {
             illuminance: 13_000.0,
@@ -259,6 +276,7 @@ fn setup(
         ));
     }
     commands.spawn((
+        ReplayHud,
         Node {
             position_type: PositionType::Absolute,
             bottom: px(20), left: px(20),
@@ -275,6 +293,48 @@ fn setup(
              TextFont::from_font_size(14.0), TextColor(Color::srgb(0.73, 0.81, 0.85))),
         ],
     ));
+}
+
+fn fit_camera(
+    display: Res<Display>,
+    mut bounds: ResMut<CourseBounds>,
+    mut cameras: Query<(&Camera, &mut Transform, &mut Projection), With<Camera3d>>,
+    hud: Query<(&ComputedNode, &UiGlobalTransform), With<ReplayHud>>,
+) {
+    if matches!(&display.source, Source::Live(follow) if !follow.unavailable) {
+        let layouts = display.layouts();
+        bounds.include_routes(&layouts);
+        bounds.include_frame(&layouts, display.frame());
+    }
+    let (Ok((camera, mut transform, mut projection)), Ok((panel, panel_transform))) =
+        (cameras.single_mut(), hud.single())
+    else {
+        return;
+    };
+    let (Some(size), Projection::Perspective(perspective)) =
+        (camera.physical_target_size(), &*projection)
+    else {
+        return;
+    };
+    let size = size.as_vec2();
+    // The computed UI centre and size are in physical pixels of this target.
+    // After startup or a resize Bevy supplies the updated layout on its next frame.
+    let hud_top = if panel.is_empty() {
+        size.y
+    } else {
+        panel_transform.translation.y - 0.5 * panel.size().y
+    };
+    if let Some(fit) = bounds.fit(size, hud_top, perspective.fov) {
+        if transform.translation != fit.translation {
+            transform.translation = fit.translation;
+        }
+        let far = 1000.0_f32.max(fit.far);
+        if perspective.far != far
+            && let Projection::Perspective(perspective) = &mut *projection
+        {
+            perspective.far = far;
+        }
+    }
 }
 
 fn input(keys: Res<ButtonInput<KeyCode>>, mut display: ResMut<Display>) {

@@ -154,10 +154,16 @@ control only the selected tick. During a live run a viewer can hold an
 observed tick, seek inside the current window or resume the latest frame.
 The subscription and physics continue during a hold. If the held tick drops
 out of the window, the viewer shows the earliest available frame and names
-the unavailable tick, until the user seeks or resumes. The renderer draws the recorded
-chassis dimensions, routes and endpoints and reports the original delivery
-or observed live tick. The desktop camera uses Reinhard luminance tone mapping,
-which works with the viewer's Bevy features without texture lookup tables.
+the unavailable tick, until the user seeks or resumes. The renderer draws measured
+chassis and link poses, routes and endpoints and reports the original delivery or
+observed live tick. The desktop keeps its oblique perspective and fits the course
+above the rendered status panel, with margin on each visible edge. It includes
+chassis and link collider bounds, including collider offsets, and every recorded
+sample and route endpoint. A seek or normal playback keeps that recorded course
+framed at the same distance. During live follow the bounds expand when newly
+observed poses or destinations need room. The camera uses the latest physical
+target and status panel size after a resize. It uses Reinhard luminance tone
+mapping, which works with the viewer's Bevy features without texture lookup tables.
 Geographic consumers use Earth's geographic anchor and
 floating-origin placement with the same observation and recording formats.
 
