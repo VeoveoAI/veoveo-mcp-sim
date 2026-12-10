@@ -438,11 +438,39 @@ mod tests {
 
     #[tokio::test]
     async fn simulation_guides_are_listed_and_read_through_mcp() {
+        use axum::{Json, Router, extract::Query, routing::get};
         use rmcp::model::{GetSkillResult, SkillResources, SubscriptionsListenRequestParams};
+        use std::collections::HashMap;
+        use veoveo_hub_sdk::hosting::testing::TestMesh;
 
-        let caller = hosted_sim().granting([SimPermission::RunsRead.name()]);
-        let listed = caller.rpc("skills/list", json!({})).await;
-        let skills = listed["result"]["skills"].as_array().unwrap();
+        veoveo_hub_sdk::tls::install().unwrap();
+        let mut mesh = TestMesh::bind().await;
+        let base = mesh.base().clone();
+        let calls = mesh.register(super::AUTHORIZATION.clone());
+        // The scoped route follows the caller's ordinary Lore catalog, even
+        // when no publishers match. TestMesh authenticates the exchanged token.
+        mesh.hub_route(Router::new().route(
+            "/lore/repositories",
+            get(|Query(query): Query<HashMap<String, String>>| async move {
+                assert_eq!(query["metadataKey"], "veoveo.sim.skills");
+                assert_eq!(query["metadataText"], "true");
+                Json(json!({
+                    "repositories": [],
+                    "metadataFilter": { "key": "veoveo.sim.skills", "text": "true" }
+                }))
+            }),
+        ));
+        mesh.serve(
+            testing::for_domain::<SimMcp>()
+                .calls(calls)
+                .handler(move || Hosted::new(SimMcp::new(base.clone(), reqwest::Client::new())))
+                .build(),
+        );
+        let caller = mesh.granting([SimPermission::RunsRead.name()]).start();
+        let listed = caller.request("sim", "skills/list", json!({})).await;
+        let skills = listed["result"]["skills"]
+            .as_array()
+            .unwrap_or_else(|| panic!("guide discovery failed: {listed}"));
         for (uri, source) in [
             (
                 DELIVERY_GUIDE,
@@ -451,7 +479,9 @@ mod tests {
             (ISAAC_GUIDE, include_str!("../skills/run-mission/SKILL.md")),
         ] {
             let entry = skills.iter().find(|skill| skill["uri"] == uri).unwrap();
-            let got = caller.rpc("skills/get", json!({ "uri": uri })).await;
+            let got = caller
+                .request("sim", "skills/get", json!({ "uri": uri }))
+                .await;
             assert_eq!(&got["result"]["skill"], entry);
             let manifest: GetSkillResult = serde_json::from_value(got["result"].clone()).unwrap();
             let SkillResources::Files(files) = manifest.skill.resources else {
@@ -460,7 +490,9 @@ mod tests {
             assert_eq!(files.len(), 1);
             assert_eq!(files[0].uri, uri);
 
-            let read = caller.rpc("resources/read", json!({ "uri": uri })).await;
+            let read = caller
+                .request("sim", "resources/read", json!({ "uri": uri }))
+                .await;
             let file = &read["result"]["contents"][0];
             assert_eq!(file["mimeType"], "text/markdown");
             let text = file["text"].as_str().unwrap();
