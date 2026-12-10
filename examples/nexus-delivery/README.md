@@ -46,3 +46,7 @@ signing in with `veoveo-hub-sdk-cli login`. The viewer uses that stored sign-in.
 cargo run --locked --no-default-features --features replay-viewer --bin nexus-replay -- \
   --task "$SIM_TASK" --hub "$VEOVEO_HUB" --profile local
 ```
+
+During live follow, Space holds the displayed tick or returns to the latest
+sample. The arrow and Page keys seek inside the current window. Home opens its
+oldest sample and End resumes live follow. Sim keeps advancing during a hold.

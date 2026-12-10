@@ -2,7 +2,7 @@
 #[path = "nexus-replay/follow.rs"]
 mod follow;
 
-use bevy::prelude::*;
+use bevy::{core_pipeline::tonemapping::Tonemapping, prelude::*};
 use clap::Parser;
 use follow::Follow;
 use std::{fs::File, io::Read, path::PathBuf};
@@ -182,6 +182,7 @@ fn setup(
     let target = Vec3::new(centre.x, 0.0, centre.y);
     commands.spawn((
         Camera3d::default(),
+        Tonemapping::ReinhardLuminance,
         Transform::from_translation(target + Vec3::new(0.48, 0.95, 0.85) * distance)
             .looking_at(target, Vec3::Y),
     ));

@@ -154,7 +154,9 @@ The subscription and physics continue during a hold. If the held tick drops
 out of the window, the viewer shows the earliest available frame and names
 the unavailable tick, until the user seeks or resumes. The renderer draws the recorded
 chassis dimensions, routes and endpoints and reports the original delivery
-or observed live tick. Geographic consumers use Earth's geographic anchor and
+or observed live tick. The desktop camera uses Reinhard luminance tone mapping,
+which works with the viewer's Bevy features without texture lookup tables.
+Geographic consumers use Earth's geographic anchor and
 floating-origin placement with the same observation and recording formats.
 
 ### Model discovery and tuning
