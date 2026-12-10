@@ -73,7 +73,7 @@ test('real notification selector and Task polling consume the native Product wra
   assert.deepEqual(selected, ['from-notification', 'from-inspection']);
   const opened = [];
   Object.assign(context, {
-    currentTask: { id: 'opaque-native-task' }, closed: false,
+    currentTask: { id: 'opaque-native-task' }, closed: false, openGeneration: 0,
     request: async (method, args) => {
       assert.equal(method, 'tasks/get');
       assert.equal(args.taskId, 'opaque-native-task');
@@ -82,7 +82,7 @@ test('real notification selector and Task polling consume the native Product wra
     taskView() {}, updateNexusLaunch() {}, render() {}, listing: async () => {},
     $: () => ({}), open: async id => opened.push(id), error: e => { throw e; },
   });
-  vm.runInContext(html.match(/^async function poll\(.*$/m)[0], context);
+  vm.runInContext(html.match(/^async function poll\(.*?^}/ms)[0], context);
   await context.poll();
   assert.deepEqual(opened, ['from-task-product']);
 });

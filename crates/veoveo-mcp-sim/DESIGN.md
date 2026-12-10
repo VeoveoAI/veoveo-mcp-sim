@@ -2354,6 +2354,29 @@ for each geographic recording, or offers the ordinary authorized pose file
 for the desktop viewer. Native point links use the normal Timeline inspector
 after separately checking the corresponding native snapshot.
 
+The parent Nexus report also opens its run family. Retained children use
+the existing caller-filtered `list_runs {parentReport}` and its native
+Artifact edge and report digest checks. The active list reads the current
+owner's ordinary Sim Task pages and compares every task's admitted parent
+binding against that same currently readable report. It includes waiting
+and cancelling state where observed, with an exact solver tick and native
+point only once the matching world publishes them. A direct Task link
+rehydrates that one owned Task through `tasks/get`. Opening or closing its
+view leaves all other Tasks and their clocks running. The Task panel can return
+to its known parent and start another child in the same tab; returning retires
+only that tab’s observer. Reruns have independent
+native roots. A fork records its selected parent point without fabricating a
+connection to another retained history.
+
+The selected live child can open Studio Moves at the native point returned by
+`inspect_moves`. The App requires current Task observation access to display
+this view and uses the child's own control permission for Apply. Apply resends
+the offered point and program, and acknowledges the solver's exact effective
+tick. If the native point has advanced, the App refreshes the candidate
+assessment and requires a new deliberate selection. It never retries an old
+move at a new point. Stopping or losing access closes live controls. Merely
+looking at Moves does not pause physics and creates no other Task.
+
 Delivery poses and semantic points alone do
 not restore those physical states. The read-only review exposes no action or
 fork until those execution paths are qualified.

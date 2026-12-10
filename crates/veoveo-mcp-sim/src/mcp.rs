@@ -241,6 +241,13 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 let artifacts = veoveo_mcp_artifact::client::ArtifactClient::new(context.client()?, domain.http);
                 crate::nexus::compare::compare(request, &artifacts).await
             },
+        )
+        .tool::<crate::nexus::family::Request, _, _>(
+            "List your active Simulation Tasks that rerun or fork the selected caller-readable Nexus report.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"),
+            |domain, request, context| async move {
+                Ok::<_, veoveo_hub_sdk::hosting::ToolError>(domain.live()?.active_children(request, domain.http.clone(), &context).await?)
+            },
         );
     #[cfg(feature = "scoped-skills")]
     let routes = routes.scoped_skills(
@@ -271,6 +278,8 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 crate::nexus::economy::InspectForkMoves::TOOL,
                 #[cfg(feature = "nexus")]
                 crate::nexus::compare::Request::TOOL,
+                #[cfg(feature = "nexus")]
+                crate::nexus::family::Request::TOOL,
             ],
             &[UiVisibility::Model, UiVisibility::App],
         )

@@ -38,13 +38,13 @@ export function close(container: HTMLElement) {
 
 type MoveOffer = { candidate: Candidate; reroute?: { entity: string; destinationXzM: [number, number] } };
 
-export function showMoves(container: HTMLElement, offers: MoveOffer[], apply: (program: string) => Promise<void>) {
+export function showMoves(container: HTMLElement, offers: MoveOffer[], apply: (program: string) => Promise<void>, options = { label: 'Fork and apply', canApply: true }) {
   let root = roots.get(container);
   if (!root) { root = createRoot(container); roots.set(container, root); }
-  root.render(<MoveOffers offers={offers} apply={apply} />);
+  root.render(<MoveOffers offers={offers} apply={apply} {...options} />);
 }
 
-function MoveOffers({ offers, apply }: { offers: MoveOffer[]; apply: (program: string) => Promise<void> }) {
+function MoveOffers({ offers, apply, label, canApply }: { offers: MoveOffer[]; apply: (program: string) => Promise<void>; label: string; canApply: boolean }) {
   const [applying, setApplying] = useState(false);
   if (!offers.length) return <p>No moves are offered at this point.</p>;
   return <ul className="move-list">{offers.map(({candidate, reroute}, index) => {
@@ -52,10 +52,10 @@ function MoveOffers({ offers, apply }: { offers: MoveOffer[]; apply: (program: s
     return <li className={`move move-${assessment.status}`} key={index}>
       <ExchangeView exchange={exchange} assessment={assessment} />
       {reroute && <p>Reroute {reroute.entity} to [{reroute.destinationXzM.join(', ')}] m</p>}
-      <button type="button" className="primary" disabled={applying || assessment.status !== 'applicable'} onClick={async () => {
+      <button type="button" className="primary" disabled={!canApply || applying || assessment.status !== 'applicable'} onClick={async () => {
         setApplying(true);
         try { await apply(candidate.program); } finally { setApplying(false); }
-      }}>Fork and apply</button>
+      }}>{label}</button>
     </li>;
   })}</ul>;
 }

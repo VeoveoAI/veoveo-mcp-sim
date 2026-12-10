@@ -1044,7 +1044,7 @@ output {
 <button id="nexus-new-run" type="button" hidden>Start an independent run</button>
 </form>
 <p id="error" class="error" role="alert"></p>
-<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="cancel">Cancel</button></div><p id="task-status"></p><button id="earth-live" type="button" class="link" hidden>Follow in Earth</button><p id="retention-status" class="muted" aria-live="polite"></p><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
+<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="task-parent" type="button" class="link" hidden>Return to parent</button><button id="cancel">Cancel</button></div><p id="task-status"></p><p id="task-native" class="source-note" hidden></p><button id="live-moves" type="button" hidden>Live moves</button><section id="live-moves-panel" hidden></section><button id="earth-live" type="button" class="link" hidden>Follow in Earth</button><p id="retention-status" class="muted" aria-live="polite"></p><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
 <div class="layout" id="run-view">
 <aside class="sidebar"><h2>Recent runs</h2><div id="reports" class="run-list" aria-live="polite"></div><div class="list-footer"><p id="page-status" class="muted"></p><button id="more" hidden>Load earlier runs</button><details><summary>Open a report directly</summary><div class="advanced-open"><input id="report-id" aria-label="Report Artifact ID" placeholder="Artifact ID" spellcheck="false"><button id="open">Open</button></div></details></div></aside>
 <article id="inspection" aria-live="polite"><div class="empty"><div class="eyebrow">Simulation</div><h1>Reading your recent runs</h1><p>A run brings together its selected robot, environment, recorded observations and native decisions.</p></div></article>
@@ -1136,6 +1136,7 @@ function pinnedNexusAction(container,source){
  container.append(button);
 }
 function updateNexusLaunch(){$('nexus-start').disabled=startingTask||!!currentTask}
+let activeFamily=null,requestedNexusTask=null,liveMoveState=null;
 let derivedState=null,requestedDerivedReport=null,modelRunsState=null,requestedModelRuns=null,requestedProjects=!fullReview;
 let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=null,requestedSource=null,acceptScenarioResult=true,sourceEntryRead=false,sourceLinkStarted=null,nativeInput=null,nativeEntry=null,requestedPoint=null;
 let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null,retentionEpoch=0,retentionTimer=null;
@@ -1334,16 +1335,22 @@ function selectSource(source,data=null,fromLink=false){
  nativeInput=null;nativeEntry=null;requestedPoint=null;requestedSource=source;pushedScenario=data;pushedReport=null;acceptScenarioResult=true;sourceEntryRead=fromLink&&!data;openGeneration++;
  if(initialized)openSourceEntry();
 }
-function selectReport(report,trial,point=null,entry=null){requestedProjects=false;modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
+function selectReport(report,trial,point=null,entry=null){if(currentTask?.nexus)clearNexusTask();requestedProjects=false;modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
 function selectToolInput(args){
+ if(args?.view==='runs'&&Object.keys(args).length===2&&uuidPattern.test(args.task)){
+  selectNexusTask(args.task);return;
+ }
+ requestedNexusTask=null;
  if(typeof args?.scenarioUrl==='string'&&Object.keys(args).length===1){prefillNexus(args.scenarioUrl);return}
  if(args?.view==='runs'&&Object.keys(args).length===1){
   if(nativeEntry?.reviewIntent){selected=null;assets=null}
   requestedProjects=false;requestedSource=null;pushedScenario=null;pushedReport=null;nativeEntry=null;nativeInput=null;requestedPoint=null;requestedTrial=null;acceptScenarioResult=false;openGeneration++;
+  if(currentTask?.nexus)clearNexusTask();
   if(initialized)$('view-runs').onclick();return;
  }
  if(args?.view==='projects'&&Object.keys(args).length===1){
   requestedProjects=true;requestedSource=null;pushedScenario=null;pushedReport=null;nativeInput=null;nativeEntry=null;requestedPoint=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;openGeneration++;
+  if(currentTask?.nexus)clearNexusTask();
   if(initialized)$('view-projects').onclick();return;
  }
  if(typeof args?.report==='string'){const model=args.model==null?null:modelRunSource(args.model);if(args.model!=null&&!model)return;if(args.derived==='1')requestedDerivedReport=args.report;if(args.point!=null&&!nativePointId(args.point))return;const input={...args,report:args.report,trial:args.trial,point:args.point??null};selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point,reviewIntent:args.view!=='runs'&&args.derived!=='1'&&!model});requestedModelRuns=model;return}
@@ -1553,6 +1560,8 @@ function reportReadState(id,entry,generation,failed=false){
 }
 async function open(id,entry=null){
  const generation=++openGeneration;$('error').textContent='';$('open').disabled=true;
+ activeFamily=null;
+ if(derivedState?.nexus)derivedState=null;
  if(nexusParentReport&&nexusParentReport!==id)setNexusParent(null);
  if(activeHistory){window.SimNativeHistory.close(activeHistory.element);closeForkMoves(activeHistory);activeHistory=null;}
  if(activePlayer){activePlayer.video.pause();activePlayer=null;}
@@ -1605,6 +1614,43 @@ function detail(title,value){const d=node('details');d.append(node('summary',tit
 function repeatArguments(value){return {...value.replayArguments,parentReport:value.report}}
 /* derived-runs:start */
 function derivedRunsUrl(report){return '/apps/sim/runs?report='+encodeURIComponent(report)+'&derived=1'}
+function activeTaskUrl(id){return '/apps/sim/runs?view=runs&task='+encodeURIComponent(id)}
+function drawActiveFamily(state){
+ const panel=state.element;panel.replaceChildren(node('h3','Active runs'));
+ for(const child of state.items.values()){
+  const activity=human(child.status);
+  const type=nativePointId(child.forkPoint)?'Fork · parent tick '+child.forkTick:'Rerun';
+  const point=nativePointId(child.nativePoint);
+  const measured=Number.isSafeInteger(child.tick)&&child.tick>=0&&point;
+  const row=node('p',type+' · '+activity+(measured?' · tick '+child.tick+' · '+point:''));
+  row.append(document.createTextNode(' '),link('Open live run ↗',activeTaskUrl(child.task)));panel.append(row);
+ }
+ if(state.error)panel.append(node('p','Active runs could not be checked for this report.','source-note'));
+ else if(state.checked&&!state.items.size)panel.append(node('p',state.cursor?'No matching active runs on this Task page.':'No matching active runs on the checked Task pages.','source-note'));
+ const button=node('button',state.busy?'Checking Tasks…':state.cursor?'Check earlier Task page':state.checked?'Refresh active runs':'Check active runs','link');
+ button.disabled=state.busy;button.onclick=()=>loadActiveFamily(state);panel.append(button);
+}
+async function loadActiveFamily(state){
+ if(state!==activeFamily||selected?.report!==state.report||state.busy)return;
+ if(!state.cursor)state.items.clear();
+ state.busy=true;state.error=false;drawActiveFamily(state);
+ try{
+  const page=await tool('list_active_children',{parentReport:state.report,cursor:state.cursor});
+  if(closed||state!==activeFamily||selected?.report!==state.report)return;
+  for(const child of page.children)
+   if(uuidPattern.test(child.task)&&typeof child.status==='string')state.items.set(child.task,child);
+  state.cursor=page.nextCursor;state.checked=true;
+ }catch{
+  if(state===activeFamily){state.items.clear();state.cursor=null;state.error=true;}
+ }finally{if(state===activeFamily&&selected?.report===state.report){state.busy=false;drawActiveFamily(state)}}
+}
+function nexusFamily(value){
+ const panel=node('section');
+ panel.append(node('h2','Run family'));
+ if(activeFamily?.report!==value.report)activeFamily={report:value.report,items:new Map(),cursor:null};
+ activeFamily.element=node('section');drawActiveFamily(activeFamily);
+ panel.append(activeFamily.element,derivedRuns(value));return panel;
+}
 function findDerivedRuns(value){
  if(fullReview){openLink(derivedRunsUrl(value.report));return}
  const state=derivedState;if(state?.report!==value.report)return;
@@ -1638,13 +1684,14 @@ async function loadDerivedRuns(state){
   if(closed||state!==derivedState||selected?.report!==state.report)return;
   for(const item of page.reports){state.items.set(item.report,item);rows.set(item.report,item)}
   state.cursor=page.nextCursor;state.loaded=true;state.lastMatches=page.reports.length;
- }catch{if(state===derivedState)state.error=true}
+ }catch{if(state===derivedState){state.error=true;if(state.nexus){state.items.clear();state.cursor=null;}}}
  finally{if(state===derivedState){state.busy=false;drawDerivedRuns(state)}}
 }
 function derivedRuns(value){
  const panel=node('section',undefined,'derived-runs');
  if(fullReview){panel.append(link('Find derived runs',derivedRunsUrl(value.report)));return panel}
  if(derivedState?.report!==value.report)derivedState={report:value.report,cursor:null,items:new Map(),loaded:false,busy:false,error:false};
+ derivedState.nexus=value.document?.backend==='nexus';
  derivedState.element=panel;drawDerivedRuns(derivedState);
  if(requestedDerivedReport===value.report&&!derivedState.loaded&&!derivedState.busy){
   requestedDerivedReport=null;const state=derivedState;queueMicrotask(()=>loadDerivedRuns(state));
@@ -1789,6 +1836,7 @@ function renderNexus(value){
  }
  updateNexusTimeline(value,history);
  if(fullReview)return;
+ root.append(nexusFamily(value));
  if(!nexusRecordingLink(value)){
   root.append(node('p','A pose recording is not available to this account.','muted'));return;
  }
@@ -2181,23 +2229,139 @@ function nativeSelection(history,event){
 }
 /* single-recording-selection:end */
 
+function liveTaskMetadata(value,id){
+ const meta=value?._meta?.['ai.veoveo/sim-live'];
+ return value?.taskId===id&&meta?.uri==='sim://runs/'+id+'/observations'?meta:null;
+}
+function closeLiveMoves(){
+ if(liveMoveState?.offers)window.SimNativeHistory.close(liveMoveState.offers);
+ liveMoveState=null;
+ const panel=$('live-moves-panel');panel.hidden=true;panel.replaceChildren();
+}
+function clearNexusTask(){
+ clearTimeout(pollTimer);currentTask=null;closeLiveMoves();$('task').hidden=true;
+ $('task-detail').textContent='';$('task-native').hidden=true;$('live-moves').hidden=true;
+ $('earth-live').hidden=true;$('task-parent').hidden=true;$('cancel').hidden=true;updateNexusLaunch();
+}
+function selectNexusTask(id){
+ requestedNexusTask=id;requestedProjects=false;pushedReport=null;requestedSource=null;pushedScenario=null;
+ nativeEntry=null;nativeInput=null;requestedPoint=null;requestedTrial=null;acceptScenarioResult=false;
+ if(initialized){projects?.mode(false);void openNexusTask(id);}
+}
+async function openNexusTask(id){
+ const generation=++openGeneration;
+ clearNexusTask();selected=null;assets=null;activeFamily=null;derivedState=null;render();
+ $('error').textContent='';
+ try{
+  const value=await request('tasks/get',{taskId:id});
+  if(closed||generation!==openGeneration||requestedNexusTask!==id)return;
+  if(!liveTaskMetadata(value,id))throw Error('unavailable');
+  requestedNexusTask=null;
+  if(['working','input_required'].includes(value.status)){
+   currentTask={id,nexus:true};updateNexusLaunch();taskView(value);schedule(value.pollIntervalMs);
+  }else{
+   taskView(value);
+   const report=resultReport(value.result);
+   if(report)await open(report);
+  }
+ }catch{
+  if(generation===openGeneration&&requestedNexusTask===id){
+   requestedNexusTask=null;clearNexusTask();error('The selected simulation Task is unavailable.');
+  }
+ }
+}
+function inspectLiveMoves(task,set,notice=''){
+ if(currentTask!==task||!task?.liveMeta?.moves)return;
+ if(!liveMoveState||liveMoveState.task!==task){
+  const panel=$('live-moves-panel'),status=node('p'),offers=node('div');
+  liveMoveState={task,panel,status,offers,commands:new Map()};
+ }
+ return loadLiveMoves(liveMoveState,set,notice);
+}
+async function loadLiveMoves(state,set,notice){
+ const {task,panel,status,offers}=state,query=Symbol();
+ state.canApply=task.liveMeta?.canApply;
+ const active=()=>!closed&&currentTask===task&&liveMoveState===state&&state.query===query;
+ state.query=query;
+ window.SimNativeHistory.close(offers);
+ status.textContent=notice||'Reading live candidate sets…';panel.hidden=false;
+ panel.replaceChildren(node('h3','Live moves'),status,offers);
+ try{
+  const view=await tool('inspect_moves',{run:task.id,...(set?{set}:{})});
+  if(!active())return;
+  if(!nativePointId(view.point)||!Array.isArray(view.sets)||!view.sets.includes(view.set)||!Array.isArray(view.moves))
+   throw Error('The running simulation returned no current native candidate set.');
+  status.textContent=(notice?notice+' ':'')+'Native point '+view.point;
+  const label=node('label','Candidate set '),select=node('select');
+  for(const name of view.sets){const option=node('option',name);option.value=name;select.append(option);}
+  select.value=view.set;select.onchange=()=>loadLiveMoves(state,select.value,'');label.append(select);
+  const refresh=node('button','Refresh moves','link');refresh.onclick=()=>loadLiveMoves(state,view.set,'');
+  panel.replaceChildren(node('h3','Live moves'),status,label,refresh,offers);
+  const canApply=task.liveMeta?.canApply===true;
+  window.SimNativeHistory.showMoves(offers,view.moves,async program=>{
+   if(!active()||task.liveMeta?.canApply!==true)return;
+   const key=JSON.stringify([view.point,view.set,program]);
+   if(!state.commands.has(key))state.commands.set(key,crypto.randomUUID());
+   const input={run:task.id,point:view.point,set:view.set,program,commandId:state.commands.get(key)};
+   try{
+    const reply=await tool('apply_move',input);
+    if(!active())return;
+    if(!Object.entries(input).every(([key,value])=>reply.request?.[key]===value)
+     ||!nativePointId(reply.point)||!Number.isSafeInteger(reply.effectiveTick)||reply.effectiveTick<0)
+      throw Error('invalid acknowledgement');
+    await loadLiveMoves(state,view.set,'Applied at tick '+reply.effectiveTick+'.');
+   }catch{
+    if(active())await loadLiveMoves(state,view.set,'Move was refused or its acknowledgement was unavailable. Review the current native point before applying again.');
+   }
+  },{label:'Apply',canApply});
+ }catch{if(active())status.textContent=notice?notice+' The current candidate set is unavailable.':'The current candidate set is unavailable.';}
+}
 function taskView(t){
  $('task').hidden=false;$('task-status').textContent=human(t.status);$('task-detail').textContent=JSON.stringify(t,null,2);$('cancel').hidden=!currentTask;
  const live=nexusLiveLink(t),button=$('earth-live');button.hidden=!live;button.onclick=live?()=>openLink(live):null;
+ const active=['working','input_required'].includes(t.status);
+ const meta=active?liveTaskMetadata(t,currentTask?.id):null;
+ const measured=nativePointId(meta?.point)&&Number.isSafeInteger(meta?.lastTick)&&meta.lastTick>=0;
+ const native=$('task-native');native.hidden=!measured;native.textContent=measured?'Observed tick '+meta.lastTick+' · native point '+meta.point:'';
+ if(currentTask){currentTask.liveMeta=meta;if(meta)currentTask.nexus=true;}
+ const parent=currentTask?.parent,back=$('task-parent');
+ back.hidden=!parent;back.onclick=parent?()=>selectReport(parent):null;
+ const show=$('live-moves');show.hidden=meta?.moves!==true;show.onclick=show.hidden?null:()=>inspectLiveMoves(currentTask);
+ if(show.hidden||(liveMoveState&&liveMoveState.canApply!==meta.canApply))closeLiveMoves();
 }
 async function runAgain(args){
  if(typeof args?.scenario==='string'&&!args.scenario.endsWith('.rhai')){error('This run retains an older definition. Open its original pinned source; this release launches authored Rhai definitions.');return}
  if(currentTask||startingTask)return;
+ const generation=openGeneration;
  startingTask=true;updateNexusLaunch();$('error').textContent='';
  try{
   const value=await request('tools/call',{name:'run',arguments:args});
+  if(closed||generation!==openGeneration)return;
   if(value.resultType!=='task')throw Error(value.content?.find(x=>x.text)?.text||'The simulation did not start as a Task');
   if(nexusParentReport&&nexusParentReport===args.parentReport)setNexusParent(null);
-  currentTask={id:value.taskId};taskView(value);render();schedule(value.pollIntervalMs);
- }catch(e){error(e)}finally{startingTask=false;updateNexusLaunch()}
+  const nexus=typeof args.scenarioUrl==='string'||selected?.document?.backend==='nexus'&&args.parentReport===selected.report;
+  currentTask={id:value.taskId,nexus,parent:nexus?args.parentReport:null};taskView(value);render();schedule(value.pollIntervalMs);
+ }catch(e){if(generation===openGeneration&&!closed)error(e)}finally{startingTask=false;updateNexusLaunch()}
 }
 function schedule(ms){clearTimeout(pollTimer);if(currentTask&&!closed)pollTimer=setTimeout(poll,Math.min(10000,Math.max(500,Number(ms)||1000)))}
-async function poll(){const task=currentTask;if(!task||closed)return;try{const value=await request('tasks/get',{taskId:task.id});if(currentTask!==task)return;taskView(value);if(['working','input_required'].includes(value.status)){schedule(value.pollIntervalMs);return}currentTask=null;$('cancel').hidden=true;updateNexusLaunch();render();await listing();const report=resultReport(value.result);if(report)await open(report)}catch(e){error(e)}}
+async function poll(){
+ const task=currentTask,generation=openGeneration;
+ if(!task||closed)return;
+ try{
+  const value=await request('tasks/get',{taskId:task.id});
+  if(currentTask!==task||closed)return;
+  if(task.nexus&&!liveTaskMetadata(value,task.id))throw Error('Task unavailable');
+  taskView(value);
+  if(['working','input_required'].includes(value.status)){schedule(value.pollIntervalMs);return}
+  currentTask=null;$('cancel').hidden=true;$('task-parent').hidden=true;updateNexusLaunch();render();
+  await listing();
+  if(closed||generation!==openGeneration||currentTask)return;
+  const report=resultReport(value.result);if(report)await open(report);
+ }catch(e){
+  if(currentTask===task&&task.nexus){clearNexusTask();error('The selected simulation Task is unavailable.');}
+  else if(currentTask===task)error(e);
+ }
+}
 /* SIM_COMPARISON_CODE */
 /* cancelled-retention:start */
 function retentionPending(error){return error?.data?.reason==='simulation_retention_pending'}
@@ -2441,8 +2605,8 @@ function projectBrowser() {
  }
  projectSelect.onchange = () => {acceptScenarioResult=false;branches(projectSelect.value)};
  branchSelect.onchange = () => {acceptScenarioResult=false;selectBranch(branchSelect.value)};
- $('view-projects').onclick = () => {acceptScenarioResult=false;requestedProjects=true;mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(!state.repositories.length)repositories();};
- $('view-runs').onclick = () => {requestedProjects=false;acceptScenarioResult=false;requestedSource=null;pushedScenario=null;++state.query;mode(false);if(!selected)listing(false,true);};
+ $('view-projects').onclick = () => {if(currentTask?.nexus)clearNexusTask();acceptScenarioResult=false;requestedProjects=true;mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(!state.repositories.length)repositories();};
+ $('view-runs').onclick = () => {if(currentTask?.nexus)clearNexusTask();requestedProjects=false;acceptScenarioResult=false;requestedSource=null;pushedScenario=null;++state.query;mode(false);if(!selected)listing(false,true);};
  return {state,mode,repositories,branches,selectBranch,inspect,accept,failed,refreshRelated};
 }
 /* project-browser:end */
@@ -2467,7 +2631,7 @@ $('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(
 if(!fullReview){comparisonButton=node('button','Compare selected runs (0/2)','comparison-start');comparisonButton.disabled=true;comparisonButton.onclick=openComparison;document.querySelector('.sidebar').append(comparisonButton)}
 if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to runs');back.onclick=()=>location.assign(new URL(runsWorkspaceUrl(),fullReview.hubOrigin).href);document.querySelector('.app-nav').append(back)}
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.body.scrollHeight})).observe(document.body);
-(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedSource)openSourceEntry();else if(requestedProjects){projects.mode(true);projects.repositories();}const initialSelectionGeneration=openGeneration;await listing(false,!requestedSource&&!requestedProjects);if(pushedReport&&openGeneration===initialSelectionGeneration)await open(pushedReport,nativeEntry)}catch(e){error(e)}})();
+(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedNexusTask){void listing(false,false);await openNexusTask(requestedNexusTask);return;}if(requestedSource)openSourceEntry();else if(requestedProjects){projects.mode(true);projects.repositories();}const initialSelectionGeneration=openGeneration;await listing(false,!requestedSource&&!requestedProjects);if(pushedReport&&openGeneration===initialSelectionGeneration)await open(pushedReport,nativeEntry)}catch(e){error(e)}})();
 })();
 </script>
 </body>

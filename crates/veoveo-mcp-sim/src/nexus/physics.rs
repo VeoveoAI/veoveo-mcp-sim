@@ -616,6 +616,7 @@ impl Simulation {
         let applied = pending
             .map(|pending| self.ledger.apply_move(pending.request, self.tick, reroute))
             .transpose()?;
+        let deliveries_before = self.recording.deliveries.len();
         let poses = pollster::block_on(self.state.read_rigid_body_poses(&self.backend));
         let links = if self
             .vehicles
@@ -661,6 +662,9 @@ impl Simulation {
         if let Some(receipt) = script {
             self.script_reroutes += 1;
             self.recording.reroutes.push(receipt);
+        }
+        if applied.is_some() || self.recording.deliveries.len() != deliveries_before {
+            self.recording.native_head = self.ledger.head()?;
         }
         self.publish(&self.recording.reroutes[start..]);
         if let Some((receipt, reply)) = caller {
@@ -819,6 +823,10 @@ impl Simulation {
                 .expect("initial physics frame")
                 .clone(),
             reroutes,
+            Some(super::live::NativeObservation {
+                point: self.recording.native_head,
+                moves: self.economics.is_some() && !self.recording.route_ancestors.is_empty(),
+            }),
         );
     }
 }

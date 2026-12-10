@@ -218,13 +218,26 @@ impl DurableTaskService for SimTasks {
                 let uri = LiveResource::Observations(snapshot.task_id)
                     .to_uri()
                     .map_err(internal)?;
+                let mut live = serde_json::json!({"uri":uri});
+                if !snapshot.is_terminal()
+                    && let Some((tick, native)) = self.work.live.current_native(snapshot.task_id)
+                {
+                    live["lastTick"] = serde_json::json!(tick);
+                    live["point"] =
+                        serde_json::json!(axionomy_studio_api::PointId::from(native.point));
+                    if native.moves && snapshot.status != veoveo_task::TaskStatus::CancelRequested {
+                        live["moves"] = serde_json::json!(true);
+                        live["canApply"] = serde_json::json!(
+                            caller
+                                .identity
+                                .grants(&crate::api::SimPermission::RunsControl.name())
+                        );
+                    }
+                }
                 result
                     .meta
                     .get_or_insert_with(rmcp::model::MetaObject::new)
-                    .insert(
-                        LIVE_RESOURCE_META.to_owned(),
-                        serde_json::json!({"uri":uri}),
-                    );
+                    .insert(LIVE_RESOURCE_META.to_owned(), live);
             }
             Ok(result)
         }

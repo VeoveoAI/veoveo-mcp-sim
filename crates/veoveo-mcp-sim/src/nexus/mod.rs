@@ -2,6 +2,7 @@
 mod assembly;
 pub(crate) mod compare;
 pub(crate) mod economy;
+pub(crate) mod family;
 mod fetch;
 mod fork;
 mod ledger;

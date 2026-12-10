@@ -15,6 +15,7 @@ const dashboard = () => ({
 const node = (tag, text) => ({ tag, text, setAttribute() {}, ...dashboard() });
 const timeline = {
   activeHistory: null,
+  nexusFamily: () => node('section'),
   historyFor: () => ({ status: node('p'), element: node('div') }),
   updateNexusTimeline() {},
 };

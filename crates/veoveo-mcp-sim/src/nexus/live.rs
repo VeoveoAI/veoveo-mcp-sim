@@ -1,9 +1,11 @@
 //! Run-owned observations and command inboxes, exposed only after native Task admission.
 use super::economy::{AppliedMove, ApplyMove, InspectForkMoves, InspectMoves, MoveList};
+use super::family;
 use crate::{
     api::{SimPermission, live::*},
     work::RUN,
 };
+use axionomy_store::Point;
 use rmcp::{ErrorData, RoleServer, service::RequestContext};
 use std::{
     collections::{BTreeMap, VecDeque, btree_map::Entry},
@@ -42,6 +44,13 @@ struct Window {
     vehicles: Vec<ObservedVehicle>,
     anchor: Option<GeographicAnchor>,
     routes: Vec<ObservedRoute>,
+    native: Option<NativeObservation>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct NativeObservation {
+    pub point: Point,
+    pub moves: bool,
 }
 
 impl Window {
@@ -123,6 +132,12 @@ impl LiveRuns {
         self.active.lock().expect("live runs").get(&run).cloned()
     }
 
+    pub(crate) fn current_native(&self, run: TaskId) -> Option<(u32, NativeObservation)> {
+        let active = self.active(run)?;
+        let window = active.window.lock().expect("live observation window");
+        Some((window.frames.back()?.tick, window.native?))
+    }
+
     pub(super) async fn enqueue(
         &self,
         request: RerouteVehicle,
@@ -191,6 +206,7 @@ impl RunLease {
         vehicles: Vec<ObservedVehicle>,
         frame: ObservationFrame,
         reroutes: &[AppliedReroute],
+        native: Option<NativeObservation>,
     ) {
         let mut window = self.window.lock().expect("live observation window");
         if window.frames.is_empty() {
@@ -211,6 +227,7 @@ impl RunLease {
             }));
         window.anchor = anchor;
         window.vehicles = vehicles;
+        window.native = native;
         window.push(frame);
         drop(window);
         self.runs.changed(self.run);
@@ -349,6 +366,34 @@ impl LiveRoutes {
         .map_err(|error| ErrorData::invalid_params(error.to_string(), None))
     }
 
+    pub(crate) async fn active_children(
+        &self,
+        request: family::Request,
+        http: reqwest::Client,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<family::Listing, ErrorData> {
+        let owner = task_owner(&hub_identity(context)?)?;
+        let caller = context.client()?;
+        let artifacts = veoveo_mcp_artifact::client::ArtifactClient::new(caller, http);
+        let report = crate::runs::inspect_report(request.parent_report, &artifacts)
+            .await
+            .map_err(|_| refused("the selected parent report could not be read"))?;
+        if report.document["backend"] != "nexus" {
+            return Err(refused("the selected parent has no Nexus task family"));
+        }
+        family::active(
+            &self.runtime,
+            &owner,
+            &self.runs,
+            crate::relationships::ParentRun {
+                artifact: report.report,
+                sha256: report.sha256,
+            },
+            request.cursor.as_deref(),
+        )
+        .await
+    }
+
     pub(crate) async fn apply_move(
         &self,
         request: ApplyMove,
@@ -412,6 +457,7 @@ mod tests {
                 part_poses: Vec::new(),
             },
             &[],
+            None,
         );
         assert_eq!(runs.window_ticks(run), Some((0, 0)));
         let submission = runs.enqueue(RerouteVehicle {
@@ -436,6 +482,37 @@ mod tests {
     }
 
     #[test]
+    fn a_task_observes_only_its_own_published_native_point_and_tick() {
+        let runs = Arc::new(LiveRuns::default());
+        let first = TaskId::new();
+        let first_lease = runs.start(first).unwrap();
+        let second = TaskId::new();
+        let _second_lease = runs.start(second).unwrap();
+        let store = axionomy_store::Store::memory().unwrap();
+        let point = Point {
+            run: store.mint_run(),
+            step: 2,
+        };
+        first_lease.publish(
+            None,
+            Vec::new(),
+            ObservationFrame {
+                tick: 42,
+                poses: Vec::new(),
+                part_poses: Vec::new(),
+            },
+            &[],
+            Some(NativeObservation { point, moves: true }),
+        );
+        let (tick, measured) = runs.current_native(first).unwrap();
+        assert_eq!((tick, measured.point), (42, point));
+        assert!(measured.moves);
+        assert!(runs.current_native(second).is_none());
+        drop(first_lease);
+        assert!(runs.current_native(first).is_none());
+    }
+
+    #[test]
     fn live_window_names_the_earliest_and_latest_held_tick_after_eviction() {
         let runs = Arc::new(LiveRuns::default());
         let run = TaskId::new();
@@ -450,6 +527,7 @@ mod tests {
                     part_poses: Vec::new(),
                 },
                 &[],
+                None,
             );
         }
         assert_eq!(runs.window_ticks(run), Some((80, 199)));

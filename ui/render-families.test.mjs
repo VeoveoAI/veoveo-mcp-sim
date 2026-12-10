@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusTimeline = null, nexusReportId = null, nexusRecording = null, refuseFirstRerun = false } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusTimeline = null, nexusReportId = null, nexusRecording = null, refuseFirstRerun = false, liveFamily = null } = {}) {
   const heldTimelineReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
@@ -173,12 +173,12 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   if(modelThumbnail)assets.selection.thumbnailDataUri=modelThumbnail;
   if(modelIdentity){assets.selection.robot={...assets.selection.robot,...modelIdentity};if(assets.participants)for(const role of ['red','blue'])assets.participants[role].robot={...assets.participants[role].robot,...modelIdentity};}
   const body = new Element('body'), ids = new Map();
-  for (const id of ['nexus-launch','nexus-url','nexus-start','nexus-rerun-context','nexus-new-run','earth-live','refresh','library','error','task','cancel','task-status','retention-status','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
+  for (const id of ['nexus-launch','nexus-url','nexus-start','nexus-rerun-context','nexus-new-run','earth-live','refresh','library','error','task','cancel','task-status','task-parent','task-native','live-moves','live-moves-panel','retention-status','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
   ids.get('nexus-launch').dataset.nexusOrigin=nexusOrigin;
   const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection'].includes(n.id)));
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
   const document = { body,getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
-  const projectCalls=[];
+  const projectCalls=[],heldTaskReads=[];
   const heldProjectLists=[];
   const heldModelReads=[];
   const heldListingReads=[];
@@ -191,7 +191,15 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     if(message.method==='tasks/cancel'){
      nativeCalls.push(message);if(cancelPermanent||cancelPending-->0){queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,error:{code:-32603,message:cancelPermanent?'Current owner refused':'retention pending',data:cancelPermanent?{}:{reason:'simulation_retention_pending'}}}}));return;}respond({});return;
     }
-    if(message.method==='tasks/get'){nativeCalls.push(message);respond({status:'cancelled',statusMessage:'exact Artifact name: simulation-019a5b30-0000-7000-8000-000000000001-report.json'});return;}
+    if(message.method==='tasks/get'){nativeCalls.push(message);
+     if(liveFamily){
+      const chosen=liveFamily.tasks?.[message.params.taskId]??(liveFamily.task?.taskId===message.params.taskId?liveFamily.task:null);
+      if(chosen&&liveFamily.holdTaskReads)heldTaskReads.push(()=>respond(chosen));
+      else if(chosen)respond(chosen);
+      else queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,error:{code:-32602,message:'private Task'}}}));
+      return;
+     }
+     respond({status:'cancelled',statusMessage:'exact Artifact name: simulation-019a5b30-0000-7000-8000-000000000001-report.json'});return;}
     if(message.method!=='tools/call'){if(message.method==='ui/open-link')nativeCalls.push(message);respond({});return;}
     const {name}=message.params;calls.push(name);readRequests.push({name,args:message.params.arguments});let value;
     if(name==='list_projects'){
@@ -217,10 +225,16 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
      if(message.params.arguments.tick!==undefined){respond({isError:true,content:[{text:'the retained comparison is unavailable or not readable'}]});return;}
      respond({structuredContent:nexusTimeline.comparison,content:[]});return;
     }
+    if(name==='list_active_children'){respond({structuredContent:liveFamily.active,content:[]});return;}
+    if(name==='inspect_moves'){respond({structuredContent:liveFamily.offers,content:[]});return;}
+    if(name==='apply_move'){
+     if(message.params.arguments.point!==liveFamily.offers.point){respond({isError:true,content:[{text:'native head advanced'}]});return;}
+     respond({structuredContent:{request:message.params.arguments,point:liveFamily.appliedPoint,effectiveTick:52},content:[]});return;
+    }
     if(name==='inspect_fork_moves'){respond({structuredContent:nexusTimeline.moveOffers,content:[]});return;}
     if(name==='run'){nativeCalls.push(message);if(refuseFirstRerun){
      refuseFirstRerun=false;respond({isError:true,content:[{text:'The original Task source is unavailable; supply a fresh scenario URL'}]});return;
-    }respond({resultType:'task',taskId:'current-owner-opaque-task',pollIntervalMs:500});return;}
+    }respond({resultType:'task',taskId:liveFamily?.launchIds?.shift()??'current-owner-opaque-task',pollIntervalMs:liveFamily?.launchDelay??500});return;}
     if(name==='list_runs'&&message.params.arguments.model){
      if(deniedModel){respond({isError:true,content:[{text:'private source/provider details'}]});return;}
      const page=modelPages?.[message.params.arguments.cursor||'initial']??{reports:[],nextCursor:null};
@@ -250,7 +264,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
       const response={ok:!deniedNativeAssets,json:async()=>({...assets,report:report.report,trial:family==='game'?trial:null})};
       if(holdNativeAssets)return new Promise(resolve=>heldNativeAssetReads.push(()=>resolve(response)));
       return response;
-    },queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report'+(locationPoint?'?point='+encodeURIComponent(locationPoint):''),assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{showMoves(_element,offers,apply){moveOffers.push({offers,apply})},close(element){nativeSelections.delete(element)},show:(element,data,_next,onSelect)=>{selectedHistories.push(data);nativeSelections.set(element,{step:data.focusStep??0});historySelectionCallbacks.push(onSelect)},choose(element,step){nativeChoices.push({element,step});const selection=nativeSelections.get(element);if(selection)selection.step=step}}} });
+    },queueMicrotask,setTimeout:taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report'+(locationPoint?'?point='+encodeURIComponent(locationPoint):''),assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{showMoves(_element,offers,apply,options){moveOffers.push({offers,apply,options})},close(element){nativeSelections.delete(element)},show:(element,data,_next,onSelect)=>{selectedHistories.push(data);nativeSelections.set(element,{step:data.focusStep??0});historySelectionCallbacks.push(onSelect)},choose(element,step){nativeChoices.push({element,step});const selection=nativeSelections.get(element);if(selection)selection.step=step}}} });
   vm.runInContext(script,context);
   // Most rendering cases request Recent runs explicitly; bare-entry cases
   // exercise the production Projects default without that host input.
@@ -258,7 +272,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
    messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{view:'runs'}}}});
   }
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report,...(canonicalReview?{}:{view:'runs'})}}}});
-  return {ids,body,calls,moveOffers,nativeChoices,assetFetches,releaseNativeAssets:()=>heldNativeAssetReads.splice(0).forEach(reply=>reply()),currentNativeStep:element=>nativeSelections.get(element)?.step,currentNativeSteps:()=>[...nativeSelections.values()].map(selection=>selection.step),releaseTimelineReads:()=>heldTimelineReads.splice(0).forEach(reply=>reply()),denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
+  return {ids,body,calls,moveOffers,releaseTaskReads:()=>heldTaskReads.splice(0).forEach(reply=>reply()),nativeChoices,assetFetches,releaseNativeAssets:()=>heldNativeAssetReads.splice(0).forEach(reply=>reply()),currentNativeStep:element=>nativeSelections.get(element)?.step,currentNativeSteps:()=>[...nativeSelections.values()].map(selection=>selection.step),releaseTimelineReads:()=>heldTimelineReads.splice(0).forEach(reply=>reply()),denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -2148,4 +2162,85 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
  assert.equal(find('Replay parent at tick 18 ↗'),undefined);
  assert.match(panel.textContent,/the retained comparison is unavailable or not readable/);
  assert.match(panel.textContent,/Timeline/);
+});
+
+test('the parent reopens an owned live child and applies to its refreshed native point',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',taskId='019a5b30-0000-7000-8000-000000000003';
+ const rerun='019a5b30-0000-7000-8000-000000000004';
+ const root='run-'+'a'.repeat(32)+':0',head='run-'+'a'.repeat(32)+':1',later='run-'+'b'.repeat(32)+':2';
+ const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],nexusDeliveries:[{entity:'first',tick:20,point:head}],document:{frames:[{}]}};
+ const liveFamily={active:{children:[{task:taskId,status:'running',tick:48,nativePoint:head,forkPoint:root,forkTick:0},{task:rerun,status:'queued'}]},
+  task:{taskId,status:'working',pollIntervalMs:100000,_meta:{'ai.veoveo/sim-live':{uri:'sim://runs/'+taskId+'/observations',lastTick:48,point:head,moves:true,canApply:true}}},
+  offers:{point:head,set:'choices',sets:['choices'],moves:[{candidate:{program:'exchange'}}]},appliedPoint:later};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,liveFamily});
+ await settle();
+ const find=text=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent===text);
+ await find('Check active runs').onclick();
+ assert.match(app.ids.get('inspection').textContent,/Fork · parent tick 0 · Running · tick 48/);
+ assert.match(app.ids.get('inspection').textContent,/Rerun · Queued/);
+ await find('Open live run ↗').onclick();
+ assert.equal(app.nativeCalls.at(-1).params.url,'/apps/sim/runs?view=runs&task='+taskId);
+ const open=id=>app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',task:id}});
+ open(taskId);await settle();
+ assert.match(app.ids.get('task-native').textContent,/Observed tick 48/);
+ assert.equal(app.ids.get('live-moves').hidden,false);
+ await app.ids.get('live-moves').onclick();
+ liveFamily.offers={...liveFamily.offers,point:later};
+ await app.moveOffers.at(-1).apply('exchange');
+ const panel=app.ids.get('live-moves-panel');
+ assert.match(panel.textContent,/Move was refused/);
+ assert.ok(panel.textContent.includes(later));
+ assert.equal(app.readRequests.filter(call=>call.name==='apply_move').length,1);
+ await app.moveOffers.at(-1).apply('exchange');
+ assert.match(panel.textContent,/Applied at tick 52/);
+ assert.deepEqual(app.readRequests.filter(call=>call.name==='apply_move').map(call=>call.args.point),[head,later]);
+ assert.ok(!app.calls.includes('run'));
+ open(rerun);await settle();
+ assert.equal(app.ids.get('task').hidden,true);
+ assert.equal(panel.hidden,true);
+ assert.equal(app.ids.get('task-detail').textContent,'');
+ assert.equal(app.ids.get('error').textContent,'The selected simulation Task is unavailable.');
+ app.sendNotification('ui/resource-teardown',{});
+});
+
+test('live candidates stay readable without control and the App never sends Apply',async()=>{
+ const taskId='019a5b30-0000-7000-8000-000000000003',point='run-'+'a'.repeat(32)+':1';
+ const liveFamily={task:{taskId,status:'working',_meta:{'ai.veoveo/sim-live':{uri:'sim://runs/'+taskId+'/observations',lastTick:48,point,moves:true,canApply:false}}},
+  offers:{point,set:'choices',sets:['choices'],moves:[{candidate:{program:'exchange'}}]}};
+ const app=fixture('motion',{ownOrigin:false,liveFamily,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:taskId}}}]});
+ await settle();
+ await app.ids.get('live-moves').onclick();
+ assert.equal(app.moveOffers.at(-1).options.canApply,false);
+ await app.moveOffers.at(-1).apply('exchange');
+ assert.ok(!app.calls.includes('apply_move'));
+ app.sendNotification('ui/resource-teardown',{});
+});
+
+test('returning to the parent can launch a second child while the first keeps running',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',a='019a5b30-0000-7000-8000-000000000005',b='019a5b30-0000-7000-8000-000000000006';
+ const root='run-'+'a'.repeat(32)+':0',head='run-'+'a'.repeat(32)+':1';
+ const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],continuationId:'ab'.repeat(32),
+  nexusDeliveries:[{entity:'first',tick:20,point:head}],document:{frames:[{}]}};
+ const task=(id,tick)=>({taskId:id,status:'working',pollIntervalMs:500,_meta:{'ai.veoveo/sim-live':{uri:'sim://runs/'+id+'/observations',lastTick:tick,point:head}}});
+ const liveFamily={launchIds:[a,b],launchDelay:1000,holdTaskReads:true,tasks:{[a]:task(a,48),[b]:task(b,2)}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusRecording:'019a5b30-0000-7000-8000-000000000002',taskTiming:true,nexusOrigin:'https://hub.example',liveFamily});
+ const find=text=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent===text);
+ await settle();
+ await find('Run again').onclick();await settle();
+ assert.ok(app.nativeCalls.some(call=>call.method==='tasks/get'&&call.params.taskId===a));
+ assert.equal(app.ids.get('task-parent').hidden,false);
+ app.ids.get('task-parent').onclick();await settle();
+ assert.equal(app.ids.get('task').hidden,true);
+ app.chooseNative(app.selectedHistories.length-1,{point:head,step:1});
+ assert.equal(find('Fork at this point').hidden,false);
+ await find('Fork at this point').onclick();await settle();
+ assert.deepEqual(app.nativeCalls.filter(call=>call.params.name==='run').map(call=>call.params.arguments.parentReport),[report,report]);
+ assert.equal(app.nativeCalls.filter(call=>call.params.name==='run').at(-1).params.arguments.forkPoint,head);
+ assert.ok(app.nativeCalls.some(call=>call.method==='tasks/get'&&call.params.taskId===b));
+ app.releaseTaskReads();await settle();
+ assert.match(app.ids.get('task-native').textContent,/Observed tick 2 ·/);
+ assert.ok(!app.nativeCalls.some(call=>call.method==='tasks/cancel'));
+ const detail=JSON.parse(app.ids.get('task-detail').textContent);
+ assert.equal(detail.taskId,b);
+ app.sendNotification('ui/resource-teardown',{});
 });
