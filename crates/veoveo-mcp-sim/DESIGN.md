@@ -355,9 +355,11 @@ functions from Rhai, entry points, phase-specific effects and the validation
 tool. `validate_scenario_script` compiles bounded supplied text and checks
 the `scenario` and `delivered` function arities without executing any script,
 reading a URL or allocating a world. The delivery callback's result type is
-checked by normal admission. Implicit module loading is unavailable. The
-optional tool `_meta` link awaits a generic SDK route hook. In this release
-the tool description names the ordinary resource.
+checked by normal admission. Implicit module loading is unavailable.
+The Nexus `run` descriptor links to the context in `tools/list` through
+`_meta["ai.veoveo/rhai"].resourceUri`. Discovery includes the link when
+the caller has both run and context-read permission. The same resource
+through `resources/read` still requires simulation read permission.
 
 ### Published vehicle-package skills
 

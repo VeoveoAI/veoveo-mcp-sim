@@ -75,6 +75,7 @@ veoveo-skills = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+veoveo-hub-sdk = { workspace = true, features = ["testing"] }
 
 [[test]]
 name = "mission"
