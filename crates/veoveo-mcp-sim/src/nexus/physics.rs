@@ -551,6 +551,8 @@ impl Simulation {
                 start_xz_m: vehicle.rover.start_xz_m,
                 destination_xz_m: vehicle.rover.destination_xz_m,
                 delivered_tick: vehicle.delivered_tick,
+                parts: Vec::new(),
+                delivery_link: None,
             })
             .collect();
         live.publish(
@@ -652,6 +654,7 @@ fn frame(tick: u32, vehicles: &[Vehicle]) -> ObservationFrame {
     ObservationFrame {
         tick,
         poses: vehicles.iter().map(observe).collect(),
+        part_poses: Vec::new(),
     }
 }
 
