@@ -8,15 +8,16 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log \
     && groupadd --gid 10001 sandbox \
     && useradd --create-home --uid 10001 --gid 10001 --shell /bin/bash sandbox \
-    && mkdir -p /sandbox /var/cache/veoveo \
-    && chown -R sandbox:sandbox /sandbox /var/cache/veoveo /usr/local/rustup /usr/local/cargo
+    && mkdir -p /sandbox /usr/local/share/veoveo \
+    && chown -R sandbox:sandbox /sandbox /usr/local/share/veoveo /usr/local/rustup /usr/local/cargo
 
-# Keep the compiler cache on the image filesystem and outside the checkout mount.
-ENV XDG_CACHE_HOME=/var/cache/veoveo \
+# The factory's read-only /usr admits the compiler prepared in the image.
+ENV XDG_CACHE_HOME=/usr/local/share/veoveo \
     NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=all
 USER sandbox
 COPY --chown=sandbox:sandbox install-nexus-toolchain.sh /tmp/install-nexus-toolchain.sh
-RUN sh /tmp/install-nexus-toolchain.sh \
+RUN rustup component add --toolchain 1.100.0 clippy rustfmt \
+    && sh /tmp/install-nexus-toolchain.sh \
     && rm /tmp/install-nexus-toolchain.sh
 
 ENV CARGO_HOME=/sandbox/.cargo CARGO_NET_GIT_FETCH_WITH_CLI=true
