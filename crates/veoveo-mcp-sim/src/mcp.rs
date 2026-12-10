@@ -211,6 +211,13 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             |domain, request, context| async move {
                 Ok::<_, veoveo_hub_sdk::hosting::ToolError>(domain.live()?.reroute(request, &context).await?)
             },
+        )
+        .tool::<crate::nexus::economy::InspectMoves, _, _>(
+            "Read the current native candidate set of your live child simulation.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"),
+            |domain, request, context| async move {
+                Ok::<_, veoveo_hub_sdk::hosting::ToolError>(domain.live()?.inspect_moves(request, &context).await?)
+            },
         );
     #[cfg(feature = "scoped-skills")]
     let routes = routes.scoped_skills(
@@ -233,6 +240,8 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 InspectTimelineRequest::TOOL,
                 InspectAssetsRequest::TOOL,
                 RunCall::TOOL,
+                #[cfg(feature = "nexus")]
+                crate::nexus::economy::InspectMoves::TOOL,
             ],
             &[UiVisibility::Model, UiVisibility::App],
         )

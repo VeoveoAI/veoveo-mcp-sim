@@ -3,13 +3,38 @@ use super::*;
 use crate::api::{NexusTimelineDelivery, RunInspection};
 use anyhow::{Context as _, ensure};
 use axionomy::{Quantity, path, paths};
-use axionomy_engine::{Contents, PackagePath, Version};
-use axionomy_store::{RefPath, Target};
+use axionomy_engine::{CandidatesPath, Contents, PackagePath, Version};
+use axionomy_store::{DefinitionPath, RefPath, Target};
 use axionomy_studio_api::PointId;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use veoveo_types::TaskId;
 
 const MAX_DELIVERIES: usize = 4;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct EconomyDescription {
+    pub name: PackagePath,
+    pub candidate_sets: Vec<CandidatesPath>,
+}
+
+impl EconomyDescription {
+    pub fn definitions(&self) -> anyhow::Result<Vec<DefinitionPath>> {
+        let prefix = format!("{}/", self.name);
+        let sets = &self.candidate_sets;
+        ensure!(
+            !sets.is_empty()
+                && sets.len() <= 8
+                && sets.iter().collect::<BTreeSet<_>>().len() == sets.len()
+                && sets.iter().all(|path| path.as_str().starts_with(&prefix)),
+            "select one to eight distinct candidate sets from the opening package"
+        );
+        sets.iter()
+            .map(|path| Ok(format!("candidates/{path}").parse()?))
+            .collect()
+    }
+}
 
 #[derive(Deserialize)]
 struct RecordedDelivery {
@@ -161,6 +186,12 @@ pub(crate) fn project_nexus(
     );
     drop(reader);
     let copy = Store::memory()?;
+    let definitions = match saved.get("nativeEconomy") {
+        Some(description) => {
+            serde_json::from_value::<EconomyDescription>(description.clone())?.definitions()?
+        }
+        None => Vec::new(),
+    };
     engine.export(
         &package,
         Version {
@@ -168,10 +199,7 @@ pub(crate) fn project_nexus(
             minor: 0,
             patch: 0,
         },
-        Contents {
-            refs,
-            definitions: Vec::new(),
-        },
+        Contents { refs, definitions },
         &copy,
     )?;
     let mut result = project_engine(

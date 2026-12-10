@@ -172,6 +172,9 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
                     "deliveries":recording.deliveries,"point":recording.native_head},
                 "semanticSnapshotSha256":digest(&native)
             }));
+            if let (Some(physical), Some(economy)) = (&mut physical, &recording.native_economy) {
+                physical["mission"]["nativeEconomy"] = serde_json::to_value(economy)?;
+            }
         }
         Err(error) => {
             tracing::warn!(%error, "Nexus simulation failed");

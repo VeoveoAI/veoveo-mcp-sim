@@ -27,7 +27,7 @@ pub(crate) fn context() -> serde_json::Result<RhaiContext> {
         convention: "ai.veoveo/rhai".to_owned(),
         context: "sim.scenario".to_owned(),
         entry_points: vec![
-            entry("scenario", &[], "Map", false),
+            entry("scenario", &[], "Map with vehicles, maxTicks, optional geographicAnchor and nativeEconomy { url, initialRef, candidateSets, effects }", false),
             entry(
                 "delivered",
                 &[
@@ -54,6 +54,10 @@ pub(crate) fn context() -> serde_json::Result<RhaiContext> {
             effect(
                 "describe_vehicle",
                 "Read an admitted vehicle descriptor without instantiating it.",
+            ),
+            effect(
+                "nativeEconomy",
+                "Resolve an optional native Axionomy package relative to the scenario URL. Authorized package bytes are checked with the other scenario inputs before execution.",
             ),
             Effect {
                 phase: "afterTick".to_owned(),

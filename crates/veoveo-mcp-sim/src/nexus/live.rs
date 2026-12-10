@@ -1,4 +1,5 @@
 //! Run-owned observations and command inboxes, exposed only after native Task admission.
+use super::economy::{InspectMoves, MoveList};
 use crate::{
     api::{SimPermission, live::*},
     work::RUN,
@@ -31,7 +32,7 @@ pub(crate) struct LiveRuns {
 
 #[derive(Clone)]
 struct ActiveRun {
-    commands: mpsc::Sender<Command>,
+    commands: mpsc::Sender<Inbox>,
     window: Arc<Mutex<Window>>,
 }
 
@@ -58,11 +59,16 @@ pub(super) struct Command {
     pub reply: Reply,
 }
 
+pub(super) enum Inbox {
+    Reroute(Command),
+    InspectMoves(InspectMoves, oneshot::Sender<Result<MoveList, ErrorData>>),
+}
+
 pub(super) struct RunLease {
     runs: Arc<LiveRuns>,
     run: TaskId,
     window: Arc<Mutex<Window>>,
-    pub commands: mpsc::Receiver<Command>,
+    pub commands: mpsc::Receiver<Inbox>,
 }
 
 impl LiveRuns {
@@ -125,7 +131,7 @@ impl LiveRuns {
         let (reply, wait) = oneshot::channel();
         active
             .commands
-            .try_send(Command { request, reply })
+            .try_send(Inbox::Reroute(Command { request, reply }))
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => refused("the run command queue is full"),
                 mpsc::error::TrySendError::Closed(_) => refused("the simulation run has stopped"),
@@ -133,6 +139,19 @@ impl LiveRuns {
         wait.await
             .map_err(|_| refused("the run stopped before the solver confirmed the command"))?
             .map_err(refused)
+    }
+
+    async fn inspect_moves(&self, request: InspectMoves) -> Result<MoveList, ErrorData> {
+        let active = self
+            .active(request.run)
+            .ok_or_else(|| refused("the run is not advancing"))?;
+        let (reply, wait) = oneshot::channel();
+        active
+            .commands
+            .try_send(Inbox::InspectMoves(request, reply))
+            .map_err(|_| refused("the simulation command queue is unavailable"))?;
+        wait.await
+            .map_err(|_| refused("the simulation stopped before offering moves"))?
     }
 
     #[cfg(test)]
@@ -288,6 +307,18 @@ impl LiveRoutes {
             return Err(refused("the destination is outside the simulation arena"));
         }
         self.runs.enqueue(request).await
+    }
+
+    pub(crate) async fn inspect_moves(
+        &self,
+        request: InspectMoves,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<MoveList, ErrorData> {
+        let task = self.authorize_run(request.run, context).await?;
+        if task.is_terminal() || task.status == TaskStatus::CancelRequested {
+            return Err(refused("the simulation run has stopped or is stopping"));
+        }
+        self.runs.inspect_moves(request).await
     }
 }
 

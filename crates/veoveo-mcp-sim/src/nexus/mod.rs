@@ -1,5 +1,6 @@
 //! Caller-authorized Nexus scenarios and per-vehicle WebAssembly.
 mod assembly;
+pub(crate) mod economy;
 mod fetch;
 mod fork;
 mod ledger;
@@ -50,6 +51,8 @@ struct Scenario {
     vehicles: Vec<Rover>,
     max_ticks: u32,
     geographic_anchor: Option<GeographicAnchor>,
+    #[serde(default)]
+    native_economy: Option<economy::Specification>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -248,6 +251,7 @@ struct Loaded {
     rules: Rules,
     rovers: Vec<vehicle::Vehicle>,
     digests: InputDigests,
+    economics: Option<economy::Authored>,
 }
 
 struct Prepared {
@@ -255,6 +259,7 @@ struct Prepared {
     rules: Rules,
     models: Vec<model::Compiled>,
     digests: InputDigests,
+    economics: Option<economy::Authored>,
 }
 
 #[derive(Clone)]
@@ -418,7 +423,7 @@ async fn load(
         scenario,
         rules,
         scenario_sha256,
-        setup_data,
+        mut setup_data,
         urls,
     } = setup(
         hub,
@@ -430,6 +435,21 @@ async fn load(
         expected.map(|input| &input.scenario),
     )
     .await?;
+    let economics = if let Some(specification) = &scenario.native_economy {
+        let url = urls
+            .base
+            .join(&specification.url)
+            .map_err(|_| anyhow::anyhow!("invalid native economy package URL"))?;
+        let package = urls.reader.get(url, economy::MAX_PACKAGE_BYTES).await?;
+        setup_data.push(package.digest());
+        Some(economy::Authored::admit(
+            specification,
+            &package.bytes,
+            &scenario.vehicles,
+        )?)
+    } else {
+        None
+    };
     let mut models = Vec::with_capacity(scenario.vehicles.len());
     let mut vehicle_digests = Vec::with_capacity(scenario.vehicles.len());
     for input in &scenario.vehicles {
@@ -465,6 +485,7 @@ async fn load(
         rules,
         models,
         digests,
+        economics,
     })
 }
 
@@ -612,6 +633,7 @@ async fn verify(
         rules,
         models,
         digests,
+        economics,
     } = load(hub, caller, input, Some(admitted)).await?;
     tokio::task::spawn_blocking(move || {
         let rovers = models
@@ -627,6 +649,7 @@ async fn verify(
             rules,
             rovers,
             digests,
+            economics,
         })
     })
     .await?

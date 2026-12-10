@@ -1,4 +1,5 @@
 //! One native Axionomy transaction records an event, exchange and receipt.
+use super::economy::Authored;
 use anyhow::{Context, Result, ensure};
 use axionomy::{Quantity, basket, path, paths};
 use axionomy_store::{Checkpoints, Durability, Point, Selection, State, Store, StoreError, Target};
@@ -22,20 +23,25 @@ pub(super) struct Delivery {
 }
 
 impl Ledger {
+    pub fn engine(&self) -> Result<axionomy_engine::Engine> {
+        Ok(axionomy_engine::Engine::new(self.store.clone())?)
+    }
+
     pub fn open(
         file: &Path,
         task: TaskId,
         entities: impl IntoIterator<Item = String>,
+        authored: Option<&Authored>,
     ) -> Result<Self> {
         let store = Store::open(file)?;
         let live = format!("runs/{task}/head").parse()?;
         if store.read()?.reference(&live)?.is_none() {
-            let mut economy = paths::EconomyBuilder::new().rate(
-                path!("deliver"),
-                paths::Rate::new()
-                    .consume(path!("rover"), basket([(path!("cargo"), 1)]))
-                    .produce(path!("rover"), basket([(path!("delivered"), 1)])),
-            );
+            if let Some(authored) = authored {
+                let opening = authored.install(&store)?;
+                axionomy_engine::Engine::new(store.clone())?.refer(&live, opening)?;
+                return Ok(Self { store, task });
+            }
+            let mut economy = paths::EconomyBuilder::new().rate(path!("deliver"), delivery_rate());
             for entity in entities {
                 economy = economy.account(
                     account(&entity)?,
@@ -81,6 +87,7 @@ impl Ledger {
         selected: Point,
         deliveries: &[Delivery],
         snapshot: &[u8],
+        authored: Option<&Authored>,
     ) -> Result<Self> {
         let original = Store::from_bytes(snapshot)?;
         let store = Store::open(file)?;
@@ -113,6 +120,9 @@ impl Ledger {
                 &store,
             )
             .wait()?;
+        if let Some(authored) = authored {
+            authored.install(&store)?;
+        }
         let head = format!("runs/{task}/head").parse()?;
         store
             .transact(Durability::Immediate, move |txn| {
@@ -223,8 +233,14 @@ impl Ledger {
     }
 }
 
-fn account(entity: &str) -> Result<axionomy::AccountPath> {
+pub(super) fn account(entity: &str) -> Result<axionomy::AccountPath> {
     Ok(format!("rover/{entity}").parse()?)
+}
+
+pub(super) fn delivery_rate() -> paths::Rate {
+    paths::Rate::new()
+        .consume(path!("rover"), basket([(path!("cargo"), 1)]))
+        .produce(path!("rover"), basket([(path!("delivered"), 1)]))
 }
 
 #[cfg(test)]
@@ -260,10 +276,10 @@ mod tests {
         let path = directory.path().join("delivery.redb");
         let task = TaskId::new();
         let original = {
-            let ledger = Ledger::open(&path, task, ["rover".into()]).unwrap();
+            let ledger = Ledger::open(&path, task, ["rover".into()], None).unwrap();
             ledger.post("rover", 42, &[1.0, 2.0, 3.0]).unwrap()
         };
-        let ledger = Ledger::open(&path, task, ["rover".into()]).unwrap();
+        let ledger = Ledger::open(&path, task, ["rover".into()], None).unwrap();
         let retry = ledger.post("rover", 42, &[1.0, 2.0, 3.0]).unwrap();
         assert_eq!(retry.point, original.point);
         assert_eq!(
@@ -382,7 +398,7 @@ mod tests {
             .is_err()
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        let ledger = Ledger::open(&path, task, ["rover".into(), "cart".into()]).unwrap();
+        let ledger = Ledger::open(&path, task, ["rover".into(), "cart".into()], None).unwrap();
         let retry = ledger.post("rover", 3, &position).unwrap();
         assert_eq!(retry.point, first.point);
         assert_eq!(
@@ -397,7 +413,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("miss.redb");
         let task = TaskId::new();
-        let initial = Ledger::open(&path, task, ["rover".into()])
+        let initial = Ledger::open(&path, task, ["rover".into()], None)
             .unwrap()
             .head()
             .unwrap();

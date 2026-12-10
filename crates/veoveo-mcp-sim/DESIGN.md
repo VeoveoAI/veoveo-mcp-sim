@@ -2301,10 +2301,26 @@ child only when its solver applies it. The same bounded lineage represents
 subsequent forks without rewriting an earlier acknowledgement or route.
 The parent report, snapshot and refs are immutable.
 
+An optional Rhai scenario `nativeEconomy` declares an ordinary package URL,
+one native `initialRef`, the native candidate sets to use, and optional
+`effects` which map an exact native exchange to a typed vehicle reroute.
+The authored package is a size-bounded, uncompressed native redb export.
+Sim reads it through the scenario's caller-authorized source boundary and
+adds its bytes to the ordered setup digests. It installs the native opening
+point and the selected candidate definitions with their dependencies, without
+copying unrelated refs or histories. The chosen point is a step-zero economy
+and supplies the standard `deliver` rate and initial delivery accounts for
+the scenario rovers. Scenarios without a native package retain their existing
+delivery economy. Other rates and balances, including a dispatch allowance,
+are entirely native authored package data.
+
 An interactive action needs a typed, separately granted command on the live
 child, solver acknowledgement at its effective tick and idempotent recording
-on that child's native timeline. Studio's Moves and Apply must assess and
-apply the authored exchange on that child through Axionomy. An exchange that
+on that child's native timeline. Studio's Moves and Apply use the currently
+offered exchange and native assessment at the child's current point. A
+purely economic move has no vehicle command. A vehicle effect is available
+only for its exact authored exchange. Moves cannot apply `deliver` or change
+the reserved delivery accounts' cargo/delivered balances. An exchange that
 commands physics also records the actual applied command and tick; delivery
 receipts still require measured arrival. Delivery poses and semantic points alone do
 not restore those physical states. The read-only review exposes no action or

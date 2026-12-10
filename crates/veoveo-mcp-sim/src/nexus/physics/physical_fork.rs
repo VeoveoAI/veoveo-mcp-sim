@@ -140,6 +140,7 @@ impl Simulation {
             parent.point,
             &inherited,
             &parent.snapshot,
+            world.economics.as_ref(),
         )?;
         world.recording.native_head = world.ledger.head()?;
         world.recording.deliveries = inherited;

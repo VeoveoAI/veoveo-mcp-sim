@@ -6,8 +6,9 @@ mod physical_fork;
 use super::{
     AuthoredRoute, InputDigests, Loaded, Rover, Rules, Scenario, TickRover,
     assembly::SolvedAssembly,
+    economy,
     ledger::{Delivery, Ledger},
-    live::{Command, Reply, RunLease, TICKS_PER_SECOND},
+    live::{Command, Inbox, Reply, RunLease, TICKS_PER_SECOND},
     vehicle,
 };
 use crate::api::assembly::PartLayout;
@@ -59,6 +60,8 @@ pub(super) struct Recording {
     route_ancestors: Vec<RouteAncestor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continuation_id: Option<SimDigest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_economy: Option<crate::history::nexus::EconomyDescription>,
     vehicles: Vec<VehicleDescription>,
     pub frames: Vec<ObservationFrame>,
     reroutes: Vec<AppliedReroute>,
@@ -207,6 +210,7 @@ struct Simulation {
     state: NexusState,
     pipeline: BuiltInNexusPipeline,
     rules: Rules,
+    economics: Option<economy::Authored>,
     ledger: Ledger,
     vehicles: Vec<Vehicle>,
     recording: Recording,
@@ -240,11 +244,13 @@ impl Simulation {
             rules,
             mut rovers,
             digests,
+            economics,
         } = loaded;
         let Scenario {
             vehicles,
             max_ticks,
             geographic_anchor,
+            native_economy: _,
         } = scenario;
         let webgpu = pollster::block_on(WebGpu::new(
             wgpu::Features::default(),
@@ -408,6 +414,7 @@ impl Simulation {
             store_path,
             task,
             active.iter().map(|vehicle| vehicle.rover.entity.clone()),
+            economics.as_ref(),
         )?;
         let recording = Recording {
             format: RECORDING_FORMAT,
@@ -418,6 +425,9 @@ impl Simulation {
             geographic_anchor,
             route_ancestors: Vec::new(),
             continuation_id,
+            native_economy: economics
+                .as_ref()
+                .map(|authored| authored.description().clone()),
             vehicles: active
                 .iter()
                 .map(|vehicle| VehicleDescription {
@@ -440,6 +450,7 @@ impl Simulation {
             state,
             pipeline,
             rules,
+            economics,
             ledger,
             vehicles: active,
             recording,
@@ -464,7 +475,57 @@ impl Simulation {
             .live
             .as_mut()
             .and_then(|live| live.commands.try_recv().ok());
-        self.advance(command)
+        match command {
+            Some(Inbox::Reroute(command)) => self.advance(Some(command)),
+            Some(Inbox::InspectMoves(request, reply)) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.inspect_moves(request));
+                }
+                self.advance(None)
+            }
+            None => self.advance(None),
+        }
+    }
+
+    fn inspect_moves(
+        &self,
+        request: economy::InspectMoves,
+    ) -> Result<economy::MoveList, rmcp::ErrorData> {
+        let refused = || {
+            rmcp::ErrorData::invalid_request(
+                "no live native moves are available for this run",
+                None,
+            )
+        };
+        let authored = self
+            .economics
+            .as_ref()
+            .filter(|_| {
+                !self.recording.route_ancestors.is_empty()
+                    && request.run == self.recording.invocation
+            })
+            .ok_or_else(refused)?;
+        let engine = self.ledger.engine().map_err(|_| refused())?;
+        let point = self.ledger.head().map_err(|_| refused())?;
+        let rovers = self
+            .vehicles
+            .iter()
+            .map(|vehicle| super::ledger::account(&vehicle.rover.entity))
+            .collect::<Result<Vec<_>>>()
+            .map_err(|_| refused())?;
+        authored
+            .offers(&engine, point, request.set, &rovers)
+            .map_err(|failure| {
+                if failure.status() == 500 {
+                    refused()
+                } else {
+                    let reason = failure.message().to_owned();
+                    rmcp::ErrorData::invalid_request(
+                        reason,
+                        serde_json::to_value(failure.refused()).ok(),
+                    )
+                }
+            })
     }
 
     fn advance(&mut self, command: Option<Command>) -> Result<()> {
