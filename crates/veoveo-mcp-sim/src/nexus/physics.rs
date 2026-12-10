@@ -1,6 +1,8 @@
 //! Fixed-step Bevy host. Nexus owns the integrated physical state.
 #[cfg(test)]
 mod continuation;
+#[cfg(test)]
+mod move_qualification;
 mod move_tick;
 mod physical_fork;
 

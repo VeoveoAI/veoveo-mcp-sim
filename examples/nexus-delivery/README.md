@@ -50,3 +50,25 @@ cargo run --locked --no-default-features --features replay-viewer --bin nexus-re
 During live follow, Space holds the displayed tick or returns to the latest
 sample. The arrow and Page keys seek inside the current window. Home opens its
 oldest sample and End resumes live follow. Sim keeps advancing during a hold.
+
+## Fork and choose a native warehouse move
+
+Build the optional warehouse economy with the pinned Axionomy CLI and publish
+its normal Studio ZIP beside the scenario and vehicle.
+
+```sh
+axionomy package build warehouse-economy warehouse.zip
+```
+
+Start `delivery-with-moves.rhai` with the ordinary scenario URL. At the first
+retained delivery point, choose a move in the Timeline. The dispatch set offers
+an east rover detour and an independent label scan. The storage set shows a
+declined offer because the rover holds no credit. The detour's native exchange
+uses the package's one authored route permit. Its solver effect sends the east
+rover to the new destination. A label scan changes only the native economy.
+The delivery exchange still occurs only when the rover reaches its target.
+
+Choose **Fork and apply** when ready. No child steps run while you decide. Its
+first new solver tick acknowledges the chosen action and records the native
+receipt. Reopen the child report to inspect that point and its held recording
+tick. The parent remains available with its original route and receipts.
