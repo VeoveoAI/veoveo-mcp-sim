@@ -1,6 +1,9 @@
 //! Read-only projection of retained Sim products through the current caller's Artifact access.
 use crate::{
-    api::{InspectRunRequest, ListRunsRequest, NexusRunRelation, RunCandidate, RunInspection, RunListing},
+    api::{
+        InspectRunRequest, ListRunsRequest, NexusRunRelation, RunCandidate, RunInspection,
+        RunListing,
+    },
     relationships::{NexusForkOrigin, ParentRun},
 };
 use axionomy_studio_api::PointId;
@@ -512,8 +515,11 @@ fn parent_point_tick(mission: &Value, point: PointId, canonical: &str) -> Option
         .as_array()?
         .iter()
         .find_map(|fact| {
-            let saved: axionomy_store::Point = serde_json::from_value(fact["point"].clone()).ok()?;
-            (saved == point.point()).then_some(fact["tick"].as_u64()).flatten()
+            let saved: axionomy_store::Point =
+                serde_json::from_value(fact["point"].clone()).ok()?;
+            (saved == point.point())
+                .then_some(fact["tick"].as_u64())
+                .flatten()
         })
         .or_else(|| {
             mission["nativeMoves"].as_array()?.iter().find_map(|fact| {
@@ -1381,7 +1387,8 @@ mod tests {
         let task = veoveo_types::TaskId::new();
         let point_name = format!("run-{}:1", "10".repeat(16));
         let point: PointId = point_name.parse().unwrap();
-        let inputs = json!({"scenario":"12".repeat(32),"vehicles":["34".repeat(32)],"setupData":[]});
+        let inputs =
+            json!({"scenario":"12".repeat(32),"vehicles":["34".repeat(32)],"setupData":[]});
         let mut parent = derived_inspection(parent_id, &binding);
         parent.document = json!({
             "backend":"nexus","taskId":task,"inputDigests":inputs,
@@ -1411,14 +1418,23 @@ mod tests {
             documents.push(child);
         }
         assert!(candidate_for_parent(&record(), Some(&binding)).is_none());
-        assert!(serde_json::to_value(candidate(&record()).unwrap()).unwrap().get("nexusRelation").is_none());
+        assert!(
+            serde_json::to_value(candidate(&record()).unwrap())
+                .unwrap()
+                .get("nexusRelation")
+                .is_none()
+        );
         let rows = filtered_reports(
             candidates,
             Some(&parent),
             |document| crate::relationships::derived_from(document, &binding),
             Duration::from_secs(1),
             |id| {
-                let document = documents.iter().find(|item| item.report == id).unwrap().clone();
+                let document = documents
+                    .iter()
+                    .find(|item| item.report == id)
+                    .unwrap()
+                    .clone();
                 async move { Ok(document) }
             },
             |_| async { None },
