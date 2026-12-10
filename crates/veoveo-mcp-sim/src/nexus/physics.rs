@@ -1,10 +1,12 @@
 //! Fixed-step Bevy host. Nexus owns the integrated physical state.
 use super::{
     AuthoredRoute, InputDigests, Loaded, Rover, Rules, Scenario, TickRover,
+    assembly::SolvedAssembly,
     ledger::{Delivery, Ledger},
     live::{Command, Reply, RunLease, TICKS_PER_SECOND},
     vehicle,
 };
+use crate::api::assembly::PartLayout;
 use crate::api::live::{
     AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame, ObservedVehicle,
     PoseObservation, REROUTES_PER_SOURCE, RerouteVehicle,
@@ -16,8 +18,13 @@ use bevy_ecs::system::NonSendMut;
 use khal::backend::{GpuBackend, WebGpu};
 use nexus3d::{
     prelude::{BuiltInNexusPipeline, NexusCapacities, NexusState, RbdCoupling},
-    rapier::prelude::{ColliderBuilder, FixedJointBuilder, InteractionGroups, RigidBodyBuilder},
-    rbd::math::{Pose, Vec3},
+    rapier::prelude::{
+        ColliderBuilder, FixedJointBuilder, InteractionGroups, JointAxis, RigidBodyBuilder,
+    },
+    rbd::{
+        math::{Pose, Vec3},
+        shaders::{dynamics::MultibodyInfo, queries::MAX_MANIFOLD_POINTS},
+    },
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -110,6 +117,10 @@ struct VehicleDescription {
     rover: Rover,
     half_extents_m: [f32; 3],
     mass_kg: f32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<PartLayout>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery_link: Option<String>,
 }
 
 pub(super) fn run(
@@ -180,6 +191,7 @@ struct Vehicle {
     slot: usize,
     multibody: u32,
     link: u32,
+    assembly: Option<SolvedAssembly>,
     pose: Pose,
     velocity: Vec3,
     yaw_rate: f32,
@@ -192,7 +204,7 @@ impl Simulation {
         let Loaded {
             scenario,
             rules,
-            rovers,
+            mut rovers,
             digests,
         } = loaded;
         let Scenario {
@@ -208,11 +220,27 @@ impl Simulation {
                 ..Default::default()
             },
         ))?);
-        let mut state = NexusState::new(
-            NexusCapacities::default()
-                .rbd_bodies((vehicles.len() * 2 + 1) as u32)
-                .rbd_collisions(128),
-        );
+        let articulated = rovers.iter().any(|model| model.ground.is_some());
+        let bodies = 1 + rovers
+            .iter()
+            .map(|model| {
+                model
+                    .ground
+                    .as_ref()
+                    .map_or(2, |ground| ground.description().parts.len() as u32)
+            })
+            .sum::<u32>();
+        // Each admitted shape has exactly one collider. Budget every pair and
+        // maximum manifold size so the assembly cannot silently exhaust contacts.
+        let pair_capacity = (bodies * (bodies - 1) / 2).max(128);
+        let contact_capacity = pair_capacity * MAX_MANIFOLD_POINTS as u32 * 3;
+        let mut capacities = NexusCapacities::default()
+            .rbd_bodies(bodies)
+            .rbd_collisions(pair_capacity);
+        if articulated {
+            capacities = capacities.rbd_mb_contact_constraints(contact_capacity);
+        }
+        let mut state = NexusState::new(capacities);
         state.set_rbd_timestep(DT_S, 4);
         state.set_deterministic(&backend, true);
         state.insert_rigid_body(
@@ -225,11 +253,22 @@ impl Simulation {
             RbdCoupling::None,
         );
         let mut handles = Vec::with_capacity(vehicles.len());
-        for (rover, model) in vehicles.iter().zip(&rovers) {
+        for (index, (rover, model)) in vehicles.iter().zip(&mut rovers).enumerate() {
             let [half_x, half_y, half_z] = model.half_extents;
             let [x, z] = rover.start_xz_m;
             let direction = destination(rover) - Vec3::new(x, 0.0, z);
             let yaw = heading(direction);
+            if let Some(ground) = model.ground.take() {
+                let spawned = ground.spawn(
+                    &mut state,
+                    model.assembly_bindings().expect("admitted bindings"),
+                    index as u32,
+                    Vec3::new(x, GROUND_TOP_M, z),
+                    yaw,
+                )?;
+                handles.push((spawned.root, Some(spawned)));
+                continue;
+            }
             let position = Vec3::new(x, GROUND_TOP_M + half_y + 0.14, z);
             let chassis = state.insert_rigid_body(
                 RigidBodyBuilder::dynamic()
@@ -265,23 +304,34 @@ impl Simulation {
                     FixedJointBuilder::new().local_anchor1(mount),
                 )
                 .context("constructing the Nexus cargo joint")?;
-            handles.push(chassis);
+            handles.push((chassis, None));
         }
         state.finalize_now(&backend)?;
         state.set_rbd_gravity(&backend, [0.0, -GRAVITY_MPS2, 0.0]);
         let mut pipeline = BuiltInNexusPipeline::default();
         pipeline.preload_pipelines(&backend, nexus3d::prelude::NexusPipelineMask::RBD)?;
         let poses = pollster::block_on(state.read_rigid_body_poses(&backend));
-        let multibodies = state
+        let rbd = state
             .rbd
             .as_ref()
-            .context("Nexus did not initialize rigid bodies")?
-            .multibodies();
+            .context("Nexus did not initialize rigid bodies")?;
+        let multibodies = rbd.multibodies();
+        let mut infos = Vec::new();
+        if articulated {
+            ensure!(
+                rbd.collision_pairs_capacity() >= pair_capacity
+                    && rbd.mb_contact_constraints_capacity() >= contact_capacity,
+                "Nexus could not reserve assembly contact capacity"
+            );
+            let buffer = multibodies.multibody_info();
+            infos.resize(buffer.len() as usize, MultibodyInfo::default());
+            pollster::block_on(backend.slow_read_buffer(buffer.buffer(), &mut infos))?;
+        }
         let active = handles
             .into_iter()
             .zip(vehicles)
             .zip(rovers)
-            .map(|((handle, rover), model)| {
+            .map(|(((handle, assembly), rover), model)| {
                 let slot = state
                     .rigid_body_gpu_index(0, handle)
                     .context("Nexus did not bind the rover chassis")?;
@@ -293,12 +343,23 @@ impl Simulation {
                 let pose = *poses
                     .get(slot as usize)
                     .context("Nexus omitted the initial pose")?;
+                let assembly = assembly
+                    .map(|assembly| {
+                        assembly.bind(
+                            &state,
+                            &infos,
+                            &poses,
+                            model.assembly_bindings().expect("admitted bindings"),
+                        )
+                    })
+                    .transpose()?;
                 Ok(Vehicle {
                     rover,
                     model,
                     slot: slot as usize,
                     multibody,
                     link,
+                    assembly,
                     pose,
                     velocity: Vec3::ZERO,
                     yaw_rate: 0.0,
@@ -320,6 +381,8 @@ impl Simulation {
                     rover: vehicle.rover.clone(),
                     half_extents_m: vehicle.model.half_extents,
                     mass_kg: vehicle.model.mass_kg,
+                    parts: vehicle.parts().to_vec(),
+                    delivery_link: vehicle.delivery_link(),
                 })
                 .collect(),
             frames: vec![frame(0, &active)],
@@ -370,6 +433,26 @@ impl Simulation {
             .as_mut()
             .context("Nexus lost the rigid scene")?;
         for vehicle in &mut self.vehicles {
+            if let Some(assembly) = &vehicle.assembly {
+                let targets = if vehicle.delivered_tick.is_some() {
+                    vec![0.0; assembly.motor_slots.len()]
+                } else {
+                    let motion = vehicle.motion(self.tick + 1);
+                    vehicle
+                        .model
+                        .motor_targets(motion, |joint| assembly.joint(joint))?
+                };
+                for (&slot, velocity) in assembly.motor_slots.iter().zip(targets) {
+                    rbd.multibodies_mut().set_motor_velocity(
+                        &self.backend,
+                        0,
+                        slot,
+                        JointAxis::AngX,
+                        velocity,
+                    )?;
+                }
+                continue;
+            }
             let (force, torque) = vehicle.effort(self.tick + 1)?;
             rbd.multibodies_mut().set_link_external_wrench(
                 &self.backend,
@@ -385,15 +468,27 @@ impl Simulation {
             .simulate_step(&self.backend, &mut self.state, None)?;
         self.tick += 1;
         let poses = pollster::block_on(self.state.read_rigid_body_poses(&self.backend));
+        let links = if self
+            .vehicles
+            .iter()
+            .any(|vehicle| vehicle.assembly.is_some())
+        {
+            pollster::block_on(self.state.read_multibody_links(&self.backend))
+        } else {
+            Vec::new()
+        };
         for vehicle in &mut self.vehicles {
             let pose = *poses
                 .get(vehicle.slot)
                 .context("Nexus omitted a rover pose")?;
             vehicle.observe(pose)?;
+            if let Some(assembly) = &mut vehicle.assembly {
+                assembly.observe(&poses, &links, DT_S)?;
+            }
             if vehicle.delivered_tick.is_some() || !vehicle.may_deliver(&self.rules)? {
                 continue;
             }
-            let observation = observe(vehicle);
+            let observation = vehicle.delivery_observation();
             self.recording.deliveries.push(self.ledger.post(
                 &vehicle.rover.entity,
                 self.tick,
@@ -426,7 +521,7 @@ impl Simulation {
                 .map(|vehicle| TickRover {
                     entity: vehicle.rover.entity.clone(),
                     distance_m: f64::from(vehicle.distance()),
-                    speed_mps: f64::from(vehicle.velocity.length()),
+                    speed_mps: f64::from(vehicle.delivery_speed()),
                     delivered_this_tick: vehicle.delivered_tick == Some(self.tick),
                 })
                 .collect()
@@ -551,6 +646,8 @@ impl Simulation {
                 start_xz_m: vehicle.rover.start_xz_m,
                 destination_xz_m: vehicle.rover.destination_xz_m,
                 delivered_tick: vehicle.delivered_tick,
+                parts: vehicle.parts().to_vec(),
+                delivery_link: vehicle.delivery_link(),
             })
             .collect();
         live.publish(
@@ -567,13 +664,52 @@ impl Simulation {
 }
 
 impl Vehicle {
+    fn parts(&self) -> &[PartLayout] {
+        self.assembly
+            .as_ref()
+            .map_or(&[], |assembly| &assembly.layout)
+    }
+
+    fn delivery_link(&self) -> Option<String> {
+        self.model
+            .assembly_bindings()
+            .map(|bindings| bindings.delivery_link.clone())
+    }
+
+    fn delivery_observation(&self) -> PoseObservation {
+        self.assembly.as_ref().map_or_else(
+            || observe(self),
+            |assembly| PoseObservation {
+                entity: self.rover.entity.clone(),
+                translation_m: assembly.cargo_pose.translation.to_array(),
+                rotation_xyzw: assembly.cargo_pose.rotation.to_array(),
+                velocity_mps: assembly.cargo_velocity.to_array(),
+            },
+        )
+    }
+
+    fn delivery_speed(&self) -> f32 {
+        self.assembly
+            .as_ref()
+            .map_or(self.velocity, |assembly| assembly.cargo_velocity)
+            .length()
+    }
+
     fn distance(&self) -> f32 {
-        let position = self.pose.translation;
+        let position = self
+            .assembly
+            .as_ref()
+            .map_or(self.pose.translation, |assembly| {
+                assembly.cargo_pose.translation
+            });
         let difference = destination(&self.rover) - Vec3::new(position.x, 0.0, position.z);
         difference.length()
     }
 
     fn grounded(&self) -> bool {
+        if let Some(assembly) = &self.assembly {
+            return assembly.grounded && (self.pose.rotation * Vec3::Z).y >= 0.90;
+        }
         self.pose.translation.y - self.model.half_extents[1] < GROUND_TOP_M + 0.08
             && (self.pose.rotation * Vec3::Y).y >= 0.95
     }
@@ -582,16 +718,34 @@ impl Vehicle {
         if self.delivered_tick.is_some() || !self.grounded() {
             return Ok((Vec3::ZERO, Vec3::ZERO));
         }
+        let motion = self.motion(tick);
+        let controls = self.model.targets(motion)?;
+        Ok((
+            self.forward(self.pose) * controls.traction_n,
+            Vec3::Y * controls.torque_nm,
+        ))
+    }
+
+    fn forward(&self, pose: Pose) -> Vec3 {
+        let local = if self.assembly.is_some() {
+            Vec3::X
+        } else {
+            -Vec3::Z
+        };
+        let forward = pose.rotation * local;
+        Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero()
+    }
+
+    fn motion(&self, tick: u32) -> vehicle::Motion {
         let distance_m = self.distance();
-        let forward = self.pose.rotation * -Vec3::Z;
-        let forward = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
+        let forward = self.forward(self.pose);
         let heading_error_rad = if distance_m > self.rover.arrival_radius_m * 0.5 {
             let toward = destination(&self.rover) - self.pose.translation;
             angle_delta(heading(toward), heading(forward))
         } else {
             0.0
         };
-        let controls = self.model.targets(vehicle::Motion {
+        vehicle::Motion {
             tick: tick as i32,
             dt_s: DT_S,
             distance_m,
@@ -599,8 +753,7 @@ impl Vehicle {
             cruise_mps: self.rover.cruise_mps,
             heading_error_rad,
             yaw_rad_s: self.yaw_rate,
-        })?;
-        Ok((forward * controls.traction_n, Vec3::Y * controls.torque_nm))
+        }
     }
 
     fn observe(&mut self, pose: Pose) -> Result<()> {
@@ -612,8 +765,8 @@ impl Vehicle {
         );
         self.velocity = (pose.translation - self.pose.translation) / DT_S;
         self.yaw_rate = angle_delta(
-            heading(pose.rotation * -Vec3::Z),
-            heading(self.pose.rotation * -Vec3::Z),
+            heading(self.forward(pose)),
+            heading(self.forward(self.pose)),
         ) / DT_S;
         self.pose = pose;
         Ok(())
@@ -621,7 +774,7 @@ impl Vehicle {
 
     fn may_deliver(&mut self, rules: &Rules) -> Result<bool> {
         let distance = self.distance();
-        let speed = self.velocity.length();
+        let speed = self.delivery_speed();
         if distance <= self.rover.arrival_radius_m
             && speed <= MAX_SETTLED_SPEED_MPS
             && self.grounded()
@@ -652,6 +805,11 @@ fn frame(tick: u32, vehicles: &[Vehicle]) -> ObservationFrame {
     ObservationFrame {
         tick,
         poses: vehicles.iter().map(observe).collect(),
+        part_poses: vehicles
+            .iter()
+            .filter_map(|vehicle| vehicle.assembly.as_ref())
+            .flat_map(|assembly| assembly.poses.iter().copied())
+            .collect(),
     }
 }
 

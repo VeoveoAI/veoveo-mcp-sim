@@ -325,6 +325,7 @@ mod tests {
             ObservationFrame {
                 tick: 0,
                 poses: Vec::new(),
+                part_poses: Vec::new(),
             },
             &[],
         );
@@ -362,6 +363,7 @@ mod tests {
                 ObservationFrame {
                     tick,
                     poses: Vec::new(),
+                    part_poses: Vec::new(),
                 },
                 &[],
             );

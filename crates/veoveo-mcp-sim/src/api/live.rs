@@ -1,5 +1,6 @@
 //! Shared wire types for live observations and portable pose recordings.
 use super::SimProvider;
+use super::assembly::{PartLayout, PartTransform};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use veoveo_types::{ResourceProfile, ResourceProfileSpec, ResourceRouteError, TaskId};
@@ -44,6 +45,9 @@ pub struct GeographicAnchor {
 pub struct ObservationFrame {
     pub tick: u32,
     pub poses: Vec<PoseObservation>,
+    /// Ordered by vehicle, then its sorted part layout. Empty for ABI 1 worlds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub part_poses: Vec<PartTransform>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -63,6 +67,10 @@ pub struct ObservedVehicle {
     pub start_xz_m: [f32; 2],
     pub destination_xz_m: [f32; 2],
     pub delivered_tick: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<PartLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_link: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -193,6 +201,7 @@ mod tests {
                 .map(|tick| ObservationFrame {
                     tick,
                     poses: Vec::new(),
+                    part_poses: Vec::new(),
                 })
                 .collect()
         };
@@ -208,6 +217,8 @@ mod tests {
                 start_xz_m: [0.0; 2],
                 destination_xz_m: [7.0, 1.0],
                 delivered_tick: None,
+                parts: Vec::new(),
+                delivery_link: None,
             }],
             first_tick: Some(5),
             last_tick: Some(10),

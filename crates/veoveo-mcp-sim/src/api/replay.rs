@@ -1,4 +1,5 @@
 //! A validated consumer projection of a retained Nexus pose recording.
+use super::assembly::{PartLayout, recording_fits, valid_layout};
 use super::live::{
     AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame, REROUTES_PER_SOURCE,
 };
@@ -27,6 +28,10 @@ pub struct ReplayVehicle {
     pub half_extents_m: [f32; 3],
     pub start_xz_m: [f32; 2],
     pub destination_xz_m: [f32; 2],
+    #[serde(default)]
+    pub parts: Vec<PartLayout>,
+    #[serde(default)]
+    pub delivery_link: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -87,6 +92,14 @@ impl Replay {
             return Err(RecordingError::Contract);
         }
         let mut names = BTreeSet::new();
+        let part_count = self
+            .vehicles
+            .iter()
+            .map(|vehicle| vehicle.parts.len())
+            .sum();
+        if !recording_fits(self.last_tick(), part_count) {
+            return Err(RecordingError::Contract);
+        }
         for vehicle in &self.vehicles {
             if !valid_entity(&vehicle.entity)
                 || !names.insert(vehicle.entity.as_str())
@@ -96,6 +109,15 @@ impl Replay {
                     .all(|extent| extent.is_finite() && *extent > 0.0)
                 || !valid_location(vehicle.start_xz_m)
                 || !valid_location(vehicle.destination_xz_m)
+                || !valid_layout(&vehicle.parts)
+                || if vehicle.parts.is_empty() {
+                    vehicle.delivery_link.is_some()
+                } else {
+                    !vehicle
+                        .delivery_link
+                        .as_ref()
+                        .is_some_and(|link| vehicle.parts.iter().any(|part| &part.link == link))
+                }
             {
                 return Err(RecordingError::Contract);
             }
@@ -108,7 +130,11 @@ impl Replay {
             return Err(RecordingError::Contract);
         }
         for (tick, frame) in self.frames.iter().enumerate() {
-            if frame.tick != tick as u32 || frame.poses.len() != self.vehicles.len() {
+            if frame.tick != tick as u32
+                || frame.poses.len() != self.vehicles.len()
+                || frame.part_poses.len() != part_count
+                || !frame.part_poses.iter().all(|pose| pose.valid())
+            {
                 return Err(RecordingError::Contract);
             }
             for (pose, vehicle) in frame.poses.iter().zip(&self.vehicles) {

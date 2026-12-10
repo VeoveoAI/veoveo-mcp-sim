@@ -228,8 +228,15 @@ delivery links and controller bindings resolve to unique declared names.
 Link and joint names are case-sensitive ASCII with letters, digits, underscore,
 hyphen or period and at most 64 bytes. Initial revolute limits must include
 zero. The adapter validates the complete tree, positive primitive dimensions,
-finite link origins and axis norms, and a bounded four-metre assembly envelope
-before construction. Meshes, visual resources, external references, DTD and
+finite link origins and axis norms, and an envelope sized to the five-metre
+margin between the legal route coordinates and the edge of the fixed floor.
+That envelope includes each link offset along the path from the root and its
+primitive radius, so the bound holds when the trailer articulates. Principal
+inertial moments must satisfy the physical triangle inequality after the
+solver's precision conversion. Normalize equivalent finite RPY rotations
+before conversion. Passive joint speed and effort fields are nonnegative
+model data; actuator effort and velocity bounds apply to explicitly declared
+motor targets. Meshes, visual resources, external references, DTD and
 entity declarations, simulation extensions, mimic joints and imported
 transmissions are outside this profile. Bound XML nesting before the existing
 URDF parser builds its tree. Pressure on a limit or an invalid configuration
@@ -243,8 +250,10 @@ The loader's direct string and file helpers combine parsing and conversion,
 and mesh-enabled conversion can open paths relative to its supplied directory.
 Compile without mesh features, reject mesh or visual references during
 admission, and give the primitive converter no resource directory. Preserve
-link names and positions by disabling link squeezing, and use authored
-inertials with zero-density colliders. The host supplies the fixed ground, spawn and
+link names and positions by disabling link squeezing. The host rotates each
+authored inertia into its link frame with Rapier's mass-property transform
+and applies it with zero-density colliders. The pinned URDF converter handles
+the inertial translation alone. The host supplies the fixed ground, spawn and
 contact settings. Use URDF's body-local joint axes and the loader's primitive
 frames, including the cylinder's URDF Z axis. The Sim import profile uses
 +X forward, +Y left and +Z up in the package's root frame. A proper rigid
@@ -272,7 +281,9 @@ The ABI 2 guest accepts each declared input through
 `vehicle_step(tick, dt_s) -> i32`, and returns each motor target through
 `vehicle_motor_target_rad_s(slot) -> f32`. Success is integer 1. Values and
 targets are finite f32, and the target must fit its declared and physical limits.
-The guest has a shared instruction budget for all observations, the step and
+Discovery and run admission validate declared property values without executing
+setters. The verified executable Task applies them once before allocating a
+solver. The guest has a shared instruction budget for all observations, the step and
 all outputs at each tick. It owns no host imports, solver handles or topology
 mutations. After a valid guest step, Sim applies the bounded targets to the
 finalized Nexus multibody motors before stepping; contact and motion are

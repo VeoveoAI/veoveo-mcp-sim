@@ -245,6 +245,13 @@ struct Loaded {
     digests: InputDigests,
 }
 
+struct Prepared {
+    scenario: Scenario,
+    rules: Rules,
+    models: Vec<model::Compiled>,
+    digests: InputDigests,
+}
+
 #[derive(Clone)]
 struct SetupUrls {
     reader: fetch::Reader,
@@ -387,7 +394,7 @@ async fn compiled(reader: &fetch::Reader, url: url::Url) -> Result<model::Compil
         .map_err(|_| anyhow::anyhow!("vehicle module failed descriptor and WebAssembly validation"))
 }
 
-async fn load(hub: url::Url, caller: HubClient, request: &NexusRunRequest) -> Result<Loaded> {
+async fn load(hub: url::Url, caller: HubClient, request: &NexusRunRequest) -> Result<Prepared> {
     let Setup {
         scenario,
         rules,
@@ -395,7 +402,7 @@ async fn load(hub: url::Url, caller: HubClient, request: &NexusRunRequest) -> Re
         setup_data,
         urls,
     } = setup(hub, caller, &request.scenario_url).await?;
-    let mut rovers = Vec::with_capacity(scenario.vehicles.len());
+    let mut models = Vec::with_capacity(scenario.vehicles.len());
     let mut vehicle_digests = Vec::with_capacity(scenario.vehicles.len());
     for input in &scenario.vehicles {
         let url = urls
@@ -404,26 +411,27 @@ async fn load(hub: url::Url, caller: HubClient, request: &NexusRunRequest) -> Re
             .map_err(|_| anyhow::anyhow!("invalid vehicle URL"))?;
         let model = compiled(&urls.reader, url).await?;
         vehicle_digests.push(model.info.sha256.clone());
-        let properties = input.properties.clone();
-        let rover =
-            tokio::task::spawn_blocking(move || vehicle::Vehicle::admit(model, &properties))
-                .await?
-                .map_err(|_| {
-                    anyhow::anyhow!(
-                        "vehicle module failed ABI admission or rejected its properties"
-                    )
-                })?;
-        rovers.push(rover);
+        model::effective(&model.info.descriptor, &input.properties)?;
+        models.push(model);
     }
+    let part_count = models
+        .iter()
+        .filter_map(|model| model.info.assembly.as_ref())
+        .map(|assembly| assembly.parts.len())
+        .sum::<usize>();
+    ensure!(
+        crate::api::assembly::recording_fits(scenario.max_ticks, part_count),
+        "assembly part samples would exceed the recording byte budget"
+    );
     let digests = InputDigests {
         scenario: scenario_sha256,
         vehicles: vehicle_digests,
         setup_data,
     };
-    Ok(Loaded {
+    Ok(Prepared {
         scenario,
         rules,
-        rovers,
+        models,
         digests,
     })
 }
@@ -486,11 +494,32 @@ async fn verify(
     input: &NexusRunRequest,
     admitted: &InputDigests,
 ) -> Result<Loaded> {
-    let loaded = load(hub, caller, input).await?;
-    if &loaded.digests != admitted {
+    let Prepared {
+        scenario,
+        rules,
+        models,
+        digests,
+    } = load(hub, caller, input).await?;
+    if &digests != admitted {
         bail!("simulation input bytes changed after admission");
     }
-    Ok(loaded)
+    tokio::task::spawn_blocking(move || {
+        let rovers = models
+            .into_iter()
+            .zip(&scenario.vehicles)
+            .map(|(model, input)| vehicle::Vehicle::admit(model, &input.properties))
+            .collect::<Result<Vec<_>>>()
+            .map_err(|_| {
+                anyhow::anyhow!("vehicle module failed ABI admission or rejected its properties")
+            })?;
+        Ok(Loaded {
+            scenario,
+            rules,
+            rovers,
+            digests,
+        })
+    })
+    .await?
 }
 
 #[cfg(test)]
@@ -503,6 +532,125 @@ mod gpu_integration {
     use tokio_util::sync::CancellationToken;
     use veoveo_hub_sdk::client::StaticBearer;
     use veoveo_types::TaskId;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires native WebGPU and the independently built ABI 2 Rust guest"]
+    async fn independently_published_cart_tows_and_delivers_the_measured_cargo_link() {
+        veoveo_hub_sdk::tls::install().expect("install the test HTTP crypto provider");
+        let guest = tokio::fs::read(
+            std::env::var_os("VEOVEO_ASSEMBLY_TEST_MODULE")
+                .expect("build the independent cart guest"),
+        )
+        .await
+        .unwrap();
+        let scenario = include_str!("../../../../examples/nexus-assembly/delivery.rhai");
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let endpoint = tokio::spawn(async move {
+            let app =
+                Router::new()
+                    .route("/delivery.rhai", get(move || async move { scenario }))
+                    .route(
+                        "/warehouse_cart.wasm",
+                        get(move || {
+                            let guest = guest.clone();
+                            async move {
+                                ([("content-type", "application/wasm")], guest).into_response()
+                            }
+                        }),
+                    );
+            axum::serve(listener, app).await.unwrap();
+        });
+        let hub = url::Url::parse("http://unused.invalid/").unwrap();
+        let caller = HubClient::new(
+            hub.join("mcp/testing").unwrap(),
+            reqwest::Client::new(),
+            StaticBearer::new("unused"),
+        );
+        let request = NexusRunRequest {
+            scenario_url: format!("{origin}/delivery.rhai"),
+        };
+        let models = list_models(hub.clone(), caller.clone(), &request.scenario_url)
+            .await
+            .unwrap();
+        assert_eq!(
+            models.vehicles[0]
+                .model
+                .assembly
+                .as_ref()
+                .unwrap()
+                .parts
+                .len(),
+            8
+        );
+        let admitted = admit(hub.clone(), caller.clone(), &request).await.unwrap();
+        let loaded = verify(hub, caller, &request, &admitted).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("warehouse.redb");
+        let recording = tokio::task::spawn_blocking(move || {
+            physics::run(
+                loaded,
+                TaskId::new(),
+                &store,
+                &CancellationToken::new(),
+                None,
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        endpoint.abort();
+        let bytes = serde_json::to_vec(&recording).unwrap();
+        if let Some(file) = std::env::var_os("VEOVEO_ASSEMBLY_TEST_RECORDING") {
+            std::fs::write(file, &bytes).unwrap();
+        }
+        let replay = crate::api::replay::Replay::read(&bytes).unwrap();
+        let vehicle = &replay.vehicles[0];
+        let part = |name| {
+            vehicle
+                .parts
+                .iter()
+                .position(|part| part.link == name)
+                .unwrap()
+        };
+        let first = replay.frame(0);
+        let moving = replay.frame(90);
+        let wheel = part("left-wheel");
+        assert!(
+            moving.part_poses[wheel].translation_m[0]
+                > first.part_poses[wheel].translation_m[0] + 0.10,
+            "powered wheel did not move its assembly forward"
+        );
+        assert_ne!(
+            moving.part_poses[wheel].rotation_xyzw,
+            first.part_poses[wheel].rotation_xyzw
+        );
+        assert_eq!(vehicle.delivery_link.as_deref(), Some("cargo"));
+        let [delivery] = replay.deliveries.as_slice() else {
+            let end = replay.frame(replay.last_tick());
+            panic!(
+                "expected a cargo receipt after {} ticks; final root {:?}, cargo {:?}",
+                end.tick,
+                end.poses[0].translation_m,
+                end.part_poses[part("cargo")].translation_m
+            );
+        };
+        let delivered = replay.frame(delivery.tick);
+        let cargo = delivered.part_poses[part("cargo")].translation_m;
+        assert!((cargo[0] - 5.0).hypot(cargo[2]) <= 0.55, "{cargo:?}");
+        assert!(
+            (delivered.poses[0].translation_m[0] - cargo[0]).abs() > 0.5,
+            "the cargo's measured pose must remain distinct from the chassis"
+        );
+        assert_eq!(recording.mission_outcome, "completed");
+        println!(
+            "warehouse cart recorded {} frames, cargo delivery tick {}, cargo {cargo:?}",
+            replay.last_tick() + 1,
+            delivery.tick
+        );
+    }
 
     /// Build the guest in examples/nexus-delivery with the documented rustc
     /// command and pass its path as VEOVEO_NEXUS_TEST_MODULE.

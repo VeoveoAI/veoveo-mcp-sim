@@ -7,7 +7,15 @@ use crate::api::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
-use nexus3d::rapier::prelude::{ColliderBuilder, Pose, RigidBodyBuilder};
+use nexus3d::rapier::glamx::EulerRot;
+use nexus3d::{
+    prelude::{NexusState, RbdCoupling},
+    rapier::prelude::{
+        ColliderBuilder, Group, InteractionGroups, JointAxis, MassProperties, Matrix, MotorModel,
+        Pose, RigidBodyBuilder, RigidBodyHandle, Rotation, SharedShape, Vector,
+    },
+    rbd::shaders::dynamics::{MultibodyInfo, MultibodyLinkWorkspace},
+};
 use quick_xml::{Reader, events::Event};
 use rapier3d_urdf::{
     UrdfLoaderOptions, UrdfRobot,
@@ -30,13 +38,277 @@ const MIN_HALF_EXTENT_M: f64 = 0.01;
 const MAX_ASSEMBLY_MASS_KG: f64 = 100.0;
 
 pub(super) struct GroundAssembly {
-    robot: UrdfRobot,
+    pub robot: UrdfRobot,
     description: AssemblyDescription,
+    pub mass_kg: f32,
+    link_names: Vec<String>,
 }
 
 impl GroundAssembly {
     pub fn description(&self) -> &AssemblyDescription {
         &self.description
+    }
+
+    pub fn root_extents(&self) -> [f32; 3] {
+        let root = self
+            .description
+            .parts
+            .iter()
+            .find(|part| part.link == self.description.root_link)
+            .expect("validated assembly root");
+        match root.geometry {
+            PartGeometry::Cuboid {
+                half_extents_m: [x, y, z],
+            } => [y, z, x],
+            PartGeometry::Cylinder {
+                radius_m,
+                half_length_m,
+            } => [radius_m, half_length_m, radius_m],
+        }
+    }
+
+    pub fn spawn(
+        mut self,
+        state: &mut NexusState,
+        bindings: &AssemblyBindings,
+        group_index: u32,
+        position: Vector,
+        heading: f32,
+    ) -> Result<SpawnedAssembly> {
+        // Package +X forward, +Y left, +Z up. Apply one proper rigid
+        // rotation to every body; local joint and collider frames stay authored.
+        let basis = Matrix::from_cols(-Vector::Z, -Vector::X, Vector::Y);
+        let rotation = Rotation::from_rotation_y(heading) * Rotation::from_mat3(&basis);
+        self.robot.append_transform(&Pose::from_rotation(rotation));
+        let bottom = self
+            .robot
+            .links
+            .iter()
+            .map(|link| {
+                let collider = &link.colliders[0].collider;
+                let world = *link.body.position() * *collider.position();
+                collider.shape().compute_aabb(&world).mins.y
+            })
+            .fold(f32::INFINITY, f32::min);
+        let position = position + Vector::Y * (0.025 - bottom);
+        self.robot
+            .append_transform(&Pose::from_translation(position));
+        let group = Group::from_bits_retain(1 << group_index);
+        let mut handles = BTreeMap::new();
+        let mut shapes = BTreeMap::new();
+        for link in self.robot.links {
+            let name = &self.link_names[link.urdf_link_index];
+            let body = state.insert_body(link.body, RbdCoupling::None);
+            let mut collider = link
+                .colliders
+                .into_iter()
+                .next()
+                .expect("admitted collider")
+                .collider;
+            collider.set_collision_groups(InteractionGroups::new(
+                group,
+                Group::ALL & !group,
+                Default::default(),
+            ));
+            shapes.insert(
+                name.clone(),
+                (collider.shared_shape().clone(), *collider.position()),
+            );
+            state.insert_collider_in(0, collider, Some(body));
+            handles.insert(name.clone(), body);
+        }
+        let joints = self.robot.joints;
+        let mut pending: Vec<_> = joints.into_iter().collect();
+        let mut placed = BTreeSet::from([self.description.root_link.as_str()]);
+        let mut child_by_joint = BTreeMap::new();
+        while !pending.is_empty() {
+            let index = pending
+                .iter()
+                .position(|joint| placed.contains(self.link_names[joint.link1].as_str()))
+                .context("URDF joints lost their admitted root order")?;
+            let mut joint = pending.remove(index);
+            let name = &self.description.joints[joint.urdf_joint_index].name;
+            if let Some(motor) = bindings.motors.iter().find(|motor| &motor.joint == name) {
+                joint
+                    .joint
+                    .set_motor_model(JointAxis::AngX, MotorModel::ForceBased)
+                    .set_motor_velocity(JointAxis::AngX, 0.0, 12.0)
+                    .set_motor_max_force(JointAxis::AngX, motor.max_effort_nm);
+            }
+            let parent = self.link_names[joint.link1].as_str();
+            let child = self.link_names[joint.link2].as_str();
+            state
+                .insert_multibody_joint(handles[parent], handles[child], joint.joint)
+                .context("Nexus rejected an admitted URDF joint")?;
+            child_by_joint.insert(name.clone(), handles[child]);
+            placed.insert(child);
+        }
+        let root = handles[&self.description.root_link];
+        let cargo = handles[&bindings.delivery_link];
+        let parts = self
+            .description
+            .parts
+            .into_iter()
+            .map(|layout| {
+                let handle = handles[&layout.link];
+                let (shape, local_pose) = shapes.remove(&layout.link).expect("admitted collider");
+                (layout, handle, shape, local_pose)
+            })
+            .collect();
+        Ok(SpawnedAssembly {
+            root,
+            cargo,
+            parts,
+            child_by_joint,
+        })
+    }
+}
+
+pub(super) struct SpawnedAssembly {
+    pub root: RigidBodyHandle,
+    cargo: RigidBodyHandle,
+    parts: Vec<(PartLayout, RigidBodyHandle, SharedShape, Pose)>,
+    child_by_joint: BTreeMap<String, RigidBodyHandle>,
+}
+
+pub(super) struct SolvedAssembly {
+    pub layout: Vec<PartLayout>,
+    parts: Vec<(usize, SharedShape, Pose)>,
+    pub poses: Vec<PartTransform>,
+    pub cargo_pose: Pose,
+    pub cargo_velocity: Vector,
+    cargo_slot: usize,
+    pub motor_slots: Vec<u32>,
+    joints: BTreeMap<String, JointSample>,
+    pub grounded: bool,
+}
+
+struct JointSample {
+    slot: usize,
+    angle: f32,
+    velocity: f32,
+}
+
+impl SpawnedAssembly {
+    pub fn bind(
+        self,
+        state: &NexusState,
+        infos: &[MultibodyInfo],
+        poses: &[Pose],
+        bindings: &AssemblyBindings,
+    ) -> Result<SolvedAssembly> {
+        let slot = |handle| {
+            state
+                .rigid_body_gpu_index(0, handle)
+                .map(|slot| slot as usize)
+                .context("Nexus omitted an assembly body")
+        };
+        let multibodies = state
+            .rbd
+            .as_ref()
+            .context("Nexus omitted the rigid state")?
+            .multibodies();
+        let joints = self
+            .child_by_joint
+            .into_iter()
+            .map(|(name, handle)| {
+                let [body, link] = multibodies.link_of_body(0, slot(handle)? as u32);
+                let info = infos
+                    .get(body as usize)
+                    .context("Nexus omitted an assembly multibody")?;
+                ensure!(link < info.num_links, "Nexus omitted an assembly hinge");
+                Ok((
+                    name,
+                    JointSample {
+                        slot: (info.first_link + link) as usize,
+                        angle: 0.0,
+                        velocity: 0.0,
+                    },
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let motor_slots = bindings
+            .motors
+            .iter()
+            .map(|motor| joints[&motor.joint].slot as u32)
+            .collect();
+        let mut layout = Vec::with_capacity(self.parts.len());
+        let mut parts = Vec::with_capacity(self.parts.len());
+        for (part, handle, shape, pose) in self.parts {
+            layout.push(part);
+            parts.push((slot(handle)?, shape, pose));
+        }
+        let cargo_slot = slot(self.cargo)?;
+        let cargo_pose = *poses
+            .get(cargo_slot)
+            .context("Nexus omitted the initial cargo pose")?;
+        let mut active = SolvedAssembly {
+            poses: Vec::with_capacity(parts.len()),
+            layout,
+            parts,
+            cargo_pose,
+            cargo_velocity: Vector::ZERO,
+            cargo_slot,
+            motor_slots,
+            joints,
+            grounded: false,
+        };
+        active.read_poses(poses)?;
+        Ok(active)
+    }
+}
+
+impl SolvedAssembly {
+    pub fn joint(&self, name: &str) -> Result<(f32, f32)> {
+        let sample = self
+            .joints
+            .get(name)
+            .context("Nexus omitted a named joint")?;
+        Ok((sample.angle, sample.velocity))
+    }
+
+    pub fn observe(
+        &mut self,
+        poses: &[Pose],
+        links: &[MultibodyLinkWorkspace],
+        dt: f32,
+    ) -> Result<()> {
+        let cargo = *poses
+            .get(self.cargo_slot)
+            .context("Nexus omitted the cargo link pose")?;
+        self.cargo_velocity = (cargo.translation - self.cargo_pose.translation) / dt;
+        self.cargo_pose = cargo;
+        self.read_poses(poses)?;
+        for joint in self.joints.values_mut() {
+            let angle = links
+                .get(joint.slot)
+                .context("Nexus omitted a joint measurement")?
+                .coords[0];
+            ensure!(
+                angle.is_finite(),
+                "Nexus reported an invalid joint measurement"
+            );
+            let delta = angle - joint.angle;
+            joint.velocity = delta.sin().atan2(delta.cos()) / dt;
+            joint.angle = angle;
+        }
+        Ok(())
+    }
+
+    fn read_poses(&mut self, poses: &[Pose]) -> Result<()> {
+        self.poses.clear();
+        self.grounded = false;
+        for (body_slot, shape, local_pose) in &self.parts {
+            let pose = poses
+                .get(*body_slot)
+                .context("Nexus omitted an assembly pose")?;
+            let sample = transform(pose);
+            ensure!(sample.valid(), "Nexus reported an invalid assembly pose");
+            self.poses.push(sample);
+            let geom_pose = *pose * *local_pose;
+            self.grounded |= shape.compute_aabb(&geom_pose).mins.y <= 0.08;
+        }
+        Ok(())
     }
 }
 
@@ -47,15 +319,22 @@ pub(super) fn parse(bytes: &[u8], bindings: &AssemblyBindings) -> Result<GroundA
     );
     let text = std::str::from_utf8(bytes).context("vehicle URDF must be UTF-8")?;
     check_xml(text)?;
-    let parsed = urdf_rs::read_from_string(text)
+    let mut parsed = urdf_rs::read_from_string(text)
         .map_err(|_| anyhow::anyhow!("vehicle URDF is malformed"))?;
-    let root = check_robot(&parsed, bindings)?;
-    let robot = UrdfRobot::from_robot(
+    let root = check_robot(&parsed, bindings)?.to_owned();
+    for link in &mut parsed.links {
+        normalize_rotation(&mut link.inertial.origin);
+        normalize_rotation(&mut link.collision[0].origin);
+    }
+    for joint in &mut parsed.joints {
+        normalize_rotation(&mut joint.origin);
+    }
+    let mut robot = UrdfRobot::from_robot(
         &parsed,
         UrdfLoaderOptions {
             squeeze_empty_fixed_links: false,
             create_colliders_from_visual_shapes: false,
-            apply_imported_mass_props: true,
+            apply_imported_mass_props: false,
             rigid_body_blueprint: RigidBodyBuilder::dynamic().can_sleep(false),
             collider_blueprint: ColliderBuilder::ball(0.5).density(0.0).friction(0.8),
             ..Default::default()
@@ -66,6 +345,24 @@ pub(super) fn parse(bytes: &[u8], bindings: &AssemblyBindings) -> Result<GroundA
         robot.links.len() == parsed.links.len() && robot.joints.len() == parsed.joints.len(),
         "URDF conversion changed the admitted topology"
     );
+    // Rapier's URDF converter applies the inertial origin's translation but
+    // does not rotate its tensor. Supply the mass properties in the link frame
+    // with Rapier's own transform and keep the converter's joint/collider frames.
+    for link in &mut robot.links {
+        let inertial = &parsed.links[link.urdf_link_index].inertial;
+        let [roll, pitch, yaw] = inertial.origin.rpy.0.map(|value| value as f32);
+        let frame = Pose::from_parts(
+            Vector::from_array(inertial.origin.xyz.0.map(|value| value as f32)),
+            Rotation::from_euler(EulerRot::ZYX, yaw, pitch, roll),
+        );
+        let mass = MassProperties::with_inertia_matrix(
+            Vector::ZERO,
+            inertial.mass.value as f32,
+            inertia_matrix(&inertial.inertia),
+        );
+        link.body
+            .set_additional_mass_properties(mass.transform_by(&frame), false);
+    }
     let mut parts = robot
         .links
         .iter()
@@ -85,8 +382,14 @@ pub(super) fn parse(bytes: &[u8], bindings: &AssemblyBindings) -> Result<GroundA
     let joints = parsed.joints.iter().map(joint_description).collect();
     Ok(GroundAssembly {
         robot,
+        mass_kg: parsed
+            .links
+            .iter()
+            .map(|link| link.inertial.mass.value as f32)
+            .sum(),
+        link_names: parsed.links.iter().map(|link| link.name.clone()).collect(),
         description: AssemblyDescription {
-            root_link: root.to_owned(),
+            root_link: root,
             parts,
             joints,
         },
@@ -274,14 +577,17 @@ fn length(value: [f64; 3]) -> f64 {
 
 fn check_origin(origin: &urdf_rs::Pose) -> Result<()> {
     ensure!(
-        length(origin.xyz.0) <= CONTACT_MARGIN_M
-            && origin
-                .rpy
-                .iter()
-                .all(|v| (-std::f64::consts::TAU..=std::f64::consts::TAU).contains(v)),
+        length(origin.xyz.0) <= CONTACT_MARGIN_M && origin.rpy.iter().all(|v| v.is_finite()),
         "invalid URDF local origin"
     );
     Ok(())
+}
+
+fn normalize_rotation(origin: &mut urdf_rs::Pose) {
+    origin.rpy.0 = origin
+        .rpy
+        .0
+        .map(|value| value.rem_euclid(std::f64::consts::TAU));
 }
 
 fn check_inertia(inertia: &Inertia, mass: f64) -> Result<()> {
@@ -308,7 +614,25 @@ fn check_inertia(inertia: &Inertia, mass: f64) -> Result<()> {
             && determinant > 0.0,
         "URDF inertia must be a finite positive-definite tensor"
     );
+    let principal =
+        MassProperties::with_inertia_matrix(Vector::ZERO, mass as f32, inertia_matrix(inertia))
+            .principal_inertia();
+    let largest = principal.max_element();
+    ensure!(
+        principal.is_finite()
+            && principal.min_element() > 0.0
+            && largest <= principal.element_sum() - largest + largest * 1e-5,
+        "URDF principal moments do not describe a physical inertia"
+    );
     Ok(())
+}
+
+fn inertia_matrix(inertia: &Inertia) -> Matrix {
+    Matrix::from_cols(
+        Vector::new(inertia.ixx as f32, inertia.ixy as f32, inertia.ixz as f32),
+        Vector::new(inertia.ixy as f32, inertia.iyy as f32, inertia.iyz as f32),
+        Vector::new(inertia.ixz as f32, inertia.iyz as f32, inertia.izz as f32),
+    )
 }
 
 fn check_joint(joint: &Joint) -> Result<()> {
@@ -323,8 +647,8 @@ fn check_joint(joint: &Joint) -> Result<()> {
     if joint.joint_type != JointType::Fixed {
         ensure!(
             (0.999..=1.001).contains(&length(joint.axis.xyz.0))
-                && joint.limit.velocity.is_finite()
-                && joint.limit.effort.is_finite(),
+                && (0.0..=f64::MAX).contains(&joint.limit.velocity)
+                && (0.0..=f64::MAX).contains(&joint.limit.effort),
             "invalid URDF hinge axis or actuator limit"
         );
     }
@@ -427,7 +751,7 @@ fn check_xml(text: &str) -> Result<()> {
                 );
             }
             Event::End(_) => depth -= 1,
-            Event::Text(text) if text.as_ref().iter().all(u8::is_ascii_whitespace) => (),
+            Event::Text(text) if text.iter().all(u8::is_ascii_whitespace) => (),
             Event::Decl(_) | Event::Comment(_) => (),
             Event::Eof => return Ok(()),
             _ => bail!("URDF may only contain bounded primitive assembly elements"),
@@ -472,6 +796,7 @@ mod tests {
             panic!("the root's authored inertia was omitted");
         };
         assert_eq!(inertial.local_com.to_array(), [0.02, 0.0, 0.03]);
+        assert!(inertial.reconstruct_inertia_matrix().x_axis.y.abs() > 0.05);
         let hitch = description
             .joints
             .iter()
@@ -493,6 +818,22 @@ mod tests {
             }
         );
         assert!(wheel.collider_pose.rotation_xyzw[3].abs() > 0.9999);
+        let equivalent = URDF.replace("0.14 -0.09 0.25", "0.14 -0.09 12.816370614359172");
+        let normalized = parse(equivalent.as_bytes(), &bindings()).unwrap();
+        let Some(RigidBodyAdditionalMassProps::MassProps(normalized_inertial)) =
+            normalized.robot.links[0]
+                .body
+                .mass_properties()
+                .additional_local_mprops
+                .as_deref()
+        else {
+            panic!("normalized frame lost the mass properties");
+        };
+        assert!(
+            normalized_inertial
+                .reconstruct_inertia_matrix()
+                .abs_diff_eq(inertial.reconstruct_inertia_matrix(), 1e-5)
+        );
     }
 
     #[test]
@@ -520,6 +861,17 @@ mod tests {
             (
                 URDF.replace("ixx=\"0.6\"", "ixx=\"-0.6\""),
                 "positive-definite",
+            ),
+            (
+                URDF.replace("ixx=\"0.6\"", "ixx=\"4.0\""),
+                "physical inertia",
+            ),
+            (
+                URDF.replace(
+                    "effort=\"0\" velocity=\"10\"",
+                    "effort=\"-1\" velocity=\"10\"",
+                ),
+                "hinge axis or actuator limit",
             ),
             (
                 URDF.replace("axis xyz=\"0 1 0\"", "axis xyz=\"0 0 0\""),

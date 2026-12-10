@@ -1,0 +1,26 @@
+# Warehouse cart and cargo trailer
+
+The independent Rust controller embeds the authored URDF and model descriptor.
+The fixture has two driven wheels, a passive roller and a two-wheel trailer.
+The trailer articulates about a passive hitch. Its fixed cargo link supplies
+the measured delivery position.
+
+```sh
+rustc --edition 2024 --crate-type cdylib --target wasm32-unknown-unknown \
+  -C opt-level=2 -C panic=abort -C strip=debuginfo warehouse_cart.rs -o warehouse_cart.wasm
+```
+
+Serve the Wasm and `delivery.rhai` at ordinary caller-readable URLs.
+`sim__inspect_vehicle` reports the admitted URDF parts and motor bindings
+without invoking the guest. Give `sim__list_scenario_vehicles` or `sim__run`
+the script URL to inspect or run that scenario.
+
+For a local GPU regression, set `VEOVEO_ASSEMBLY_TEST_MODULE` to the built
+guest and run this from the Sim repository. Optionally set
+`VEOVEO_ASSEMBLY_TEST_RECORDING` to save real retained poses for a viewer probe.
+
+```sh
+cargo test --locked -p veoveo-mcp-sim --features scoped-skills --lib \
+  independently_published_cart_tows_and_delivers_the_measured_cargo_link \
+  -- --ignored --nocapture
+```
