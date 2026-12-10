@@ -6,6 +6,7 @@ use bevy::{core_pipeline::tonemapping::Tonemapping, prelude::*};
 use clap::Parser;
 use follow::Follow;
 use std::{fs::File, io::Read, path::PathBuf};
+use veoveo_mcp_sim::api::assembly::{PartGeometry, PartLayout};
 use veoveo_mcp_sim::api::live::{LiveCursor, ObservationFrame, ObservationState};
 use veoveo_mcp_sim::api::replay::{MAX_RECORDING_BYTES, Replay};
 
@@ -51,6 +52,7 @@ struct Layout<'a> {
     start_xz_m: [f32; 2],
     destination_xz_m: Option<[f32; 2]>,
     delivered_tick: Option<u32>,
+    parts: &'a [PartLayout],
 }
 
 impl Display {
@@ -93,6 +95,7 @@ impl Display {
                         .iter()
                         .find(|event| event.entity == vehicle.entity)
                         .map(|event| event.tick),
+                    parts: &vehicle.parts,
                 })
                 .collect(),
             Source::Live(follow) => follow
@@ -105,6 +108,7 @@ impl Display {
                     start_xz_m: vehicle.start_xz_m,
                     destination_xz_m: follow.observation.destination(vehicle, self.tick()),
                     delivered_tick: vehicle.delivered_tick,
+                    parts: &vehicle.parts,
                 })
                 .collect(),
         }
@@ -112,7 +116,10 @@ impl Display {
 }
 
 #[derive(Component)]
-struct Rover(usize);
+enum RenderPose {
+    Chassis(usize),
+    Link(usize),
+}
 
 #[derive(Component)]
 struct Status;
@@ -204,10 +211,43 @@ fn setup(
         MeshMaterial3d(materials.add(Color::srgb(0.12, 0.17, 0.19))),
         Transform::from_translation(target),
     ));
+    let mut part_index = 0;
     for (index, vehicle) in layouts.iter().enumerate() {
+        if !vehicle.parts.is_empty() {
+            for part in vehicle.parts {
+                let (mesh, color) = match part.geometry {
+                    PartGeometry::Cuboid { half_extents_m } => (
+                        meshes.add(Cuboid::from_size(Vec3::from_array(half_extents_m) * 2.0)),
+                        ROVER_COLORS[index],
+                    ),
+                    PartGeometry::Cylinder {
+                        radius_m,
+                        half_length_m,
+                    } => (
+                        meshes.add(Cylinder::new(radius_m, half_length_m * 2.0)),
+                        Color::srgb(0.22, 0.25, 0.29),
+                    ),
+                };
+                commands.spawn((
+                    RenderPose::Link(part_index),
+                    Transform::default(),
+                    Visibility::default(),
+                    children![(
+                        Mesh3d(mesh),
+                        MeshMaterial3d(materials.add(color)),
+                        Transform::from_translation(Vec3::from_array(
+                            part.collider_pose.translation_m
+                        ))
+                        .with_rotation(Quat::from_array(part.collider_pose.rotation_xyzw)),
+                    )],
+                ));
+                part_index += 1;
+            }
+            continue;
+        }
         let half = Vec3::from_array(vehicle.half_extents_m);
         commands.spawn((
-            Rover(index),
+            RenderPose::Chassis(index),
             Mesh3d(meshes.add(Cuboid::from_size(half * 2.0))),
             MeshMaterial3d(materials.add(ROVER_COLORS[index])),
             Transform::default(),
@@ -324,7 +364,7 @@ fn advance(time: Res<Time>, mut display: ResMut<Display>) {
 
 fn draw(
     display: Res<Display>,
-    mut rovers: Query<(&Rover, &mut Transform, &mut Visibility)>,
+    mut rovers: Query<(&RenderPose, &mut Transform, &mut Visibility)>,
     mut labels: Query<&mut Text, With<Status>>,
     mut gizmos: Gizmos,
 ) {
@@ -337,11 +377,22 @@ fn draw(
         } else {
             Visibility::Inherited
         };
-        let Some(pose) = frame.poses.get(rover.0) else {
-            continue;
+        let sample = match *rover {
+            RenderPose::Chassis(index) => frame
+                .poses
+                .get(index)
+                .map(|pose| (pose.translation_m, pose.rotation_xyzw)),
+            RenderPose::Link(index) => frame
+                .part_poses
+                .get(index)
+                .map(|pose| (pose.translation_m, pose.rotation_xyzw)),
         };
-        transform.translation = Vec3::from_array(pose.translation_m);
-        transform.rotation = Quat::from_array(pose.rotation_xyzw);
+        if let Some((translation, rotation)) = sample {
+            transform.translation = Vec3::from_array(translation);
+            transform.rotation = Quat::from_array(rotation);
+        } else {
+            *visibility = Visibility::Hidden;
+        }
     }
     let vehicles = display.layouts();
     if !unavailable {

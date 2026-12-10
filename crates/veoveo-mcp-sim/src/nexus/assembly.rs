@@ -297,7 +297,7 @@ impl SolvedAssembly {
 
     fn read_poses(&mut self, poses: &[Pose]) -> Result<()> {
         self.poses.clear();
-        self.grounded = false;
+        let mut bottom = f32::INFINITY;
         for (body_slot, shape, local_pose) in &self.parts {
             let pose = poses
                 .get(*body_slot)
@@ -306,8 +306,9 @@ impl SolvedAssembly {
             ensure!(sample.valid(), "Nexus reported an invalid assembly pose");
             self.poses.push(sample);
             let geom_pose = *pose * *local_pose;
-            self.grounded |= shape.compute_aabb(&geom_pose).mins.y <= 0.08;
+            bottom = bottom.min(shape.compute_aabb(&geom_pose).mins.y);
         }
+        self.grounded = (-0.04..=0.08).contains(&bottom);
         Ok(())
     }
 }

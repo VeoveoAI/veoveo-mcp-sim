@@ -287,10 +287,17 @@ solver. The guest has a shared instruction budget for all observations, the step
 all outputs at each tick. It owns no host imports, solver handles or topology
 mutations. After a valid guest step, Sim applies the bounded targets to the
 finalized Nexus multibody motors before stepping; contact and motion are
-measured from the GPU. A cart steers through its wheel motors. Route and
-steering bind to the root. Delivery distance, settled speed and the native
-Axionomy fact use the measured pose of the descriptor's delivery link,
-with the existing run, entity and event identities and the sampled tick.
+measured from the GPU. A cart steers through its wheel motors. Route distance
+in metres and destination direction both use the horizontal displacement from
+the measured delivery link to the destination. Heading error in radians compares
+that direction with the measured chassis heading. Forward speed in metres per
+second and yaw rate in radians per second measure the driven chassis. Delivery
+settled speed and the native Axionomy fact use the measured delivery link, with
+the existing run, entity and event identities and the sampled tick. For settling,
+the lowest measured collider bound must be between 0.04 m below and 0.08 m
+above the floor and the chassis must be upright. This is a geometric placement
+check. Powered and idle trials on the same ground and route qualify motor-driven
+travel through the solver.
 
 Sim adds the authorized assembly description to the existing MCP and Rhai
 model projection. It exposes identities, parent/child joint relationships,

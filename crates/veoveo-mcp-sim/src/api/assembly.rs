@@ -39,7 +39,7 @@ impl PartTransform {
                     .rotation_xyzw
                     .into_iter()
                     .map(|value| value * value)
-                    .sum(),
+                    .sum::<f32>(),
             )
     }
 }

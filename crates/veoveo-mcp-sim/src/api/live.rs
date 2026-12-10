@@ -106,6 +106,35 @@ pub struct RunObservations {
 }
 
 impl RunObservations {
+    /// Validate the shape/tick table before a viewer assigns persistent part meshes.
+    pub fn part_frames_are_valid(&self) -> bool {
+        let part_count = self
+            .vehicles
+            .iter()
+            .map(|vehicle| vehicle.parts.len())
+            .sum::<usize>();
+        self.vehicles.iter().all(|vehicle| {
+            super::assembly::valid_layout(&vehicle.parts)
+                && match &vehicle.delivery_link {
+                    Some(link) => vehicle.parts.iter().any(|part| &part.link == link),
+                    None => vehicle.parts.is_empty(),
+                }
+        }) && self.frames.iter().all(|frame| {
+            frame.part_poses.len() == part_count && frame.part_poses.iter().all(|pose| pose.valid())
+        })
+    }
+
+    /// A run seals its link identity and primitive layout before tick zero.
+    pub fn same_part_layout(&self, other: &Self) -> bool {
+        self.vehicles
+            .iter()
+            .map(|vehicle| (&vehicle.entity, &vehicle.parts, &vehicle.delivery_link))
+            .eq(other
+                .vehicles
+                .iter()
+                .map(|vehicle| (&vehicle.entity, &vehicle.parts, &vehicle.delivery_link)))
+    }
+
     /// A prior server without route history can describe the newest route only.
     pub fn destination(&self, vehicle: &ObservedVehicle, tick: u32) -> Option<[f32; 2]> {
         if self.last_tick == Some(tick) {

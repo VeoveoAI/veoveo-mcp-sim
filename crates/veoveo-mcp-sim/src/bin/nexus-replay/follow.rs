@@ -89,7 +89,12 @@ impl Follow {
             } else if update.run == self.observation.run
                 && update.last_tick >= self.observation.last_tick
             {
-                self.observation = update;
+                if self.observation.same_part_layout(&update) {
+                    self.observation = update;
+                } else {
+                    self.unavailable = true;
+                    self.failed.store(true, Ordering::Release);
+                }
             }
         }
     }
@@ -138,7 +143,9 @@ async fn watch_run(
             continue;
         }
         if observation.state != ObservationState::Stopped
-            && (observation.frame != NEXUS_FRAME || !(1..=4).contains(&observation.vehicles.len()))
+            && (observation.frame != NEXUS_FRAME
+                || !(1..=4).contains(&observation.vehicles.len())
+                || !observation.part_frames_are_valid())
         {
             anyhow::bail!("the live view has unsupported simulation observations");
         }

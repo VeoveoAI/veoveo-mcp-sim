@@ -15,7 +15,7 @@ use crate::api::replay::RECORDING_FORMAT;
 use anyhow::{Context, Result, ensure};
 use bevy_app::{App, FixedUpdate};
 use bevy_ecs::system::NonSendMut;
-use khal::backend::{GpuBackend, WebGpu};
+use khal::backend::{Backend, GpuBackend, WebGpu};
 use nexus3d::{
     prelude::{BuiltInNexusPipeline, NexusCapacities, NexusState, RbdCoupling},
     rapier::prelude::{
@@ -695,15 +695,18 @@ impl Vehicle {
             .length()
     }
 
-    fn distance(&self) -> f32 {
+    fn route_delta(&self) -> Vec3 {
         let position = self
             .assembly
             .as_ref()
             .map_or(self.pose.translation, |assembly| {
                 assembly.cargo_pose.translation
             });
-        let difference = destination(&self.rover) - Vec3::new(position.x, 0.0, position.z);
-        difference.length()
+        destination(&self.rover) - Vec3::new(position.x, 0.0, position.z)
+    }
+
+    fn distance(&self) -> f32 {
+        self.route_delta().length()
     }
 
     fn grounded(&self) -> bool {
@@ -737,10 +740,10 @@ impl Vehicle {
     }
 
     fn motion(&self, tick: u32) -> vehicle::Motion {
-        let distance_m = self.distance();
+        let toward = self.route_delta();
+        let distance_m = toward.length();
         let forward = self.forward(self.pose);
         let heading_error_rad = if distance_m > self.rover.arrival_radius_m * 0.5 {
-            let toward = destination(&self.rover) - self.pose.translation;
             angle_delta(heading(toward), heading(forward))
         } else {
             0.0
