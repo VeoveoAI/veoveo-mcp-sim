@@ -81,7 +81,7 @@ pub(crate) async fn compare(
     let unavailable = || {
         ToolError::Rejected("the retained fork comparison is unavailable or not readable".into())
     };
-    let child = crate::runs::inspect_report(request.child_report, artifacts)
+    let child = crate::runs::inspect_child_report(request.child_report, artifacts)
         .await
         .map_err(|_| unavailable())?;
     let parent: ParentRun = serde_json::from_value(child.document["parentReport"].clone())

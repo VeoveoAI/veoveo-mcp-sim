@@ -2342,6 +2342,8 @@ parent, native point, input digests and selected move still agree.
 From a retained child, Compare with parent reads its bound parent report and
 both pose recordings as the current caller. It verifies the recorded fork
 position and matching physical prefix before comparing sampled trajectories.
+The retained parent binding must agree with the platform's native Artifact
+provenance edge on the child report.
 The shared tick stops at the earlier recording's end. Each side also shows
 its own final and delivery ticks. For articulated vehicles the trajectory
 uses the actual delivery link; other vehicles use their measured root poses.

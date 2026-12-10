@@ -680,6 +680,30 @@ pub(crate) async fn inspect_report(
     report: veoveo_mcp_artifact::contract::ArtifactId,
     artifacts: &ArtifactClient,
 ) -> Result<RunInspection, ToolError> {
+    read_report(report, artifacts, false).await
+}
+
+#[cfg(feature = "nexus")]
+pub(crate) async fn inspect_child_report(
+    report: ArtifactId,
+    artifacts: &ArtifactClient,
+) -> Result<RunInspection, ToolError> {
+    read_report(report, artifacts, true).await
+}
+
+fn require_native_parent(record: &ArtifactRecord, document: &Value) -> Result<(), ToolError> {
+    let failure = || rejected("the retained report has no matching native parent");
+    let parent: crate::relationships::ParentRun =
+        serde_json::from_value(document["parentReport"].clone()).map_err(|_| failure())?;
+    candidate_for_parent(record, Some(&parent)).ok_or_else(failure)?;
+    Ok(())
+}
+
+async fn read_report(
+    report: ArtifactId,
+    artifacts: &ArtifactClient,
+    require_parent: bool,
+) -> Result<RunInspection, ToolError> {
     tokio::time::timeout(Duration::from_secs(30), async {
         let downloaded = artifacts
             .download(report)
@@ -714,6 +738,9 @@ pub(crate) async fn inspect_report(
                 report_read_failed("decode", ReportReadFailure::class("response_validation"))
             })
             .map_err(|_| rejected("report does not contain valid JSON"))?;
+        if require_parent {
+            require_native_parent(&downloaded.artifact, &document)?;
+        }
         let (replay_arguments, pose_recording) = if document["backend"] == "nexus" {
             let recording = authorize_nexus_recording(&mut document, &identified.task_id, |id| {
                 recording_member_readable(artifacts, id)
@@ -1228,6 +1255,25 @@ mod tests {
             veoveo_mcp_artifact::contract::DerivedFrom::new(BTreeSet::from([parent.artifact]))
                 .unwrap();
         assert!(candidate_for_parent(&report, Some(&parent)).is_none());
+    }
+
+    #[test]
+    fn direct_child_inspection_requires_the_same_native_artifact_edge() {
+        let mut child = record();
+        let parent = crate::relationships::ParentRun {
+            artifact: ArtifactId::new(),
+            sha256: crate::admission::digest(b"parent"),
+        };
+        let document = serde_json::json!({"parentReport":parent});
+        assert!(require_native_parent(&child, &document).is_err());
+        child.provenance.derived_from =
+            veoveo_mcp_artifact::contract::DerivedFrom::new(BTreeSet::from([ArtifactId::new()]))
+                .unwrap();
+        assert!(require_native_parent(&child, &document).is_err());
+        child.provenance.derived_from =
+            veoveo_mcp_artifact::contract::DerivedFrom::new(BTreeSet::from([parent.artifact]))
+                .unwrap();
+        assert!(require_native_parent(&child, &document).is_ok());
     }
 
     fn derived_inspection(
