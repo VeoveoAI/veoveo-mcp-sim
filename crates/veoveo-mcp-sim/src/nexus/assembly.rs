@@ -679,7 +679,7 @@ fn joint_description(joint: &Joint) -> AssemblyJoint {
         axis: (joint.joint_type != JointType::Fixed)
             .then(|| joint.axis.xyz.0.map(|value| value as f32)),
         limits_rad: (joint.joint_type == JointType::Revolute)
-            .then(|| [joint.limit.lower as f32, joint.limit.upper as f32]),
+            .then_some([joint.limit.lower as f32, joint.limit.upper as f32]),
     }
 }
 
