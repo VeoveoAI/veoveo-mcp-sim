@@ -834,15 +834,21 @@ mission.
 
 This is one ordinary factory server. The factory builds the branch's
 `openshell/image/` context. It contains the pinned Rust and Rust-GPU toolchain
-and the libraries required for NVIDIA Vulkan. The image installs the pinned
-nightly with all components required by the Rust-GPU release and prepares the
-shader compiler in unattended mode. Both images run the Rust-GPU setup as their
-sandbox user, which also owns the Rustup lock and cache used by later builds. The
-repository's root check
-image uses the same shader toolchain setup, then checks the hosted and library
-features. Native Lore fetches the reviewed tree into `/sandbox/src`, and
-`openshell/run` builds the checkout with its committed Cargo.lock and serves
-Nexus through the normal MCP entry point.
+and the libraries required for NVIDIA Vulkan. The image installs the checkout's
+stable Rust components, the Rust-GPU nightly and its components at image build
+time. It prepares the shader compiler as the sandbox user in unattended mode.
+The repository's root check image uses the same shader toolchain setup, then
+checks the hosted and library features.
+
+In the Factory sandbox, the installation admits `/usr` read-only. Rustup
+selects the installed stable toolchain for the server and the installed nightly
+for shader builds. The prebuilt cargo-gpu compiler and its resolved metadata
+are readable under `/usr/local/share/veoveo`. Cargo writes its registry and
+Git checkout cache under `/sandbox/.cargo`, and compiler and shader build
+outputs are on the sandbox disk. Cargo-gpu takes its Rustup check lock in the
+system temporary directory. Native Lore fetches the reviewed tree into
+`/sandbox/src`, and `openshell/run` builds the checkout with its committed
+Cargo.lock and serves Nexus through the normal MCP entry point.
 
 Deployment keys remain under `/sandbox/state/keys` and run scratch under
 `/sandbox/state/sim/runs`. Deployment, registration, Hub and port settings use
