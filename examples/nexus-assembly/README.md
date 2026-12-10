@@ -1,7 +1,7 @@
 # Warehouse cart and cargo trailer
 
 The independent Rust controller embeds the authored URDF and model descriptor.
-The fixture has two driven wheels, a passive roller and a two-wheel trailer.
+The fixture has two driven wheels, a passive swivel caster and a two-wheel trailer.
 The trailer articulates about a passive hitch. Its fixed cargo link supplies
 the measured delivery position.
 

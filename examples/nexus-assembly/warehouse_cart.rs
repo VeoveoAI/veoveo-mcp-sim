@@ -15,6 +15,7 @@ static OBSERVED: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
 static TARGETS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 static STEERING_GAIN: AtomicU32 = AtomicU32::new(2.5_f32.to_bits());
 static DRIVE_SCALE: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+static STEERING_TRIM: AtomicU32 = AtomicU32::new(0);
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
@@ -58,16 +59,26 @@ pub extern "C" fn vehicle_set_observation(slot: i32, value: f32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn vehicle_step(_tick: i32, _dt_s: f32) -> i32 {
-    let [distance, cruise, heading, hitch, left, right] =
+pub extern "C" fn vehicle_step(_tick: i32, dt_s: f32) -> i32 {
+    let [distance, cruise, heading, hitch, _, _] =
         core::array::from_fn(|index| f32::from_bits(OBSERVED[index].load(Ordering::Relaxed)));
-    let gain = vehicle_property(1);
-    let cruise_rad_s = ((distance - 0.26) * 1.5).clamp(0.0, cruise) / 0.16;
-    let turning = if distance > 1.4 {
-        (heading * gain + 0.2 * hitch - 0.10 * (right - left)).clamp(-3.0, 3.0)
+    let old_trim = f32::from_bits(STEERING_TRIM.load(Ordering::Relaxed));
+    let (turning, trim) = if distance > 0.42 {
+        let trim = (old_trim + 1.8 * heading * dt_s).clamp(-2.0, 2.0);
+        (
+            (heading * vehicle_property(1) + trim).clamp(-3.5, 3.5),
+            trim,
+        )
     } else {
-        0.0
+        (0.0, 0.0)
     };
+    STEERING_TRIM.store(trim.to_bits(), Ordering::Relaxed);
+    let turn_scale = (1.0 - heading.abs() / 1.5).clamp(0.20, 1.0);
+    let hitch_scale = (1.0 - 0.25 * hitch.abs()).clamp(0.70, 1.0);
+    let approach = ((distance - 0.26) * 1.1).clamp(0.0, cruise * 0.80);
+    let cruise_rad_s = approach * turn_scale * hitch_scale / 0.16;
+    // The calibrated ground assembly turns toward positive yaw when the
+    // right wheel rotates faster than the left.
     for (value, target) in [cruise_rad_s - turning, cruise_rad_s + turning]
         .into_iter()
         .zip(&TARGETS)

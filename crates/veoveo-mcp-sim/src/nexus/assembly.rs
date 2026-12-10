@@ -781,8 +781,8 @@ mod tests {
         let assembly = parse(URDF.as_bytes(), &bindings()).unwrap();
         let description = assembly.description();
         assert_eq!(description.root_link, "cart");
-        assert_eq!(description.parts.len(), 8);
-        assert_eq!(description.joints.len(), 7);
+        assert_eq!(description.parts.len(), 9);
+        assert_eq!(description.joints.len(), 8);
         assert!(
             description
                 .parts

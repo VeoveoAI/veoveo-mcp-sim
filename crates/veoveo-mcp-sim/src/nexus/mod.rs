@@ -624,7 +624,7 @@ mod gpu_integration {
                 .unwrap()
                 .parts
                 .len(),
-            8
+            9
         );
         let directory = tempfile::tempdir().unwrap();
         let run = async |name: &str| {

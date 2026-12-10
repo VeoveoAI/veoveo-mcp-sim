@@ -38,6 +38,13 @@
       <geometry><cylinder radius="0.10" length="0.09"/></geometry>
     </collision>
   </link>
+  <link name="rear-swivel">
+    <inertial>
+      <mass value="0.20"/>
+      <inertia ixx="0.0004" ixy="0" ixz="0" iyy="0.0005" iyz="0" izz="0.0006"/>
+    </inertial>
+    <collision><geometry><box size="0.12 0.09 0.06"/></geometry></collision>
+  </link>
   <link name="trailer">
     <inertial>
       <mass value="6"/>
@@ -85,9 +92,13 @@
     <origin xyz="0.11 -0.31 -0.10"/><axis xyz="0 1 0"/>
     <limit effort="16" velocity="15"/>
   </joint>
+  <joint name="rear-caster-swivel" type="continuous">
+    <parent link="cart"/><child link="rear-swivel"/>
+    <origin xyz="-0.28 0 -0.08"/><axis xyz="0 0 1"/>
+  </joint>
   <joint name="rear-axle" type="continuous">
-    <parent link="cart"/><child link="rear-roller"/>
-    <origin xyz="-0.34 0 -0.16"/><axis xyz="0 1 0"/>
+    <parent link="rear-swivel"/><child link="rear-roller"/>
+    <origin xyz="-0.06 0 -0.08"/><axis xyz="0 1 0"/>
   </joint>
   <joint name="hitch" type="revolute">
     <parent link="cart"/><child link="trailer"/>
