@@ -1,6 +1,8 @@
 //! A desktop run follows Hub observations using the SDK command line's existing sign-in.
 use futures::StreamExt;
 use std::{
+    ffi::OsString,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -35,7 +37,8 @@ impl Follow {
         task: String,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         veoveo_hub_sdk::tls::install()?;
-        let grants = GrantStore::new(GrantStore::default_directory(
+        let grants = GrantStore::new(grant_directory(
+            std::env::var_os("VEOVEO_CLI_GRANT_DIRECTORY"),
             std::env::var_os("XDG_CONFIG_HOME"),
             std::env::var_os("HOME"),
         )?);
@@ -97,6 +100,39 @@ impl Follow {
                 }
             }
         }
+    }
+}
+
+fn grant_directory(
+    configured: Option<OsString>,
+    xdg_config_home: Option<OsString>,
+    home: Option<OsString>,
+) -> anyhow::Result<PathBuf> {
+    match configured {
+        Some(path) => Ok(path.into()),
+        None => GrantStore::default_directory(xdg_config_home, home),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grant_directory;
+    use std::path::Path;
+
+    #[test]
+    fn viewer_uses_the_cli_grant_directory_before_the_default() {
+        assert_eq!(
+            grant_directory(Some("/grants".into()), Some("/xdg".into()), None).unwrap(),
+            Path::new("/grants"),
+        );
+        assert_eq!(
+            grant_directory(None, Some("/xdg".into()), None).unwrap(),
+            Path::new("/xdg/veoveo-hub-sdk-cli/grants"),
+        );
+        assert_eq!(
+            grant_directory(None, Some("relative".into()), Some("/home/example".into())).unwrap(),
+            Path::new("/home/example/.config/veoveo-hub-sdk-cli/grants"),
+        );
     }
 }
 

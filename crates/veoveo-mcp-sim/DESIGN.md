@@ -145,7 +145,9 @@ and has no pinned executable replay URL. The viewer replays the poses.
 
 The optional `nexus-replay` Bevy desktop program opens the caller's downloaded
 recording in local metres. It can also follow the active run using the person's
-stored Hub SDK CLI sign-in. For live follow it resolves the supplied canonical
+stored Hub SDK CLI sign-in. It looks in `VEOVEO_CLI_GRANT_DIRECTORY` when set
+and otherwise uses the CLI's standard XDG or home-based grant directory.
+For live follow it resolves the supplied canonical
 Task handle through `tasks/get` and subscribes to that Task's authorized live
 resource. The desktop retains the newest observed window. Playback and seek
 control only the selected tick. During a live run a viewer can hold an
