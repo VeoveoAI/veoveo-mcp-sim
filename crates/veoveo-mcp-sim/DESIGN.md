@@ -806,7 +806,9 @@ This is one ordinary factory server. The factory builds the branch's
 `openshell/image/` context. It contains the pinned Rust and Rust-GPU toolchain
 and the libraries required for NVIDIA Vulkan. The image installs the pinned
 nightly with all components required by the Rust-GPU release and prepares the
-shader compiler in unattended mode. The repository's root check
+shader compiler in unattended mode. Both images run the Rust-GPU setup as their
+sandbox user, which also owns the Rustup lock and cache used by later builds. The
+repository's root check
 image uses the same shader toolchain setup, then checks the hosted and library
 features. Native Lore fetches the reviewed tree into `/sandbox/src`, and
 `openshell/run` builds the checkout with its committed Cargo.lock and serves

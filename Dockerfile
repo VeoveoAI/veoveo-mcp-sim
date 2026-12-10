@@ -6,14 +6,15 @@ FROM rust:1.100.0-trixie@sha256:223cc32ddca8f3ee90c436dbc94b6b5f052ea7f9653c5201
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates clang cmake git pkg-config \
     && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log \
-    && rustup component add clippy rustfmt
-ENV XDG_CACHE_HOME=/var/cache/veoveo
-COPY openshell/image/install-nexus-toolchain.sh /tmp/install-nexus-toolchain.sh
-RUN sh /tmp/install-nexus-toolchain.sh \
-    && rm /tmp/install-nexus-toolchain.sh \
     && useradd --create-home --uid 1000 --shell /bin/bash sandbox \
+    && mkdir -p /var/cache/veoveo \
     && chown -R sandbox:sandbox /var/cache/veoveo /usr/local/rustup /usr/local/cargo
+ENV XDG_CACHE_HOME=/var/cache/veoveo
 USER sandbox
+COPY --chown=sandbox:sandbox openshell/image/install-nexus-toolchain.sh /tmp/install-nexus-toolchain.sh
+RUN rustup component add clippy rustfmt \
+    && sh /tmp/install-nexus-toolchain.sh \
+    && rm /tmp/install-nexus-toolchain.sh
 
 FROM dev AS source
 WORKDIR /home/sandbox/src
