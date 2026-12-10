@@ -287,8 +287,8 @@ fn setup(
         children![
             (Text::new(""), TextFont::from_font_size(18.0), TextColor(Color::WHITE), Status),
             (Text::new(match &display.source {
-                Source::Recording(_) => "Space  Play/pause     ← / →  Step one tick     PgUp / PgDn  Seek one second\nHome / End  Start or end     D  Next delivery",
-                Source::Live(_) => "Space  Hold/resume live     ← / →  Step one tick     PgUp / PgDn  Seek one second\nHome  Oldest observed tick     End  Resume live",
+                Source::Recording(_) => "Space  Play/pause     Left/Right  Step one tick     PgUp / PgDn  Seek one second\nHome / End  Start or end     D  Next delivery",
+                Source::Live(_) => "Space  Hold/resume live     Left/Right  Step one tick     PgUp / PgDn  Seek one second\nHome  Oldest observed tick     End  Resume live",
             }),
              TextFont::from_font_size(14.0), TextColor(Color::srgb(0.73, 0.81, 0.85))),
         ],
