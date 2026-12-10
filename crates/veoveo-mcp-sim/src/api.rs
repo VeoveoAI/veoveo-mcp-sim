@@ -93,7 +93,7 @@ pub type RunCall = RunRequest;
 #[serde(untagged)]
 pub enum RunSource {
     Nexus(NexusRunRequest),
-    Legacy(RunRequest),
+    Legacy(Box<RunRequest>),
 }
 
 #[cfg(feature = "nexus")]
@@ -522,6 +522,27 @@ mod tests {
             serde_json::to_value(page).unwrap()["nextCursor"],
             "next-page"
         );
+    }
+
+    #[cfg(feature = "nexus")]
+    #[test]
+    fn run_call_keeps_both_request_sources_flat() {
+        use serde_json::{from_value, json, to_value};
+
+        let nexus = json!({"scenarioUrl":"https://scenarios.example/delivery.rhai"});
+        let call: RunCall = from_value(nexus.clone()).unwrap();
+        assert!(matches!(&call.source, RunSource::Nexus(_)));
+        assert_eq!(to_value(call).unwrap(), nexus);
+
+        let legacy = json!({"repository":"ab".repeat(16),"revision":"main"});
+        let call: RunCall = from_value(legacy.clone()).unwrap();
+        assert!(matches!(&call.source, RunSource::Legacy(_)));
+        let plain: RunRequest = from_value(legacy.clone()).unwrap();
+        assert_eq!(to_value(call).unwrap(), to_value(plain).unwrap());
+
+        let mut mixed = legacy;
+        mixed["scenarioUrl"] = nexus["scenarioUrl"].clone();
+        assert!(from_value::<RunCall>(mixed).is_err());
     }
 
     #[test]

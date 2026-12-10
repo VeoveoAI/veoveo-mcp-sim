@@ -133,7 +133,7 @@ impl DurableTaskService for SimTasks {
                 })
                 .map_err(internal)?
             }
-            crate::api::RunSource::Legacy(request) => self.admit_legacy(request, caller).await?,
+            crate::api::RunSource::Legacy(request) => self.admit_legacy(*request, caller).await?,
         };
         #[cfg(not(feature = "nexus"))]
         let admitted = self.admit_legacy(run, caller).await?;
