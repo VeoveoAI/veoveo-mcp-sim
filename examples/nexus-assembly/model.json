@@ -21,6 +21,7 @@
     ]
   },
   "properties": [
-    { "slot": 1, "key": "steering_gain", "name": "Steering gain", "unit": "1/s", "access": "tunable", "default": 2.5, "min": 1.0, "max": 4.0 }
+    { "slot": 1, "key": "steering_gain", "name": "Steering gain", "unit": "1/s", "access": "tunable", "default": 2.5, "min": 1.0, "max": 4.0 },
+    { "slot": 2, "key": "drive_scale", "name": "Drive scale", "unit": "1", "access": "tunable", "default": 1.0, "min": 0.0, "max": 1.0 }
   ]
 }

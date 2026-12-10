@@ -18,6 +18,9 @@ the script URL to inspect or run that scenario.
 For a local GPU regression, set `VEOVEO_ASSEMBLY_TEST_MODULE` to the built
 guest and run this from the Sim repository. Optionally set
 `VEOVEO_ASSEMBLY_TEST_RECORDING` to save real retained poses for a viewer probe.
+Set `VEOVEO_ASSEMBLY_TURN_RECORDING` to retain the off-axis run as well. The
+regression compares the same cart powered and idle, applies a fixed-tick
+reroute and checks the passive hitch and independent cargo delivery pose.
 
 ```sh
 cargo test --locked -p veoveo-mcp-sim --features scoped-skills --lib \

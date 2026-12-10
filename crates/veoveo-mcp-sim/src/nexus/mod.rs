@@ -544,6 +544,19 @@ mod gpu_integration {
         .await
         .unwrap();
         let scenario = include_str!("../../../../examples/nexus-assembly/delivery.rhai");
+        let idle_scenario = scenario.replace("maxTicks: 1400", "maxTicks: 200").replace(
+            "cruiseMps: 1.1,",
+            "cruiseMps: 1.1, properties: [#{key: \"drive_scale\", value: 0.0}],",
+        );
+        let turned_scenario = format!(
+            r#"{scenario}
+            fn on_tick(tick, rovers) {{
+                if tick == 120 {{
+                    return #{{entity: rovers[0].entity, destination_xz_m: [6.0, 1.2]}};
+                }}
+                ()
+            }}"#
+        );
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -552,6 +565,20 @@ mod gpu_integration {
             let app =
                 Router::new()
                     .route("/delivery.rhai", get(move || async move { scenario }))
+                    .route(
+                        "/idle.rhai",
+                        get(move || {
+                            let source = idle_scenario.clone();
+                            async move { source }
+                        }),
+                    )
+                    .route(
+                        "/turned.rhai",
+                        get(move || {
+                            let source = turned_scenario.clone();
+                            async move { source }
+                        }),
+                    )
                     .route(
                         "/warehouse_cart.wasm",
                         get(move || {
@@ -585,23 +612,30 @@ mod gpu_integration {
                 .len(),
             8
         );
-        let admitted = admit(hub.clone(), caller.clone(), &request).await.unwrap();
-        let loaded = verify(hub, caller, &request, &admitted).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
-        let store = directory.path().join("warehouse.redb");
-        let recording = tokio::task::spawn_blocking(move || {
-            physics::run(
-                loaded,
-                TaskId::new(),
-                &store,
-                &CancellationToken::new(),
-                None,
-            )
-        })
-        .await
-        .unwrap()
-        .unwrap();
-        endpoint.abort();
+        let run = async |name: &str| {
+            let request = NexusRunRequest {
+                scenario_url: format!("{origin}/{name}.rhai"),
+            };
+            let admitted = admit(hub.clone(), caller.clone(), &request).await.unwrap();
+            let loaded = verify(hub.clone(), caller.clone(), &request, &admitted)
+                .await
+                .unwrap();
+            let store = directory.path().join(format!("{name}.redb"));
+            tokio::task::spawn_blocking(move || {
+                physics::run(
+                    loaded,
+                    TaskId::new(),
+                    &store,
+                    &CancellationToken::new(),
+                    None,
+                )
+            })
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        let recording = run("delivery").await;
         let bytes = serde_json::to_vec(&recording).unwrap();
         if let Some(file) = std::env::var_os("VEOVEO_ASSEMBLY_TEST_RECORDING") {
             std::fs::write(file, &bytes).unwrap();
@@ -649,6 +683,67 @@ mod gpu_integration {
             "warehouse cart recorded {} frames, cargo delivery tick {}, cargo {cargo:?}",
             replay.last_tick() + 1,
             delivery.tick
+        );
+
+        let idle = run("idle").await;
+        let idle_start = idle.frames[0].part_poses[wheel].translation_m;
+        let idle_end = idle.frames.last().unwrap().part_poses[wheel].translation_m;
+        let idle_distance = (idle_end[0] - idle_start[0]).hypot(idle_end[2] - idle_start[2]);
+        let powered_distance =
+            moving.part_poses[wheel].translation_m[0] - first.part_poses[wheel].translation_m[0];
+        assert!(
+            powered_distance > idle_distance + 0.10,
+            "{powered_distance} versus idle {idle_distance} m"
+        );
+        assert!(idle.deliveries.is_empty());
+
+        let turn = run("turned").await;
+        let turn_bytes = serde_json::to_vec(&turn).unwrap();
+        if let Some(file) = std::env::var_os("VEOVEO_ASSEMBLY_TURN_RECORDING") {
+            std::fs::write(file, &turn_bytes).unwrap();
+        }
+        endpoint.abort();
+        let turn_replay = crate::api::replay::Replay::read(&turn_bytes).unwrap();
+        assert!(
+            turn_replay
+                .reroutes
+                .iter()
+                .any(|route| route.effective_tick == 121)
+        );
+        let (root, trailer, cargo) = (part("cart"), part("trailer"), part("cargo"));
+        let mut largest_hitch: f32 = 0.0;
+        let mut crossed_with_cargo_behind = false;
+        for tick in 121..=turn_replay.last_tick() {
+            let frame = turn_replay.frame(tick);
+            let cart = frame.part_poses[root];
+            let trailer = frame.part_poses[trailer];
+            let cargo = frame.part_poses[cargo];
+            let dot: f32 = cart
+                .rotation_xyzw
+                .into_iter()
+                .zip(trailer.rotation_xyzw)
+                .map(|(a, b)| a * b)
+                .sum();
+            largest_hitch = largest_hitch.max(2.0 * dot.abs().clamp(0.0, 1.0).acos());
+            crossed_with_cargo_behind |= cart.translation_m[0] >= 6.0
+                && (cargo.translation_m[0] - 6.0).hypot(cargo.translation_m[2] - 1.2) > 0.55;
+        }
+        assert!(
+            (0.03..0.95).contains(&largest_hitch),
+            "observed hitch excursion {largest_hitch} radians"
+        );
+        assert!(
+            crossed_with_cargo_behind,
+            "the off-axis run did not exercise the chassis passing the cargo target"
+        );
+        let [delivered] = turn_replay.deliveries.as_slice() else {
+            panic!("turned cargo did not deliver at its own measured pose");
+        };
+        let cargo = turn_replay.frame(delivered.tick).part_poses[cargo].translation_m;
+        assert!((cargo[0] - 6.0).hypot(cargo[2] - 1.2) <= 0.55, "{cargo:?}");
+        println!(
+            "powered {powered_distance:.3} m by tick 90; idle {idle_distance:.3} m by tick 200; turned hitch {largest_hitch:.3} rad and delivered at tick {}",
+            delivered.tick
         );
     }
 

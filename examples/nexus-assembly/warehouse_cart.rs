@@ -14,6 +14,7 @@ static ASSEMBLY: [u8; include_bytes!("cart.urdf").len()] = *include_bytes!("cart
 static OBSERVED: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
 static TARGETS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 static STEERING_GAIN: AtomicU32 = AtomicU32::new(2.5_f32.to_bits());
+static DRIVE_SCALE: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
@@ -27,20 +28,23 @@ pub extern "C" fn vehicle_abi_version() -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn vehicle_set_property(slot: i32, value: f32) -> i32 {
-    if slot != 1 || !(1.0..=4.0).contains(&value) {
-        return 0;
-    }
-    STEERING_GAIN.store(value.to_bits(), Ordering::Relaxed);
+    let property = match slot {
+        1 if (1.0..=4.0).contains(&value) => &STEERING_GAIN,
+        2 if (0.0..=1.0).contains(&value) => &DRIVE_SCALE,
+        _ => return 0,
+    };
+    property.store(value.to_bits(), Ordering::Relaxed);
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn vehicle_property(slot: i32) -> f32 {
-    if slot == 1 {
-        f32::from_bits(STEERING_GAIN.load(Ordering::Relaxed))
-    } else {
-        f32::NAN
-    }
+    let property = match slot {
+        1 => &STEERING_GAIN,
+        2 => &DRIVE_SCALE,
+        _ => return f32::NAN,
+    };
+    f32::from_bits(property.load(Ordering::Relaxed))
 }
 
 #[unsafe(no_mangle)]
@@ -68,7 +72,8 @@ pub extern "C" fn vehicle_step(_tick: i32, _dt_s: f32) -> i32 {
         .into_iter()
         .zip(&TARGETS)
     {
-        target.store(value.clamp(-12.0, 12.0).to_bits(), Ordering::Relaxed);
+        let rate = value.clamp(-12.0, 12.0) * vehicle_property(2);
+        target.store(rate.to_bits(), Ordering::Relaxed);
     }
     1
 }
