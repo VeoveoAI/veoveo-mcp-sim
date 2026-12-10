@@ -1,7 +1,10 @@
 ---
 name: run-mission
-description: Run and inspect a finite project-defined simulation and its retained evidence.
+description: Run and inspect a project-defined mission on a Sim deployment with an installed Isaac worker.
 ---
+
+This guide applies to a deployment with an installed Isaac worker. For a Nexus
+delivery simulation, follow `skill://sim/run-delivery/SKILL.md`.
 
 Call `sim__run` with native MCP Task support. Name the caller-readable Bioma source
 repository and branch or exact revision, and the exact controller Artifact ID and

@@ -346,8 +346,14 @@ reference selection during this qualification.
 
 The Nexus-enabled server's MCP initialization names `sim__run`, the scenario
 context, the model inspection tool and `skills/list`. The same instructions
-name the embedded mission skill. An authorized package is discovered in its
-own listing or explicit scenario, since the initialization text is shared.
+point to the embedded `run-delivery` skill for the scenario URL, Task,
+TimelineTree, replay and acting workflow. The guide distinguishes Hub's Task
+handle from the native run UUID used by Sim control and observation routes.
+It shows how to inspect a selected native point and reopen or act on an
+authorized child using the existing APIs. The `run-mission` skill describes
+the separately installed Isaac worker and its project and controller inputs.
+An authorized package is discovered in its own listing or explicit scenario,
+since the initialization text is shared.
 
 `sim://rhai/scenario` describes the actual registered Nexus setup engine.
 It uses the `ai.veoveo/rhai` pilot context shape to present types and

@@ -41,6 +41,11 @@ static SKILLS: LazyLock<ServerSkills> = LazyLock::new(|| veoveo_hub_sdk::server_
 static SETUP: LazyLock<McpServerSetup<SimContract>> =
     LazyLock::new(|| McpServerSetup::new().expect("simulation MCP setup"));
 
+#[cfg(any(feature = "nexus", test))]
+const DELIVERY_GUIDE: &str = "skill://sim/run-delivery/SKILL.md";
+#[cfg(any(not(feature = "nexus"), test))]
+const ISAAC_GUIDE: &str = "skill://sim/run-mission/SKILL.md";
+
 #[derive(Clone)]
 pub struct SimMcp {
     hub: url::Url,
@@ -344,10 +349,14 @@ impl McpServerContract for SimContract {
         config.capabilities = capabilities;
         config.server_info = rmcp::model::Implementation::new("sim", env!("CARGO_PKG_VERSION"));
         #[cfg(feature = "nexus")]
-        let instructions = "Runs finite Bevy and Nexus delivery simulations as sim__run Tasks and records measured poses and native Axionomy deliveries. Read sim://rhai/scenario for the scenario bindings and use sim__list_scenario_vehicles to inspect a selected scenario. Use skills/list to discover available guidance. The embedded mission guide is at skill://sim/run-mission/SKILL.md.";
+        let instructions = format!(
+            "Runs finite Bevy and Nexus delivery simulations as sim__run Tasks with scenarioUrl. Read sim://rhai/scenario for Rhai bindings and use sim__list_scenario_vehicles to inspect a scenario. Use skills/list for package guidance. Read {DELIVERY_GUIDE} for measured replay, native TimelineTree, reruns, forks and live moves."
+        );
         #[cfg(not(feature = "nexus"))]
-        let instructions = "Runs finite Go2 missions through native Axionomy semantics and a private Isaac worker. The mission guide is at skill://sim/run-mission/SKILL.md.";
-        config.instructions = Some(instructions.into());
+        let instructions = format!(
+            "Runs finite Go2 missions through native Axionomy semantics and a private Isaac worker. The mission guide is at {ISAAC_GUIDE}."
+        );
+        config.instructions = Some(instructions);
         config
     }
 }
@@ -373,6 +382,29 @@ pub fn registration(
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        DELIVERY_GUIDE, ISAAC_GUIDE, McpServerContract, SimContract, SimMcp, SimPermission,
+    };
+    use serde_json::json;
+    use veoveo_hub_sdk::hosting::{
+        Hosted,
+        testing::{self, TestHub},
+    };
+
+    fn hosted_sim() -> TestHub {
+        veoveo_hub_sdk::tls::install().unwrap();
+        TestHub::new(
+            testing::for_domain::<SimMcp>()
+                .handler(|| {
+                    Hosted::new(SimMcp::new(
+                        "http://unused.invalid".parse().unwrap(),
+                        reqwest::Client::new(),
+                    ))
+                })
+                .build(),
+        )
+    }
+
     #[test]
     fn task_contract_and_authorization_admit() {
         super::force_setup();
@@ -382,43 +414,87 @@ mod tests {
     #[cfg(feature = "nexus")]
     #[test]
     fn nexus_instructions_name_the_task_and_discovery_routes() {
-        use super::{McpServerContract, SimContract};
-
         let instructions = SimContract::server_config().instructions.unwrap();
         for route in [
             "sim__run",
+            "scenarioUrl",
             "sim://rhai/scenario",
             "sim__list_scenario_vehicles",
             "skills/list",
-            "skill://sim/run-mission/SKILL.md",
+            DELIVERY_GUIDE,
         ] {
             assert!(instructions.contains(route), "missing {route}");
         }
+        assert!(!instructions.contains(ISAAC_GUIDE));
+    }
+
+    #[cfg(not(feature = "nexus"))]
+    #[test]
+    fn legacy_instructions_select_the_isaac_worker_guide() {
+        let instructions = SimContract::server_config().instructions.unwrap();
+        assert!(instructions.contains(ISAAC_GUIDE));
+        assert!(!instructions.contains(DELIVERY_GUIDE));
+    }
+
+    #[tokio::test]
+    async fn simulation_guides_are_listed_and_read_through_mcp() {
+        use rmcp::model::{GetSkillResult, SkillResources, SubscriptionsListenRequestParams};
+
+        let caller = hosted_sim().granting([SimPermission::RunsRead.name()]);
+        let listed = caller.rpc("skills/list", json!({})).await;
+        let skills = listed["result"]["skills"].as_array().unwrap();
+        for (uri, source) in [
+            (
+                DELIVERY_GUIDE,
+                include_str!("../skills/run-delivery/SKILL.md"),
+            ),
+            (ISAAC_GUIDE, include_str!("../skills/run-mission/SKILL.md")),
+        ] {
+            let entry = skills.iter().find(|skill| skill["uri"] == uri).unwrap();
+            let got = caller.rpc("skills/get", json!({ "uri": uri })).await;
+            assert_eq!(&got["result"]["skill"], entry);
+            let manifest: GetSkillResult = serde_json::from_value(got["result"].clone()).unwrap();
+            let SkillResources::Files(files) = manifest.skill.resources else {
+                panic!("expected a complete embedded manifest");
+            };
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].uri, uri);
+
+            let read = caller.rpc("resources/read", json!({ "uri": uri })).await;
+            let file = &read["result"]["contents"][0];
+            assert_eq!(file["mimeType"], "text/markdown");
+            let text = file["text"].as_str().unwrap();
+            files[0].verify(text.as_bytes()).unwrap();
+            assert_eq!(text, source);
+        }
+
+        let delivery = include_str!("../skills/run-delivery/SKILL.md");
+        for expected in [
+            "scenarioUrl",
+            "subscriptions/listen",
+            "notifications/resources/updated",
+            "result.structuredContent.metadata.poseRecording",
+            "--task <hub-task-handle>",
+            "TimelineTree",
+            "sim__apply_move",
+            "effectiveTick",
+        ] {
+            assert!(delivery.contains(expected), "missing {expected}");
+        }
+        assert!(!delivery.contains("resources/subscribe"));
+        assert!(!delivery.contains("tasks/result"));
+        let filter = r#"{"notifications":{"resourceSubscriptions":["<observation-uri>"]}}"#;
+        assert!(delivery.contains(filter));
+        let request: SubscriptionsListenRequestParams = serde_json::from_str(filter).unwrap();
+        assert_eq!(
+            request.notifications.resource_subscriptions.unwrap(),
+            ["<observation-uri>"]
+        );
     }
 
     #[cfg(feature = "nexus")]
     #[tokio::test]
     async fn run_advertises_the_scenario_context_only_with_both_permissions() {
-        use super::{SimMcp, SimPermission};
-        use serde_json::json;
-        use veoveo_hub_sdk::hosting::{
-            Hosted,
-            testing::{self, TestHub},
-        };
-
-        veoveo_hub_sdk::tls::install().unwrap();
-        let hub = || {
-            TestHub::new(
-                testing::for_domain::<SimMcp>()
-                    .handler(|| {
-                        Hosted::new(SimMcp::new(
-                            "http://unused.invalid".parse().unwrap(),
-                            reqwest::Client::new(),
-                        ))
-                    })
-                    .build(),
-            )
-        };
         let resource = "sim://rhai/scenario";
         for (permissions, sees_run, reads_context) in [
             (
@@ -430,7 +506,7 @@ mod tests {
             (vec![SimPermission::RunsRead], false, true),
         ] {
             let caller =
-                hub().granting(permissions.into_iter().map(|permission| permission.name()));
+                hosted_sim().granting(permissions.into_iter().map(|permission| permission.name()));
             let listed = caller.rpc("tools/list", json!({})).await;
             let run = listed["result"]["tools"]
                 .as_array()
