@@ -11,19 +11,13 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use axionomy_store::Point;
 use axionomy_studio_api::PointId;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{collections::BTreeSet, time::Duration};
 use tokio::io::AsyncReadExt as _;
 use veoveo_mcp_artifact::client::ArtifactClient;
 use veoveo_types::TaskId;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Binding {
-    pub parent_task: TaskId,
-    pub point: String,
-    pub tick: u32,
-}
+pub(crate) use crate::relationships::NexusForkOrigin as Binding;
 
 pub(super) struct Evidence {
     pub binding: Binding,

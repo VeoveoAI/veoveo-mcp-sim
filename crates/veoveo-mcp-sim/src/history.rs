@@ -15,7 +15,7 @@ use veoveo_mcp_artifact::{
 pub(crate) mod nexus;
 
 const SNAPSHOT_LIMIT: u64 = 32 * 1024 * 1024;
-const MAX_STEPS: u64 = 128;
+pub(crate) const MAX_STEPS: u64 = 128;
 const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 static INSPECTIONS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 

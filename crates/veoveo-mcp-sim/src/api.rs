@@ -216,6 +216,19 @@ pub struct RunCandidate {
     pub recording_trial: Option<String>,
     #[serde(default)]
     pub source: Option<SourceRunIdentity>,
+    /// Present only for a verified Nexus relationship on a parent-filtered page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nexus_relation: Option<NexusRunRelation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum NexusRunRelation {
+    Rerun,
+    Fork {
+        parent_point: String,
+        parent_tick: u32,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]

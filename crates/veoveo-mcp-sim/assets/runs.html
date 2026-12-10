@@ -1664,8 +1664,24 @@ function drawDerivedRuns(state){
  const panel=state.element;panel.replaceChildren(node('h2','Derived runs'));
  panel.append(node('p','Runs that explicitly name this report as their parent. Each run has its own native history.','source-note'));
  for(const item of state.items.values()){
-  const button=node('button',`${rowTitle(item,null)} · ${item.outcome||'retained'} · ${when(item.createdAt)}`,'run-item');
+  const relation=state.nexus?item.nexusRelation:null;
+  const point=relation?.kind==='fork'&&typeof relation.parentPoint==='string'
+   &&Number.isSafeInteger(relation.parentTick)&&relation.parentTick>=0&&relation.parentTick<=4294967295
+   ?nativePointId(relation.parentPoint):null;
+  const label=point?`Fork · parent tick ${relation.parentTick} · `:relation?.kind==='rerun'?'Rerun · ':state.nexus?'Relation unavailable · ':'';
+  const button=node('button',`${label}${rowTitle(item,null)} · ${item.outcome||'retained'} · ${when(item.createdAt)}`,'run-item');
   button.onclick=()=>selectListedReport(item);panel.append(button);
+  if(point){
+   const selectPoint=node('button','Select parent point','link');
+   selectPoint.setAttribute('aria-label',`Select parent Timeline point at tick ${relation.parentTick}`);
+   selectPoint.onclick=async()=>{
+    const history=activeHistory,value=selected;
+    if(state!==derivedState||value?.report!==state.report||history?.report!==state.report||state.items.get(item.report)!==item)return;
+    await loadHistory(value,history,point);
+    if(activeHistory===history&&selected===value)history.element.scrollIntoView?.({block:'start'});
+   };
+   panel.append(selectPoint);
+  }
  }
  if(state.error)panel.append(node('p','Derived runs could not be checked. The parent or report page may be unavailable.','source-note'));
  else if(state.loaded){

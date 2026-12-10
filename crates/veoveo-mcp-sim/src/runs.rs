@@ -1,5 +1,9 @@
 //! Read-only projection of retained Sim products through the current caller's Artifact access.
-use crate::api::{InspectRunRequest, ListRunsRequest, RunCandidate, RunInspection, RunListing};
+use crate::{
+    api::{InspectRunRequest, ListRunsRequest, NexusRunRelation, RunCandidate, RunInspection, RunListing},
+    relationships::{NexusForkOrigin, ParentRun},
+};
+use axionomy_studio_api::PointId;
 use rmcp::{RoleServer, service::RequestContext};
 use serde_json::Value;
 use std::{collections::BTreeSet, future::Future, sync::Arc, time::Duration};
@@ -137,6 +141,7 @@ fn candidate(record: &ArtifactRecord) -> Option<RunCandidate> {
         recording_available: false,
         recording_trial: None,
         source: None,
+        nexus_relation: None,
     })
 }
 
@@ -285,16 +290,23 @@ pub async fn list(
     let client = context.client()?;
     let artifacts = ArtifactClient::new(client.clone(), reqwest::Client::new());
     // This occurs before collection paging, and is repeated on every page.
-    let parent = tokio::time::timeout(
-        Duration::from_secs(10),
-        crate::relationships::admit(request.parent_report, &artifacts),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .ok_or_else(|| {
-        rejected("selected parent report is unavailable or not readable by the caller")
-    })?;
+    let parent = if let Some(id) = request.parent_report {
+        Some(
+            tokio::time::timeout(Duration::from_secs(10), inspect_report(id, &artifacts))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or_else(|| {
+                    rejected("selected parent report is unavailable or not readable by the caller")
+                })?,
+        )
+    } else {
+        None
+    };
+    let binding = parent.as_ref().map(|parent| ParentRun {
+        artifact: parent.report,
+        sha256: parent.sha256.clone(),
+    });
     let model = request.model;
     if let Some(model) = &model {
         let reader = reader.as_ref().ok_or_else(|| {
@@ -327,13 +339,14 @@ pub async fn list(
     let mut reports: Vec<_> = page
         .items()
         .iter()
-        .filter_map(|entry| candidate_for_parent(&entry.artifact, parent.as_ref()))
+        .filter_map(|entry| candidate_for_parent(&entry.artifact, binding.as_ref()))
         .collect();
     if parent.is_some() || model.is_some() {
         let reports = filtered_reports(
             reports,
+            parent.as_ref(),
             move |document| {
-                parent
+                binding
                     .as_ref()
                     .is_none_or(|parent| crate::relationships::derived_from(document, parent))
                     && model
@@ -455,6 +468,62 @@ fn enrich_candidate(report: &mut RunCandidate, inspection: &RunInspection, retai
     report.participant = participant(&inspection.document).or_else(|| report.participant.take());
 }
 
+fn retained_nexus_relation(child: &Value, parent: &Value) -> Option<NexusRunRelation> {
+    if child["backend"] != "nexus"
+        || parent["backend"] != "nexus"
+        || !child["inputDigests"].is_object()
+        || child["inputDigests"] != parent["inputDigests"]
+    {
+        return None;
+    }
+    let Some(fork) = child.get("forkOrigin") else {
+        return Some(NexusRunRelation::Rerun);
+    };
+    let fork: NexusForkOrigin = serde_json::from_value(fork.clone()).ok()?;
+    let point: PointId = fork.point.parse().ok()?;
+    let mission = &parent["physical"]["mission"];
+    if parent["taskId"].as_str()? != fork.parent_task.to_string()
+        || point.to_string() != fork.point
+        || point.point().step > crate::history::MAX_STEPS
+        || u64::from(fork.tick) >= mission["lastTick"].as_u64()?
+        || parent_point_tick(mission, point, &fork.point)? != u64::from(fork.tick)
+    {
+        return None;
+    }
+    Some(NexusRunRelation::Fork {
+        parent_point: fork.point,
+        parent_tick: fork.tick,
+    })
+}
+
+fn parent_point_tick(mission: &Value, point: PointId, canonical: &str) -> Option<u64> {
+    if point.point().step == 0 {
+        if let Some(head) = mission.get("point") {
+            let head: axionomy_store::Point = serde_json::from_value(head.clone()).ok()?;
+            if head.step == 0 && head != point.point() {
+                return None;
+            }
+        }
+        // The trusted fork writer checked the root in the native snapshot.
+        // The report need not repeat that root when its recorded head is later.
+        return Some(0);
+    }
+    mission["deliveries"]
+        .as_array()?
+        .iter()
+        .find_map(|fact| {
+            let saved: axionomy_store::Point = serde_json::from_value(fact["point"].clone()).ok()?;
+            (saved == point.point()).then_some(fact["tick"].as_u64()).flatten()
+        })
+        .or_else(|| {
+            mission["nativeMoves"].as_array()?.iter().find_map(|fact| {
+                (fact["point"].as_str()? == canonical)
+                    .then_some(fact["effectiveTick"].as_u64())
+                    .flatten()
+            })
+        })
+}
+
 /// Required report ancestry completes before optional camera discovery. Both
 /// phases share one deadline; only the required phase may refuse the whole page.
 #[cfg(test)]
@@ -473,6 +542,7 @@ where
 {
     filtered_reports(
         reports,
+        None,
         move |document| crate::relationships::derived_from(document, &parent),
         budget,
         read,
@@ -483,6 +553,7 @@ where
 
 async fn filtered_reports<F, Fut, M, Media, P>(
     mut reports: Vec<RunCandidate>,
+    parent: Option<&RunInspection>,
     matches: P,
     budget: Duration,
     read: F,
@@ -525,6 +596,10 @@ where
             continue;
         }
         enrich_candidate(&mut reports[index], &inspection, true);
+        if let Some(parent) = parent {
+            reports[index].nexus_relation =
+                retained_nexus_relation(&inspection.document, &parent.document);
+        }
         confirmed.insert(reports[index].report);
         // Only the fields used by recording_access survive into optional checks.
         // Native trial validation remains in that function; no frame map is read.
@@ -1297,6 +1372,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retained_nexus_family_distinguishes_matching_titles_and_hides_invalid_lineage() {
+        let parent_id = ArtifactId::new();
+        let binding = ParentRun {
+            artifact: parent_id,
+            sha256: crate::admission::digest(b"readable parent"),
+        };
+        let task = veoveo_types::TaskId::new();
+        let point_name = format!("run-{}:1", "10".repeat(16));
+        let point: PointId = point_name.parse().unwrap();
+        let inputs = json!({"scenario":"12".repeat(32),"vehicles":["34".repeat(32)],"setupData":[]});
+        let mut parent = derived_inspection(parent_id, &binding);
+        parent.document = json!({
+            "backend":"nexus","taskId":task,"inputDigests":inputs,
+            "physical":{"mission":{"lastTick":348,"deliveries":[{"point":point.point(),"tick":309}]}}
+        });
+        let mut native = record();
+        native.provenance.derived_from =
+            veoveo_mcp_artifact::contract::DerivedFrom::new(BTreeSet::from([parent_id])).unwrap();
+        let mut documents = Vec::new();
+        let mut candidates = Vec::new();
+        for variant in ["rerun", "fork", "uncertain", "wrong-parent"] {
+            native.artifact_id = ArtifactId::new();
+            let mut child = derived_inspection(native.artifact_id, &binding);
+            child.document = json!({
+                "backend":"nexus","inputDigests":inputs,"parentReport":binding,
+                "physical":{"mission":{"status":"completed"}}
+            });
+            if variant != "rerun" {
+                child.document["forkOrigin"] = json!({
+                    "parentTask":task,"point":point_name,"tick":if variant == "uncertain" {310} else {309}
+                });
+            }
+            if variant == "wrong-parent" {
+                child.document["parentReport"]["sha256"] = json!("45".repeat(32));
+            }
+            candidates.push(candidate_for_parent(&native, Some(&binding)).unwrap());
+            documents.push(child);
+        }
+        assert!(candidate_for_parent(&record(), Some(&binding)).is_none());
+        assert!(serde_json::to_value(candidate(&record()).unwrap()).unwrap().get("nexusRelation").is_none());
+        let rows = filtered_reports(
+            candidates,
+            Some(&parent),
+            |document| crate::relationships::derived_from(document, &binding),
+            Duration::from_secs(1),
+            |id| {
+                let document = documents.iter().find(|item| item.report == id).unwrap().clone();
+                async move { Ok(document) }
+            },
+            |_| async { None },
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.scenario == "Nexus delivery"));
+        assert_eq!(rows[0].nexus_relation, Some(NexusRunRelation::Rerun));
+        assert_eq!(
+            serde_json::to_value(&rows[1]).unwrap()["nexusRelation"],
+            json!({"kind":"fork","parentPoint":point_name,"parentTick":309})
+        );
+        assert_eq!(rows[2].nexus_relation, None);
+    }
+
+    #[test]
+    fn retained_root_fork_does_not_override_a_conflicting_native_zero_step_head() {
+        let point: PointId = format!("run-{}:0", "10".repeat(16)).parse().unwrap();
+        let other: PointId = format!("run-{}:0", "20".repeat(16)).parse().unwrap();
+        assert_eq!(
+            parent_point_tick(&json!({"point":point.point()}), point, &point.to_string()),
+            Some(0)
+        );
+        assert_eq!(
+            parent_point_tick(&json!({"point":other.point()}), point, &point.to_string()),
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn verified_derived_children_survive_slow_or_unavailable_optional_cameras() {
         for slow in [false, true] {
             let parent = crate::relationships::ParentRun {
@@ -1603,6 +1756,7 @@ mod tests {
             let filter = scope.clone();
             let result = filtered_reports(
                 rows.clone(),
+                None,
                 move |document| model_matches(document, &filter),
                 Duration::from_millis(30),
                 move |id| {

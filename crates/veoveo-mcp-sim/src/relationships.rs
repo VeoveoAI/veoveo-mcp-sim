@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 use veoveo_mcp_artifact::{client::ArtifactClient, contract::ArtifactId};
+use veoveo_types::TaskId;
 
 #[derive(Debug, thiserror::Error)]
 #[error("selected parent simulation report is unavailable or not readable by the caller")]
@@ -19,6 +20,15 @@ pub(crate) struct ParentUnavailable;
 pub struct ParentRun {
     pub artifact: ArtifactId,
     pub sha256: Digest,
+}
+
+/// The verified physical boundary chosen when a Nexus fork was admitted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NexusForkOrigin {
+    pub parent_task: TaskId,
+    pub point: String,
+    pub tick: u32,
 }
 
 pub(crate) async fn admit(

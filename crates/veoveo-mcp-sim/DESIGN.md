@@ -2356,7 +2356,18 @@ after separately checking the corresponding native snapshot.
 
 The parent Nexus report also opens its run family. Retained children use
 the existing caller-filtered `list_runs {parentReport}` and its native
-Artifact edge and report digest checks. The active list reads the current
+Artifact edge and report digest checks. A retained Nexus child can identify
+itself as a rerun or a fork after checking that it ran with the parent's
+original inputs. For a fork, the list also exposes the point and physics
+tick recorded at admission, checked against the readable parent's Task and
+clock. Family details are scoped to parent-filtered pages. For a step-zero
+fork whose parent report has a later head, the row relies on the producer's
+recorded root membership check. A fork row can select its parent point in the
+existing Timeline, which reads the parent's current authorized snapshot and
+verifies the point before showing it. Opening the child uses its ordinary
+report action and authorization.
+
+The active list reads the current
 owner's ordinary Sim Task pages and compares every task's admitted parent
 binding against that same currently readable report. It includes waiting
 and cancelling state where observed, with an exact solver tick and native

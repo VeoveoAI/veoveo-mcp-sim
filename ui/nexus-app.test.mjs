@@ -6,6 +6,9 @@ import vm from 'node:vm';
 const html = fs.readFileSync(new URL('../crates/veoveo-mcp-sim/assets/runs.html', import.meta.url), 'utf8');
 const logic = html.split('/* nexus-navigation:start */')[1].split('/* nexus-navigation:end */')[0];
 const renderer = 'function renderNexus(value)' + html.split('function renderNexus(value)')[1].split('\nfunction render(){')[0];
+const family = html.split('/* derived-runs:start */')[1].split('/* derived-runs:end */')[0];
+const nativePoint = 'function nativePointId(value)' + html.split('function nativePointId(value)')[1].split('\nfunction runResultSelection(')[0];
+const nativeRead = 'async function loadHistory(' + html.split('async function loadHistory(')[1].split('\nfunction updateNexusTick(')[0];
 const recording = '01234567-89ab-cdef-0123-456789abcdef';
 const report = '01234567-89ab-cdef-0123-456789abcdee';
 const dashboard = () => ({
@@ -91,4 +94,56 @@ test('replay checks inspect_run again and only opens its same selected current p
   assert.deepEqual(JSON.parse(JSON.stringify(calls.slice(-2))), [
     ['inspect_run', { report }], ['ui/open-link', { url: `/view/artifact/${recording}/` }],
   ]);
+});
+
+test('same-title retained reruns and forks have distinct actions, and only a current fork can select its parent point', async () => {
+  const panel = node('section'), focused = [], opened = [];
+  const point = 'run-' + '12'.repeat(16) + ':1';
+  const rerun = { report: 'rerun', scenario: 'Nexus delivery', outcome: 'completed', nexusRelation: { kind: 'rerun' } };
+  const fork = { ...rerun, report: 'fork', nexusRelation: { kind: 'fork', parentPoint: point, parentTick: 309 } };
+  const unknown = { ...fork, report: 'unknown', nexusRelation: { ...fork.nexusRelation, parentPoint: 'invalid' } };
+  const state = { report, nexus: true, element: panel, items: new Map([[rerun.report, rerun], [fork.report, fork], [unknown.report, unknown]]) };
+  const history = { report, element: node('div') };
+  const app = vm.createContext({ node, derivedState: state, activeHistory: history, selected: run,
+    rowTitle: item => item.scenario, when: () => 'same date', selectListedReport: item => opened.push(item.report),
+    loadHistory: async (value, element, wanted) => focused.push([value.report, element.report, wanted]) });
+  vm.runInContext(nativePoint + family, app);
+  app.drawDerivedRuns(state);
+  const buttons = panel.children.filter(item => item.tag === 'button');
+  assert.match(buttons[0].text, /^Rerun · Nexus delivery/);
+  assert.match(buttons[1].text, /^Fork · parent tick 309 · Nexus delivery/);
+  assert.equal(buttons[2].text, 'Select parent point');
+  assert.match(buttons[3].text, /^Relation unavailable · Nexus delivery/);
+  await buttons[2].onclick();
+  assert.deepEqual(focused, [[report, report, point]]);
+  buttons[0].onclick(); buttons[1].onclick();
+  assert.deepEqual(opened, ['rerun', 'fork']);
+  state.items.delete(fork.report);
+  await buttons[2].onclick();
+  assert.equal(focused.length, 1);
+  state.nexus = false;
+  app.drawDerivedRuns(state);
+  assert.equal(panel.children.filter(item => item.tag === 'button')[0].text, 'Nexus delivery · completed · same date');
+  assert.equal(panel.children.some(item => item.text === 'Select parent point'), false);
+});
+
+test('refusal of a selected retained fork parent point clears the previously shown native data', async () => {
+  const panel = node('section'), historyCalls = [], calls = [];
+  const point = 'run-' + '12'.repeat(16) + ':1';
+  const item = { report: 'fork', scenario: 'Nexus delivery', nexusRelation: { kind: 'fork', parentPoint: point, parentTick: 309 } };
+  const state = { report, nexus: true, element: panel, items: new Map([[item.report, item]]) };
+  const history = { report, data: { point }, nexusSelectedPoint: point, query: 0,
+    retry: node('button'), message: node('p'), status: node('p'), element: node('div') };
+  const app = vm.createContext({ node, derivedState: state, activeHistory: history, selected: run,
+    rowTitle: value => value.scenario, when: () => 'same date', updateNexusTick() {}, updateNexusTimeline() {},
+    window: { SimNativeHistory: { close: element => historyCalls.push(element) } },
+    tool: async (...args) => { calls.push(args); throw Error('not readable'); } });
+  vm.runInContext(nativePoint + family + nativeRead, app);
+  app.drawDerivedRuns(state);
+  await panel.children.find(item => item.text === 'Select parent point').onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['inspect_timeline', { report, point }]]);
+  assert.deepEqual(historyCalls, [history.element]);
+  assert.equal(history.data, null);
+  assert.equal(history.nexusSelectedPoint, null);
+  assert.equal(history.retry.hidden, false);
 });
