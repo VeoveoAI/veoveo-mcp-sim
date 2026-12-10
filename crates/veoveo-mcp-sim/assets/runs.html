@@ -1078,8 +1078,10 @@ function pinnedScenarioUrl(origin,source){
 function earthApp(kind,id){
  return typeof id==='string'&&uuidPattern.test(id)?'/apps/earth/globe?'+new URLSearchParams({[kind]:id}):null;
 }
-function nexusRecordingLink(value){
- return value?.document?.backend==='nexus'?earthApp('recording',value.poseRecording):null;
+function nexusRecordingLink(value,target='earth'){
+ const id=value?.poseRecording;
+ if(value?.document?.backend!=='nexus'||typeof id!=='string'||!uuidPattern.test(id))return null;
+ return target==='artifact'?'/view/artifact/'+id+'/':earthApp('recording',id);
 }
 function nexusLiveLink(task){
  if(!['working','input_required'].includes(task.status))return null;
@@ -1741,21 +1743,25 @@ function renderNexus(value){
  if(!nexusRecordingLink(value)){
   root.append(node('p','A pose recording is not available to this account.','muted'));return;
  }
- const replay=node('button','Replay in Earth','primary');
- replay.onclick=async()=>{
-  const generation=openGeneration;
-  replay.disabled=true;
-  try{
-   const fresh=await tool('inspect_run',{report:value.report});
-   if(generation!==openGeneration||selected?.report!==value.report)return;
-   if(fresh.report!==value.report)throw Error('The report read belongs to another selection.');
-   const url=nexusRecordingLink(fresh);
-   if(!url){selected=fresh;render();return;}
-   await request('ui/open-link',{url});
-  }catch(failure){if(generation===openGeneration)error(failure)}
-  finally{replay.disabled=false}
- };
- root.append(replay,node('p','Earth replays geographic runs. Open local metre-space recordings in the Sim desktop viewer.','muted'));
+ const actions=node('div',undefined,'actions');
+ for(const [label,target] of [['Replay in Earth','earth'],['Open pose recording','artifact']]){
+  const button=node('button',label,target==='earth'?'primary':undefined);
+  button.onclick=async()=>{
+   const generation=openGeneration;
+   button.disabled=true;
+   try{
+    const fresh=await tool('inspect_run',{report:value.report});
+    if(generation!==openGeneration||selected?.report!==value.report)return;
+    if(fresh.report!==value.report)throw Error('The report read belongs to another selection.');
+    const url=nexusRecordingLink(fresh,target);
+    if(!url){selected=fresh;render();return;}
+    await request('ui/open-link',{url});
+   }catch(failure){if(generation===openGeneration)error(failure)}
+   finally{button.disabled=false}
+  };
+  actions.append(button);
+ }
+ root.append(actions,node('p','Earth replays geographic runs. For a local metre-space run, open the pose recording and download it for the Sim desktop viewer.','muted'));
 }
 function render(){
  if(!selected)return;

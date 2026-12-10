@@ -803,12 +803,13 @@ The current App-owned Nexus Task links to Earth using the run UUID in its
 authorized live observation resource. A retained Nexus report shows its
 actual mission outcome, final tick and delivery entity/tick facts. A replay
 action rechecks the selected report through `inspect_run` and takes the
-recording ID only from the current caller-authorized `poseRecording`. It
-opens the corresponding Earth App page through the normal cross-App
-navigation. Earth places geographic runs; recordings may instead be opened
-as local metre-space in the desktop viewer. Neither link carries a storage
-signature, and the legacy player and Timeline remain on their existing
-report contract.
+recording ID only from the current caller-authorized `poseRecording`.
+The Earth action uses normal cross-App navigation. The pose recording action
+opens the authenticated Hub Artifact item root, where Artifact resolves its
+own stored filename and checks the caller again. This makes a local metre-space
+recording accessible for the desktop viewer. These links carry no storage
+signatures. The legacy player and Timeline retain their existing report
+contract.
 
 Discovery reads Artifact's native caller-authorized JSON-media-type collection
 (newest Artifact IDs first) with its own opaque continuation cursor, then selects

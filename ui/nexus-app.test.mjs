@@ -50,8 +50,10 @@ test('report without authorized pose recording still displays measured delivery 
   const app = vm.createContext({ URL, URLSearchParams, node, fullReview: false, $: () => root,
     human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}` });
   vm.runInContext(logic + renderer, app);
-  app.renderNexus({ ...run, document: { ...run.document, outputs: { recording: { artifact: recording } } } });
-  assert.equal(root.children.find(item => item.tag === 'button'), undefined);
+  const hidden = { ...run, document: { ...run.document, outputs: { recording: { artifact: recording } } } };
+  app.renderNexus(hidden);
+  assert.equal(app.nexusRecordingLink(hidden, 'artifact'), null);
+  assert.equal(root.children.flatMap(item => item.children).find(item => item.tag === 'button'), undefined);
   const deliveries = root.children.find(item => item.tag === 'ul');
   assert.deepEqual(deliveries.children.map(item => item.text), ['rover delivered at tick 299', 'cart delivered at tick 551']);
 });
@@ -67,12 +69,19 @@ test('replay checks inspect_run again and only opens its same selected current p
     request: async (...args) => calls.push(args),
   });
   vm.runInContext(logic + renderer, app);
+  const action = label => root.children.find(item => item.tag === 'div' && item.children.some(child => child.text === label))
+    ?.children.find(item => item.text === label);
   app.renderNexus(visible);
-  await root.children.find(item => item.text === 'Replay in Earth').onclick();
+  await action('Replay in Earth').onclick();
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['inspect_run', { report }]]);
-  assert.equal(root.children.find(item => item.text === 'Replay in Earth'), undefined);
+  assert.equal(action('Replay in Earth'), undefined);
+  assert.equal(action('Open pose recording'), undefined);
   current = visible;
   app.renderNexus(visible);
-  await root.children.find(item => item.text === 'Replay in Earth').onclick();
+  await action('Replay in Earth').onclick();
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['ui/open-link', { url: `/apps/earth/globe?recording=${recording}` }]);
+  await action('Open pose recording').onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.slice(-2))), [
+    ['inspect_run', { report }], ['ui/open-link', { url: `/view/artifact/${recording}/` }],
+  ]);
 });
