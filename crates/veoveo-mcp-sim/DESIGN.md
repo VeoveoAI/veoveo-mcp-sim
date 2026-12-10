@@ -2276,6 +2276,19 @@ a parent report.
 A selectable-point fork needs an independently authorized, exact
 physical checkpoint or deterministic reconstruction at that point, including
 solver state, guest memory and controls, scenario inputs and event ordering.
+The initial continuation uses reconstruction. Nexus's scene upload
+reinitializes solver state and is not a checkpoint. Sim re-admits the exact
+scenario, model and setup inputs, creates fresh guest instances, and
+executes the normal fixed steps. It supplies the retained caller commands
+at their actual effective ticks, lets the original Rhai hooks produce
+their own actions, and checks the prefix against the retained poses and
+observed deliveries. A mismatched prefix refuses continuation. The first
+qualification compares measured poses and solver readbacks at the fork and
+over an unchanged control interval on the same solver build and backend.
+Cross-adapter equivalence needs its own proof. A point inside several
+receipts recorded at one tick is not a physics boundary until the runtime
+can preserve and resume those ordered events.
+
 It creates a distinct child Task and native branch from the verified parent
 point, preserving the parent's completed report, snapshot and refs. An
 interactive action needs a typed, separately granted command on the live

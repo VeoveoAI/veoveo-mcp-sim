@@ -1,4 +1,7 @@
 //! Fixed-step Bevy host. Nexus owns the integrated physical state.
+#[cfg(test)]
+mod continuation;
+
 use super::{
     AuthoredRoute, InputDigests, Loaded, Rover, Rules, Scenario, TickRover,
     assembly::SolvedAssembly,
