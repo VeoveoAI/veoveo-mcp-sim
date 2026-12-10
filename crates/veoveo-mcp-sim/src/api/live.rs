@@ -1,5 +1,6 @@
 //! Shared wire types for live observations and portable pose recordings.
 use super::SimProvider;
+use super::assembly::{PartLayout, PartTransform};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use veoveo_types::{ResourceProfile, ResourceProfileSpec, ResourceRouteError, TaskId};
@@ -44,6 +45,9 @@ pub struct GeographicAnchor {
 pub struct ObservationFrame {
     pub tick: u32,
     pub poses: Vec<PoseObservation>,
+    /// Ordered by vehicle, then its sorted part layout. Empty for ABI 1 worlds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub part_poses: Vec<PartTransform>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -63,6 +67,10 @@ pub struct ObservedVehicle {
     pub start_xz_m: [f32; 2],
     pub destination_xz_m: [f32; 2],
     pub delivered_tick: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<PartLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_link: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -98,6 +106,35 @@ pub struct RunObservations {
 }
 
 impl RunObservations {
+    /// Validate the shape/tick table before a viewer assigns persistent part meshes.
+    pub fn part_frames_are_valid(&self) -> bool {
+        let part_count = self
+            .vehicles
+            .iter()
+            .map(|vehicle| vehicle.parts.len())
+            .sum::<usize>();
+        self.vehicles.iter().all(|vehicle| {
+            super::assembly::valid_layout(&vehicle.parts)
+                && match &vehicle.delivery_link {
+                    Some(link) => vehicle.parts.iter().any(|part| &part.link == link),
+                    None => vehicle.parts.is_empty(),
+                }
+        }) && self.frames.iter().all(|frame| {
+            frame.part_poses.len() == part_count && frame.part_poses.iter().all(|pose| pose.valid())
+        })
+    }
+
+    /// A run seals its link identity and primitive layout before tick zero.
+    pub fn same_part_layout(&self, other: &Self) -> bool {
+        self.vehicles
+            .iter()
+            .map(|vehicle| (&vehicle.entity, &vehicle.parts, &vehicle.delivery_link))
+            .eq(other
+                .vehicles
+                .iter()
+                .map(|vehicle| (&vehicle.entity, &vehicle.parts, &vehicle.delivery_link)))
+    }
+
     /// A prior server without route history can describe the newest route only.
     pub fn destination(&self, vehicle: &ObservedVehicle, tick: u32) -> Option<[f32; 2]> {
         if self.last_tick == Some(tick) {
@@ -193,6 +230,7 @@ mod tests {
                 .map(|tick| ObservationFrame {
                     tick,
                     poses: Vec::new(),
+                    part_poses: Vec::new(),
                 })
                 .collect()
         };
@@ -208,6 +246,8 @@ mod tests {
                 start_xz_m: [0.0; 2],
                 destination_xz_m: [7.0, 1.0],
                 delivered_tick: None,
+                parts: Vec::new(),
+                delivery_link: None,
             }],
             first_tick: Some(5),
             last_tick: Some(10),

@@ -137,6 +137,17 @@ applied reroutes and delivery receipts. Tick zero is the initial observation.
 `api::replay` validates this format and exposes common posed entities, routes
 at a selected tick and delivery events to consumers. It requires no solver.
 
+The producer's `contract` feature also describes articulated observations and
+recordings for other servers at a pinned Git revision. An articulated vehicle
+names its delivery link and carries an ordered primitive layout with transforms
+from each link to its collider. Each sampled tick carries the corresponding
+measured link transforms in that order. The layout and samples are validated
+before use. Existing rigid-rover recordings omit these fields and keep their
+root poses. This consumer contract is available independently of the ground
+assembly solver and guest admission. A contract-only dependency revision is
+not a server release. Serve a separately qualified runtime whose producer
+implements the wire contract.
+
 A completed Nexus Task exposes its `poseRecording` Artifact ID in the
 existing result and its members. `inspect_run` validates the containing
 report as the caller and supplies the recording ID when its independent
