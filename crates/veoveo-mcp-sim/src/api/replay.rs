@@ -1,5 +1,7 @@
 //! A validated consumer projection of a retained Nexus pose recording.
-use super::live::{AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame};
+use super::live::{
+    AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame, REROUTES_PER_SOURCE,
+};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use veoveo_types::TaskId;
@@ -136,7 +138,8 @@ impl Replay {
         }
         let mut previous_tick = 0;
         let mut command_ids = BTreeSet::new();
-        if self.reroutes.len() > 128 {
+        let mut changed = BTreeSet::new();
+        if self.reroutes.len() > 2 * REROUTES_PER_SOURCE {
             return Err(RecordingError::Contract);
         }
         for change in &self.reroutes {
@@ -144,7 +147,9 @@ impl Replay {
                 || !names.contains(change.entity.as_str())
                 || !valid_location(change.destination_xz_m)
                 || !command_ids.insert(change.command_id)
-                || change.effective_tick <= previous_tick
+                || change.effective_tick < previous_tick
+                || change.effective_tick == 0
+                || !changed.insert((change.effective_tick, change.entity.as_str()))
                 || change.effective_tick > self.last_tick()
             {
                 return Err(RecordingError::Contract);

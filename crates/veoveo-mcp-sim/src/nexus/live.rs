@@ -40,6 +40,7 @@ struct Window {
     frames: VecDeque<ObservationFrame>,
     vehicles: Vec<ObservedVehicle>,
     anchor: Option<GeographicAnchor>,
+    routes: Vec<ObservedRoute>,
 }
 
 impl Window {
@@ -155,8 +156,25 @@ impl RunLease {
         anchor: Option<GeographicAnchor>,
         vehicles: Vec<ObservedVehicle>,
         frame: ObservationFrame,
+        reroutes: &[AppliedReroute],
     ) {
         let mut window = self.window.lock().expect("live observation window");
+        if window.frames.is_empty() {
+            window
+                .routes
+                .extend(vehicles.iter().map(|vehicle| ObservedRoute {
+                    entity: vehicle.entity.clone(),
+                    effective_tick: frame.tick,
+                    destination_xz_m: vehicle.destination_xz_m,
+                }));
+        }
+        window
+            .routes
+            .extend(reroutes.iter().map(|receipt| ObservedRoute {
+                entity: receipt.entity.clone(),
+                effective_tick: receipt.effective_tick,
+                destination_xz_m: receipt.destination_xz_m,
+            }));
         window.anchor = anchor;
         window.vehicles = vehicles;
         window.push(frame);
@@ -229,6 +247,7 @@ impl LiveRoutes {
             first_tick: None,
             last_tick: None,
             frames: Vec::new(),
+            routes: Vec::new(),
         };
         if !task.is_terminal()
             && let Some(active) = self.runs.active(run)
@@ -241,6 +260,7 @@ impl LiveRoutes {
                 view.geographic_anchor = current.anchor.clone();
                 view.vehicles = current.vehicles.clone();
                 view.frames = current.frames.iter().cloned().collect();
+                view.routes = current.routes.clone();
             }
         }
         Ok(view)
@@ -306,6 +326,7 @@ mod tests {
                 tick: 0,
                 poses: Vec::new(),
             },
+            &[],
         );
         assert_eq!(runs.window_ticks(run), Some((0, 0)));
         let submission = runs.enqueue(RerouteVehicle {
@@ -342,6 +363,7 @@ mod tests {
                     tick,
                     poses: Vec::new(),
                 },
+                &[],
             );
         }
         assert_eq!(runs.window_ticks(run), Some((80, 199)));

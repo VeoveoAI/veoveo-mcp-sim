@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use clap::Parser;
 use follow::Follow;
 use std::{fs::File, io::Read, path::PathBuf};
-use veoveo_mcp_sim::api::live::{ObservationFrame, ObservationState};
+use veoveo_mcp_sim::api::live::{LiveCursor, ObservationFrame, ObservationState};
 use veoveo_mcp_sim::api::replay::{MAX_RECORDING_BYTES, Replay};
 
 const ROVER_COLORS: [Color; 4] = [
@@ -37,6 +37,7 @@ struct Display {
     source: Source,
     sample: f64,
     playing: bool,
+    live_cursor: LiveCursor,
 }
 
 enum Source {
@@ -48,7 +49,7 @@ struct Layout<'a> {
     entity: &'a str,
     half_extents_m: [f32; 3],
     start_xz_m: [f32; 2],
-    destination_xz_m: [f32; 2],
+    destination_xz_m: Option<[f32; 2]>,
     delivered_tick: Option<u32>,
 }
 
@@ -56,7 +57,7 @@ impl Display {
     fn tick(&self) -> u32 {
         match &self.source {
             Source::Recording(_) => self.sample.floor() as u32,
-            Source::Live(follow) => follow.observation.last_tick.expect("initial live frame"),
+            Source::Live(_) => self.frame().tick,
         }
     }
 
@@ -68,11 +69,12 @@ impl Display {
     fn frame(&self) -> &ObservationFrame {
         match &self.source {
             Source::Recording(replay) => replay.frame(self.tick()),
-            Source::Live(follow) => follow
-                .observation
-                .frames
-                .last()
-                .expect("initial live frame"),
+            Source::Live(follow) => {
+                self.live_cursor
+                    .select(&follow.observation)
+                    .expect("initial live frame")
+                    .frame
+            }
         }
     }
 
@@ -85,7 +87,7 @@ impl Display {
                     entity: &vehicle.entity,
                     half_extents_m: vehicle.half_extents_m,
                     start_xz_m: vehicle.start_xz_m,
-                    destination_xz_m: replay.destination(vehicle, self.tick()),
+                    destination_xz_m: Some(replay.destination(vehicle, self.tick())),
                     delivered_tick: replay
                         .deliveries
                         .iter()
@@ -101,7 +103,7 @@ impl Display {
                     entity: &vehicle.entity,
                     half_extents_m: vehicle.half_extents_m,
                     start_xz_m: vehicle.start_xz_m,
-                    destination_xz_m: vehicle.destination_xz_m,
+                    destination_xz_m: follow.observation.destination(vehicle, self.tick()),
                     delivered_tick: vehicle.delivered_tick,
                 })
                 .collect(),
@@ -144,6 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             source,
             sample: 0.0,
             playing: false,
+            live_cursor: LiveCursor::default(),
         })
         .insert_resource(ClearColor(Color::srgb(0.055, 0.080, 0.10)))
         .add_systems(Startup, setup)
@@ -167,7 +170,7 @@ fn setup(
     };
     for position in layouts
         .iter()
-        .flat_map(|vehicle| [vehicle.start_xz_m, vehicle.destination_xz_m])
+        .flat_map(|vehicle| std::iter::once(vehicle.start_xz_m).chain(vehicle.destination_xz_m))
         .chain(reroutes.iter().map(|change| change.destination_xz_m))
     {
         let point = Vec2::from_array(position);
@@ -226,7 +229,7 @@ fn setup(
             (Text::new(""), TextFont::from_font_size(18.0), TextColor(Color::WHITE), Status),
             (Text::new(match &display.source {
                 Source::Recording(_) => "Space  Play/pause     ← / →  Step one tick     PgUp / PgDn  Seek one second\nHome / End  Start or end     D  Next delivery",
-                Source::Live(_) => "",
+                Source::Live(_) => "Space  Hold/resume live     ← / →  Step one tick     PgUp / PgDn  Seek one second\nHome  Oldest observed tick     End  Resume live",
             }),
              TextFont::from_font_size(14.0), TextColor(Color::srgb(0.73, 0.81, 0.85))),
         ],
@@ -234,6 +237,36 @@ fn setup(
 }
 
 fn input(keys: Res<ButtonInput<KeyCode>>, mut display: ResMut<Display>) {
+    let display = display.as_mut();
+    if let Source::Live(follow) = &display.source {
+        let observations = &follow.observation;
+        let Some(selection) = display.live_cursor.select(observations) else {
+            return;
+        };
+        let tick = selection.frame.tick;
+        let second = observations.ticks_per_second;
+        let target = if keys.just_pressed(KeyCode::ArrowLeft) {
+            Some(tick.saturating_sub(1))
+        } else if keys.just_pressed(KeyCode::ArrowRight) {
+            Some(tick + 1)
+        } else if keys.just_pressed(KeyCode::PageUp) {
+            Some(tick.saturating_sub(second))
+        } else if keys.just_pressed(KeyCode::PageDown) {
+            Some(tick + second)
+        } else if keys.just_pressed(KeyCode::Home) {
+            observations.first_tick
+        } else {
+            None
+        };
+        if let Some(target) = target {
+            display.live_cursor.seek(observations, target);
+        } else if keys.just_pressed(KeyCode::Space) {
+            display.live_cursor.toggle(observations);
+        } else if keys.just_pressed(KeyCode::End) {
+            display.live_cursor = LiveCursor::Following;
+        }
+        return;
+    }
     let Source::Recording(replay) = &display.source else {
         return;
     };
@@ -312,7 +345,9 @@ fn draw(
     let vehicles = display.layouts();
     if !unavailable {
         for (index, vehicle) in vehicles.iter().enumerate() {
-            let [x, z] = vehicle.destination_xz_m;
+            let Some([x, z]) = vehicle.destination_xz_m else {
+                continue;
+            };
             let [sx, sz] = vehicle.start_xz_m;
             let color = ROVER_COLORS[index];
             gizmos.line(Vec3::new(sx, 0.025, sz), Vec3::new(x, 0.025, z), color);
@@ -330,10 +365,22 @@ fn draw(
         }
         Source::Live(follow) => {
             let stopped = follow.observation.state == ObservationState::Stopped;
-            let state = if stopped { "Stopped" } else { "Live" };
+            let state = match (stopped, display.live_cursor) {
+                (true, _) => "Stopped",
+                (false, LiveCursor::Following) => "Live",
+                (false, LiveCursor::Held(_)) => "Held",
+            };
+            let newest = follow.observation.last_tick.expect("initial live frame");
+            let dropped = display
+                .live_cursor
+                .select(&follow.observation)
+                .and_then(|selected| selected.dropped_tick)
+                .map_or_else(String::new, |lost| {
+                    format!("     Tick {lost} dropped from the window")
+                });
             (
                 follow.observation.run,
-                format!("{state}     Tick {tick}"),
+                format!("{state}     Tick {tick} / {newest}{dropped}"),
                 stopped,
             )
         }

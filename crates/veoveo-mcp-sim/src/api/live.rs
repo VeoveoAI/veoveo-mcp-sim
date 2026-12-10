@@ -6,6 +6,7 @@ use veoveo_types::{ResourceProfile, ResourceProfileSpec, ResourceRouteError, Tas
 
 pub const LIVE_RESOURCE_META: &str = "ai.veoveo/sim-live";
 pub const NEXUS_FRAME: &str = "local-x-east-y-up-z-south";
+pub(crate) const REROUTES_PER_SOURCE: usize = 128;
 
 #[veoveo_types::resource_address(routes(LiveAddresses), schema = derived, wire, parse = borrowed, display)]
 pub enum LiveResource {
@@ -64,6 +65,14 @@ pub struct ObservedVehicle {
     pub delivered_tick: Option<u32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObservedRoute {
+    pub entity: String,
+    pub effective_tick: u32,
+    pub destination_xz_m: [f32; 2],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ObservationState {
@@ -84,6 +93,71 @@ pub struct RunObservations {
     pub first_tick: Option<u32>,
     pub last_tick: Option<u32>,
     pub frames: Vec<ObservationFrame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<ObservedRoute>,
+}
+
+impl RunObservations {
+    /// A prior server without route history can describe the newest route only.
+    pub fn destination(&self, vehicle: &ObservedVehicle, tick: u32) -> Option<[f32; 2]> {
+        if self.last_tick == Some(tick) {
+            return Some(vehicle.destination_xz_m);
+        }
+        self.routes
+            .iter()
+            .rev()
+            .find(|route| route.entity == vehicle.entity && route.effective_tick <= tick)
+            .map(|route| route.destination_xz_m)
+    }
+}
+
+/// A view's playhead. Selecting a frame never changes the live subscription.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LiveCursor {
+    #[default]
+    Following,
+    Held(u32),
+}
+
+pub struct LiveSelection<'a> {
+    pub frame: &'a ObservationFrame,
+    pub dropped_tick: Option<u32>,
+}
+
+impl LiveCursor {
+    pub fn seek(&mut self, observations: &RunObservations, tick: u32) {
+        if let (Some(first), Some(last)) = (observations.frames.first(), observations.frames.last())
+        {
+            *self = Self::Held(tick.clamp(first.tick, last.tick));
+        }
+    }
+
+    pub fn toggle(&mut self, observations: &RunObservations) {
+        match *self {
+            Self::Following => {
+                if let Some(last) = observations.frames.last() {
+                    *self = Self::Held(last.tick);
+                }
+            }
+            Self::Held(_) => *self = Self::Following,
+        }
+    }
+
+    pub fn select(self, observations: &RunObservations) -> Option<LiveSelection<'_>> {
+        let frames = &observations.frames;
+        let last = frames.last()?;
+        let Self::Held(requested) = self else {
+            return Some(LiveSelection {
+                frame: last,
+                dropped_tick: None,
+            });
+        };
+        let frame = frames.get(frames.partition_point(|frame| frame.tick < requested))?;
+        Some(LiveSelection {
+            frame,
+            dropped_tick: (frame.tick != requested).then_some(requested),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -106,4 +180,74 @@ pub struct AppliedReroute {
     pub entity: String,
     pub destination_xz_m: [f32; 2],
     pub effective_tick: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_and_sought_ticks_keep_their_route_and_report_a_dropped_sample() {
+        let frames = |ticks: std::ops::RangeInclusive<u32>| {
+            ticks
+                .map(|tick| ObservationFrame {
+                    tick,
+                    poses: Vec::new(),
+                })
+                .collect()
+        };
+        let mut observation = RunObservations {
+            run: TaskId::new(),
+            frame: NEXUS_FRAME.to_owned(),
+            state: ObservationState::Advancing,
+            ticks_per_second: 60,
+            geographic_anchor: None,
+            vehicles: vec![ObservedVehicle {
+                entity: "rover".to_owned(),
+                half_extents_m: [0.5; 3],
+                start_xz_m: [0.0; 2],
+                destination_xz_m: [7.0, 1.0],
+                delivered_tick: None,
+            }],
+            first_tick: Some(5),
+            last_tick: Some(10),
+            frames: frames(5..=10),
+            routes: vec![
+                ObservedRoute {
+                    entity: "rover".to_owned(),
+                    effective_tick: 0,
+                    destination_xz_m: [5.0, 1.0],
+                },
+                ObservedRoute {
+                    entity: "rover".to_owned(),
+                    effective_tick: 12,
+                    destination_xz_m: [7.0, 1.0],
+                },
+            ],
+        };
+        let mut cursor = LiveCursor::Following;
+        cursor.toggle(&observation);
+        observation.last_tick = Some(17);
+        observation.frames = frames(5..=17);
+        let selected = cursor.select(&observation).unwrap();
+        assert_eq!(selected.frame.tick, 10);
+        assert_eq!(
+            observation.destination(&observation.vehicles[0], selected.frame.tick),
+            Some([5.0, 1.0])
+        );
+        cursor.seek(&observation, 11);
+        assert_eq!(cursor.select(&observation).unwrap().frame.tick, 11);
+        observation.first_tick = Some(13);
+        observation.last_tick = Some(19);
+        observation.frames = frames(13..=19);
+        let selected = cursor.select(&observation).unwrap();
+        assert_eq!(selected.frame.tick, 13);
+        assert_eq!(selected.dropped_tick, Some(11));
+        assert_eq!(
+            observation.destination(&observation.vehicles[0], selected.frame.tick),
+            Some([7.0, 1.0])
+        );
+        cursor.toggle(&observation);
+        assert_eq!(cursor.select(&observation).unwrap().frame.tick, 19);
+    }
 }

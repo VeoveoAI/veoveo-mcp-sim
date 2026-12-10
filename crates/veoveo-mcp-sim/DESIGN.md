@@ -42,7 +42,28 @@ route, and supplies the delivery condition and optional WGS84 frame.
 Its bounded UTF-8 entry points are `scenario()` and
 `delivered(distance_m, speed_mps, settled_ticks)`. A script's `fetch(url)`
 reads bounded UTF-8 setup data as the caller. Each successful input is recorded
-by digest. Fetching ends before the first tick. Each vehicle's separately
+by digest. Module imports are disabled. Fetching ends before the first tick.
+
+An optional `on_tick(tick, rovers)` runs once after each completed solver step,
+starting at tick one. Its rovers are ordered as in `scenario()` and provide
+`entity`, measured `distance_m`, `speed_mps`, and `delivered_this_tick`. A
+delivery flag means its native exchange was already committed at that tick.
+The callback has a bounded operation budget and receives no fetch or model
+discovery capability. It may return `()` or one map with `entity` and
+`destination_xz_m` to request a reroute at the next physics tick. This uses
+the same route limits and validation as caller control. An invalid action
+is a script error. One queued caller command is considered first at every
+step. Independent destinations can take effect at the same step in caller
+then script order. A caller reroute of the same rover supersedes the scripted
+one. An action returned on a terminal tick is recorded as `runFinished`.
+The recording's `authoredReroutes` names each action's source tick and stable
+command ID, with `applied`, `superseded`, `runFinished` or `limitReached`
+disposition. The caller and script each have a budget of 128 applied actions
+per run. Only an
+applied action appears in the shared `reroutes` list and has an effective
+physics tick. A superseded action does not stop the world.
+
+Each vehicle's separately
 published core WebAssembly module has its own interpreter instance. Authors can
 compile Rust for `wasm32-unknown-unknown` and serve the bytes wherever the
 caller can read them. The ground-vehicle ABI uses scalar exports, no host
@@ -84,7 +105,10 @@ For a Nexus Task, `tasks/get` supplies the live resource in
 run, metre frame, geographic anchor if present, current routes and up to 120
 consecutive sampled ticks. A viewer can join at the newest sample. A recorder
 can compare the inclusive first and last tick with prior reads to identify
-missing samples. Artifact retains the full recording. The live resource is
+missing samples. The bounded `routes` list contains the original destinations
+at tick zero and accepted route changes through the newest sampled tick, in
+application order. It lets a viewer seek to a pose and show that tick's route.
+Artifact retains the full recording. The live resource is
 private with no cache lifetime. A subscription signals when to read again.
 
 Reads and subscriptions require `sim.runs.read`, and route control requires
@@ -124,7 +148,11 @@ recording in local metres. It can also follow the active run using the person's
 stored Hub SDK CLI sign-in. For live follow it resolves the supplied canonical
 Task handle through `tasks/get` and subscribes to that Task's authorized live
 resource. The desktop retains the newest observed window. Playback and seek
-control only the selected recording tick. The renderer draws the recorded
+control only the selected tick. During a live run a viewer can hold an
+observed tick, seek inside the current window or resume the latest frame.
+The subscription and physics continue during a hold. If the held tick drops
+out of the window, the viewer shows the earliest available frame and names
+the unavailable tick, until the user seeks or resumes. The renderer draws the recorded
 chassis dimensions, routes and endpoints and reports the original delivery
 or observed live tick. Geographic consumers use Earth's geographic anchor and
 floating-origin placement with the same observation and recording formats.

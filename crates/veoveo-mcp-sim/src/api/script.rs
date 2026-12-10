@@ -38,6 +38,8 @@ pub struct EntryPoint {
     pub name: String,
     pub parameters: Vec<String>,
     pub result: String,
+    #[serde(default)]
+    pub optional: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

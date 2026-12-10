@@ -131,9 +131,81 @@ impl Rover {
 struct Rules {
     engine: Engine,
     ast: AST,
+    tick_engine: Option<Engine>,
+}
+
+#[derive(Clone)]
+struct TickRover {
+    entity: String,
+    distance_m: f64,
+    speed_mps: f64,
+    delivered_this_tick: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AuthoredRoute {
+    entity: String,
+    destination_xz_m: [f32; 2],
 }
 
 impl Rules {
+    fn new(ast: AST) -> Result<Self> {
+        let mut tick_engine = None;
+        if ast
+            .iter_functions()
+            .any(|function| function.name == "on_tick")
+        {
+            ensure!(
+                ast.iter_functions()
+                    .any(|function| function.name == "on_tick" && function.params.len() == 2),
+                "Rhai on_tick requires two parameters"
+            );
+            let mut engine = rhai_engine();
+            engine.set_max_operations(10_000);
+            register_tick_rover(&mut engine);
+            tick_engine = Some(engine);
+        }
+        Ok(Self {
+            engine: rhai_engine(),
+            ast: ast.clone_functions_only(),
+            tick_engine,
+        })
+    }
+
+    fn on_tick(
+        &self,
+        tick: u32,
+        rovers: impl FnOnce() -> Vec<TickRover>,
+    ) -> Result<Option<AuthoredRoute>> {
+        let Some(engine) = &self.tick_engine else {
+            return Ok(None);
+        };
+        let observations: rhai::Array = rovers().into_iter().map(rhai::Dynamic::from).collect();
+        let value = engine
+            .call_fn::<rhai::Dynamic>(
+                &mut Scope::new(),
+                &self.ast,
+                "on_tick",
+                (i64::from(tick), observations),
+            )
+            .map_err(|error| script_error("on_tick", error.position()))?;
+        if value.is_unit() {
+            return Ok(None);
+        }
+        let route = rhai::serde::from_dynamic::<serde_json::Value>(&value)
+            .ok()
+            .and_then(|value| serde_json::from_value::<AuthoredRoute>(value).ok())
+            .ok_or_else(|| {
+                anyhow::anyhow!("Rhai on_tick must return () or one valid reroute map")
+            })?;
+        ensure!(
+            route.destination_xz_m.into_iter().all(in_arena),
+            "Rhai on_tick reroute is outside the simulation arena"
+        );
+        Ok(Some(route))
+    }
+
     fn delivery(&self, distance_m: f32, speed_mps: f32, settled_ticks: u32) -> Result<bool> {
         self.engine
             .call_fn(
@@ -148,6 +220,17 @@ impl Rules {
             )
             .map_err(|error| script_error("delivery condition", error.position()))
     }
+}
+
+fn register_tick_rover(engine: &mut Engine) {
+    engine
+        .register_type_with_name::<TickRover>("TickRover")
+        .register_get("entity", |rover: &mut TickRover| rover.entity.clone())
+        .register_get("distance_m", |rover: &mut TickRover| rover.distance_m)
+        .register_get("speed_mps", |rover: &mut TickRover| rover.speed_mps)
+        .register_get("delivered_this_tick", |rover: &mut TickRover| {
+            rover.delivered_this_tick
+        });
 }
 
 fn script_error(phase: &str, position: rhai::Position) -> anyhow::Error {
@@ -218,6 +301,7 @@ fn setup_engine(
 ) -> Engine {
     let mut engine = rhai_engine();
     model::register(&mut engine);
+    register_tick_rover(&mut engine);
     engine.register_fn("fetch", fetch);
     engine.register_fn("describe_vehicle", describe_vehicle);
     engine
@@ -273,10 +357,7 @@ async fn setup(hub: url::Url, caller: HubClient, scenario_url: &str) -> Result<S
         let scenario: Scenario = serde_json::from_value(config)
             .map_err(|_| anyhow::anyhow!("scenario() returned an invalid configuration"))?;
         scenario.validate()?;
-        let rules = Rules {
-            engine: rhai_engine(),
-            ast: ast.clone_functions_only(),
-        };
+        let rules = Rules::new(ast)?;
         // Require the callback shape and return type before admitting the run.
         rules.delivery(0.0, 0.0, 0)?;
         let setup_data = urls
@@ -435,11 +516,17 @@ mod gpu_integration {
         .await
         .unwrap();
         let source = include_str!("../../../../examples/nexus-delivery/delivery.rhai");
-        let too_short = source.replace("maxTicks: 900", "maxTicks: 1");
+        let hook = r#"
+            fn on_tick(tick, rovers) {
+                #{entity: rovers[0].entity, destination_xz_m: [32.0, -1.5]}
+            }
+        "#;
+        let too_short = source.replace("maxTicks: 900", "maxTicks: 1") + hook;
         let long = source.replace("maxTicks: 900", "maxTicks: 3600").replace(
             "distance_m <= 0.7 && speed_mps <= 0.18 && settled_ticks >= 12",
             "false",
         );
+        let scripted = long.clone() + hook;
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -459,6 +546,13 @@ mod gpu_integration {
                         "/long.rhai",
                         get(move || {
                             let body = long.clone();
+                            async move { body }
+                        }),
+                    )
+                    .route(
+                        "/scripted.rhai",
+                        get(move || {
+                            let body = scripted.clone();
                             async move { body }
                         }),
                     )
@@ -536,6 +630,9 @@ mod gpu_integration {
         assert_eq!(miss["missionOutcome"], "failed");
         assert_eq!(miss["frames"].as_array().unwrap().len(), 2);
         assert!(miss["deliveries"].as_array().unwrap().is_empty());
+        assert!(miss["reroutes"].as_array().unwrap().is_empty());
+        assert_eq!(miss["authoredReroutes"][0]["sourceTick"], 1);
+        assert_eq!(miss["authoredReroutes"][0]["disposition"], "runFinished");
         eprintln!(
             "delivery run {} measured {} frames; x positions at tick 60 are {east:.6} m and {west:.6} m; delivery ticks {} and {}",
             completed["invocation"],
@@ -561,9 +658,13 @@ mod gpu_integration {
         let request = NexusRunRequest {
             scenario_url: format!("{origin}/long.rhai"),
         };
+        let scripted = NexusRunRequest {
+            scenario_url: format!("{origin}/scripted.rhai"),
+        };
         let input = admit(hub.clone(), caller.clone(), &request).await.unwrap();
+        let script_input = admit(hub.clone(), caller.clone(), &scripted).await.unwrap();
         let (left, right) = tokio::join!(
-            verify(hub.clone(), caller.clone(), &request, &input),
+            verify(hub.clone(), caller.clone(), &scripted, &script_input),
             verify(hub, caller, &request, &input),
         );
         let runs = Arc::new(live::LiveRuns::default());
@@ -609,6 +710,15 @@ mod gpu_integration {
             ..request
         };
         assert!(runs.enqueue(conflict).await.is_err());
+        let independent = runs
+            .enqueue(RerouteVehicle {
+                run: a,
+                command_id: uuid::Uuid::new_v4(),
+                entity: "rover-west".to_owned(),
+                destination_xz_m: [28.0, 1.5],
+            })
+            .await
+            .unwrap();
         stop_b.cancel();
         let left_tick = runs.window_ticks(a).unwrap().1;
         let right = serde_json::to_value(right.await.unwrap().unwrap()).unwrap();
@@ -627,7 +737,33 @@ mod gpu_integration {
         stop_a.cancel();
         let left = serde_json::to_value(left.await.unwrap().unwrap()).unwrap();
         assert_eq!(left["missionOutcome"], "cancelled");
-        assert_eq!(left["reroutes"], serde_json::json!([receipt]));
+        let authored = left["authoredReroutes"].as_array().unwrap();
+        let reroutes = left["reroutes"].as_array().unwrap();
+        assert_eq!(
+            reroutes
+                .iter()
+                .find(|entry| entry["effectiveTick"] == receipt.effective_tick),
+            Some(&serde_json::json!(receipt))
+        );
+        let superseded = authored
+            .iter()
+            .find(|entry| entry["sourceTick"] == receipt.effective_tick - 1)
+            .unwrap();
+        assert_eq!(superseded["disposition"], "superseded");
+        assert!(
+            !reroutes
+                .iter()
+                .any(|entry| entry["commandId"] == superseded["commandId"])
+        );
+        let joint: Vec<_> = reroutes
+            .iter()
+            .filter(|entry| entry["effectiveTick"] == independent.effective_tick)
+            .collect();
+        assert_eq!(joint.len(), 2);
+        assert_eq!(*joint[0], serde_json::json!(independent));
+        assert_eq!(joint[1]["entity"], "rover-east");
+        let bytes = serde_json::to_vec(&left).unwrap();
+        assert!(crate::api::replay::Replay::read(&bytes).is_ok());
         assert_eq!(runs.window_ticks(a), None);
         eprintln!(
             "overlapping runs {a} and {b} reached ticks {overlap_a} and {overlap_b}; reroute used tick {}; surviving window was {first}..={last}",

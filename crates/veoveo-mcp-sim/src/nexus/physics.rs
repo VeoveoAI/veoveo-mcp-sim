@@ -1,13 +1,13 @@
 //! Fixed-step Bevy host. Nexus owns the integrated physical state.
 use super::{
-    InputDigests, Loaded, Rover, Rules, Scenario,
+    AuthoredRoute, InputDigests, Loaded, Rover, Rules, Scenario, TickRover,
     ledger::{Delivery, Ledger},
     live::{Command, Reply, RunLease, TICKS_PER_SECOND},
     vehicle,
 };
 use crate::api::live::{
     AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame, ObservedVehicle,
-    PoseObservation,
+    PoseObservation, REROUTES_PER_SOURCE, RerouteVehicle,
 };
 use crate::api::replay::RECORDING_FORMAT;
 use anyhow::{Context, Result, ensure};
@@ -20,6 +20,7 @@ use nexus3d::{
     rbd::math::{Pose, Vec3},
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -27,7 +28,6 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const DT_S: f32 = 1.0 / TICKS_PER_SECOND as f32;
-const MAX_COMMANDS: usize = 128;
 const MAX_SETTLED_SPEED_MPS: f32 = 0.18;
 const GROUND_TOP_M: f32 = 0.0;
 const GRAVITY_MPS2: f32 = 9.81;
@@ -44,8 +44,63 @@ pub(super) struct Recording {
     vehicles: Vec<VehicleDescription>,
     pub frames: Vec<ObservationFrame>,
     reroutes: Vec<AppliedReroute>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    authored_reroutes: Vec<AuthoredReroute>,
     pub deliveries: Vec<Delivery>,
     pub mission_outcome: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthoredReroute {
+    source_tick: u32,
+    #[serde(flatten)]
+    request: RerouteVehicle,
+    disposition: AuthoredDisposition,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum AuthoredDisposition {
+    Applied,
+    Superseded,
+    RunFinished,
+    LimitReached,
+}
+
+struct ScheduledReroute {
+    source_tick: u32,
+    request: RerouteVehicle,
+}
+
+impl ScheduledReroute {
+    fn new(run: veoveo_types::TaskId, source_tick: u32, route: AuthoredRoute) -> Self {
+        let mut hash = Sha256::new();
+        hash.update(b"ai.veoveo.sim.on_tick\0");
+        hash.update(run.to_string());
+        hash.update(source_tick.to_be_bytes());
+        let digest = hash.finalize();
+        let mut bytes: [u8; 16] = digest[..16].try_into().expect("truncated SHA-256");
+        bytes[6] = bytes[6] & 0x0f | 0x80;
+        bytes[8] = bytes[8] & 0x3f | 0x80;
+        Self {
+            source_tick,
+            request: RerouteVehicle {
+                run,
+                command_id: uuid::Uuid::from_bytes(bytes),
+                entity: route.entity,
+                destination_xz_m: route.destination_xz_m,
+            },
+        }
+    }
+
+    fn finish(self, disposition: AuthoredDisposition) -> AuthoredReroute {
+        AuthoredReroute {
+            source_tick: self.source_tick,
+            request: self.request,
+            disposition,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -66,7 +121,7 @@ pub(super) fn run(
 ) -> Result<Recording> {
     let mut task_state = Simulation::new(loaded, task, store_path)?;
     task_state.live = live;
-    task_state.publish();
+    task_state.publish(&[]);
     let mut app = App::new();
     app.insert_non_send(task_state)
         .add_systems(FixedUpdate, step);
@@ -85,6 +140,7 @@ pub(super) fn run(
     if let Some(error) = state.error.take() {
         return Err(error);
     }
+    state.finish_pending_reroute();
     state.recording.mission_outcome = if state.recording.deliveries.len() == state.vehicles.len() {
         "completed"
     } else if stop.is_cancelled() {
@@ -113,6 +169,9 @@ struct Simulation {
     tick: u32,
     error: Option<anyhow::Error>,
     live: Option<RunLease>,
+    pending_reroute: Option<ScheduledReroute>,
+    caller_reroutes: usize,
+    script_reroutes: usize,
 }
 
 struct Vehicle {
@@ -266,6 +325,7 @@ impl Simulation {
             frames: vec![frame(0, &active)],
             deliveries: Vec::with_capacity(active.len()),
             reroutes: Vec::new(),
+            authored_reroutes: Vec::new(),
             mission_outcome: "running",
         };
         let ledger = Ledger::open(
@@ -285,6 +345,9 @@ impl Simulation {
             tick: 0,
             error: None,
             live: None,
+            pending_reroute: None,
+            caller_reroutes: 0,
+            script_reroutes: 0,
         })
     }
 
@@ -299,7 +362,8 @@ impl Simulation {
             .live
             .as_mut()
             .and_then(|live| live.commands.try_recv().ok());
-        let applied = command.and_then(|command| self.begin_reroute(command));
+        let caller = command.and_then(|command| self.begin_reroute(command));
+        let script = self.begin_script_reroute(caller.as_ref().map(|(receipt, _)| receipt))?;
         let rbd = self
             .state
             .rbd
@@ -338,12 +402,83 @@ impl Simulation {
             vehicle.delivered_tick = Some(self.tick);
         }
         self.recording.frames.push(frame(self.tick, &self.vehicles));
-        self.publish();
-        if let Some((applied, reply)) = applied {
-            self.recording.reroutes.push(applied.clone());
-            let _ = reply.send(Ok(applied));
+        let start = self.recording.reroutes.len();
+        if let Some((receipt, _)) = &caller {
+            self.caller_reroutes += 1;
+            self.recording.reroutes.push(receipt.clone());
         }
+        if let Some(receipt) = script {
+            self.script_reroutes += 1;
+            self.recording.reroutes.push(receipt);
+        }
+        self.publish(&self.recording.reroutes[start..]);
+        if let Some((receipt, reply)) = caller {
+            let _ = reply.send(Ok(receipt));
+        }
+        self.schedule_script_reroute()?;
         Ok(())
+    }
+
+    fn schedule_script_reroute(&mut self) -> Result<()> {
+        let Some(route) = self.rules.on_tick(self.tick, || {
+            self.vehicles
+                .iter()
+                .map(|vehicle| TickRover {
+                    entity: vehicle.rover.entity.clone(),
+                    distance_m: f64::from(vehicle.distance()),
+                    speed_mps: f64::from(vehicle.velocity.length()),
+                    delivered_this_tick: vehicle.delivered_tick == Some(self.tick),
+                })
+                .collect()
+        })?
+        else {
+            return Ok(());
+        };
+        self.pending_reroute = Some(ScheduledReroute::new(
+            self.recording.invocation,
+            self.tick,
+            route,
+        ));
+        Ok(())
+    }
+
+    fn finish_pending_reroute(&mut self) {
+        if let Some(pending) = self.pending_reroute.take() {
+            self.recording
+                .authored_reroutes
+                .push(pending.finish(AuthoredDisposition::RunFinished));
+        }
+    }
+
+    fn begin_script_reroute(
+        &mut self,
+        caller: Option<&AppliedReroute>,
+    ) -> Result<Option<AppliedReroute>> {
+        let Some(pending) = self.pending_reroute.take() else {
+            return Ok(None);
+        };
+        let request = &pending.request;
+        let superseded = caller.is_some_and(|receipt| {
+            receipt.entity == request.entity || receipt.command_id == request.command_id
+        }) || self
+            .recording
+            .reroutes
+            .iter()
+            .any(|receipt| receipt.command_id == request.command_id);
+        let (disposition, receipt) = if superseded {
+            (AuthoredDisposition::Superseded, None)
+        } else if self.script_reroutes == REROUTES_PER_SOURCE {
+            (AuthoredDisposition::LimitReached, None)
+        } else {
+            let receipt = self
+                .apply_reroute(request)
+                .map_err(|reason| anyhow::anyhow!("Rhai on_tick reroute refused: {reason}"))?;
+            (AuthoredDisposition::Applied, Some(receipt))
+        };
+        self.recording
+            .authored_reroutes
+            .push(pending.finish(disposition));
+        Ok(receipt)
     }
 
     fn begin_reroute(&mut self, command: Command) -> Option<(AppliedReroute, Reply)> {
@@ -367,37 +502,43 @@ impl Simulation {
             let _ = reply.send(outcome);
             return None;
         }
-        if self.recording.reroutes.len() == MAX_COMMANDS {
+        if self.caller_reroutes == REROUTES_PER_SOURCE {
             let _ = reply.send(Err("the simulation run has reached its reroute limit"));
             return None;
         }
-        let Some(vehicle) = self
+        match self.apply_reroute(&request) {
+            Ok(receipt) => Some((receipt, reply)),
+            Err(reason) => {
+                let _ = reply.send(Err(reason));
+                None
+            }
+        }
+    }
+
+    fn apply_reroute(&mut self, request: &RerouteVehicle) -> Result<AppliedReroute, &'static str> {
+        if !request.destination_xz_m.into_iter().all(super::in_arena) {
+            return Err("the destination is outside the simulation arena");
+        }
+        let vehicle = self
             .vehicles
             .iter_mut()
             .find(|vehicle| vehicle.rover.entity == request.entity)
-        else {
-            let _ = reply.send(Err("unknown rover"));
-            return None;
-        };
+            .ok_or("unknown rover")?;
         if vehicle.delivered_tick.is_some() {
-            let _ = reply.send(Err("the rover has already delivered"));
-            return None;
+            return Err("the rover has already delivered");
         }
         vehicle.rover.destination_xz_m = request.destination_xz_m;
         vehicle.settled = 0;
-        Some((
-            AppliedReroute {
-                run: request.run,
-                command_id: request.command_id,
-                entity: request.entity,
-                destination_xz_m: request.destination_xz_m,
-                effective_tick: self.tick + 1,
-            },
-            reply,
-        ))
+        Ok(AppliedReroute {
+            run: request.run,
+            command_id: request.command_id,
+            entity: request.entity.clone(),
+            destination_xz_m: request.destination_xz_m,
+            effective_tick: self.tick + 1,
+        })
     }
 
-    fn publish(&self) {
+    fn publish(&self, reroutes: &[AppliedReroute]) {
         let Some(live) = &self.live else {
             return;
         };
@@ -420,6 +561,7 @@ impl Simulation {
                 .last()
                 .expect("initial physics frame")
                 .clone(),
+            reroutes,
         );
     }
 }
