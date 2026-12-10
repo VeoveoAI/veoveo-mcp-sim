@@ -230,13 +230,48 @@ mod tests {
         let path = directory.path().join("delivery.redb");
         let task = TaskId::new();
         let position = [1.0, 2.0, 3.0];
-        let (initial, first, second) = {
-            let ledger = Ledger::open(&path, task, ["rover".into(), "cart".into()]).unwrap();
-            (
-                ledger.head().unwrap(),
-                ledger.post("rover", 3, &position).unwrap(),
-                ledger.post("cart", 9, &position).unwrap(),
-            )
+        let (initial, first, action, second) = {
+            let store = Store::open(&path).unwrap();
+            let engine = axionomy_engine::Engine::new(store.clone()).unwrap();
+            let economy = paths::EconomyBuilder::new()
+                .rate(
+                    path!("deliver"),
+                    paths::Rate::new()
+                        .consume(path!("rover"), basket([(path!("cargo"), 1)]))
+                        .produce(path!("rover"), basket([(path!("delivered"), 1)])),
+                )
+                .rate(
+                    path!("scan"),
+                    paths::Rate::new().produce(path!("rover"), basket([(path!("scan"), 1)])),
+                )
+                .account(
+                    path!("rover/rover"),
+                    paths::Account::from(basket([(path!("cargo"), 1)])),
+                )
+                .account(
+                    path!("rover/cart"),
+                    paths::Account::from(basket([(path!("cargo"), 1)])),
+                )
+                .build()
+                .unwrap();
+            let initial = engine.author(economy).unwrap();
+            let live = format!("runs/{task}/head").parse().unwrap();
+            engine.refer(&live, initial).unwrap();
+            let ledger = Ledger { store, task };
+            let first = ledger.post("rover", 3, &position).unwrap();
+            let action = engine
+                .apply(
+                    first.point,
+                    &[paths::Exchange::new(path!("scan"), Quantity::new(1))
+                        .bind(path!("rover"), path!("rover/cart"))],
+                )
+                .unwrap();
+            engine.advance(&live, first.point, action).unwrap();
+            let second = ledger.post("cart", 9, &position).unwrap();
+            engine
+                .refer(&format!("runs/{task}/unselected").parse().unwrap(), action)
+                .unwrap();
+            (initial, first, action, second)
         };
         let bytes = std::fs::read(&path).unwrap();
         let report = json!({
@@ -248,9 +283,14 @@ mod tests {
         assert_eq!(full.point, full.recorded_point);
         assert_eq!(
             full.ancestors,
-            [initial, first.point, second.point].map(|point| PointId::from(point).to_string())
+            [initial, first.point, action, second.point]
+                .map(|point| PointId::from(point).to_string())
         );
-        assert_eq!(full.document["frames"].as_array().unwrap().len(), 2);
+        assert_eq!(full.document["frames"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            full.document["frames"][1]["exchange"]["rate"]["key"],
+            "scan"
+        );
         assert_eq!(full.package["refs"].as_array().unwrap().len(), 3);
         let cues = full.nexus_deliveries.unwrap();
         assert_eq!(
@@ -259,12 +299,15 @@ mod tests {
         );
         assert_eq!(
             (cues[1].tick, cues[1].point.as_str()),
-            (9, full.ancestors[2].as_str())
+            (9, full.ancestors[3].as_str())
         );
         let selected = inspect_report(&report, &bytes, Some(first.point)).unwrap();
         assert_eq!(selected.point, full.ancestors[1]);
         assert_eq!(selected.recorded_point, full.recorded_point);
         assert_eq!(selected.document["frames"].as_array().unwrap().len(), 1);
+        let selected = inspect_report(&report, &bytes, Some(action)).unwrap();
+        assert_eq!(selected.point, full.ancestors[2]);
+        assert_eq!(selected.document["frames"].as_array().unwrap().len(), 2);
         let mut wrong_tick = report.clone();
         wrong_tick["physical"]["mission"]["deliveries"][1]["tick"] = json!(8);
         assert!(inspect_report(&wrong_tick, &bytes, None).is_err());

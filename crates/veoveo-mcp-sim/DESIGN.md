@@ -2227,7 +2227,8 @@ the task's `runs/{task}/head`, delivery refs and observation definitions.
 caller, then opens the original bytes after checking their digest and size.
 The report head, when recorded, must match the native ref. Each reported
 delivery must match its native ref, exact recorded observation tick, native
-ancestor and replayed receipt. A finished run with no deliveries has its
+ancestor and replayed receipt. Other native steps on the same ancestor chain
+remain inspectable without a delivery tick. A run with no steps has its
 actual step-zero state and no exchange. Historical Nexus reports that lack
 the head and producer use the verified task ref and leave producer provenance
 absent. A conflicting point, unknown explicit producer, incomplete evidence or
@@ -2251,7 +2252,10 @@ It creates a distinct child Task and native branch from the verified parent
 point, preserving the parent's completed report, snapshot and refs. An
 interactive action needs a typed, separately granted command on the live
 child, solver acknowledgement at its effective tick and idempotent recording
-on that child's native timeline. Delivery poses and semantic points alone do
+on that child's native timeline. Studio's Moves and Apply must assess and
+apply the authored exchange on that child through Axionomy. An exchange that
+commands physics also records the actual applied command and tick; delivery
+receipts still require measured arrival. Delivery poses and semantic points alone do
 not restore those physical states. The read-only review exposes no action or
 fork until those execution paths are qualified.
 

@@ -42,7 +42,7 @@ pub(super) async fn inspect(
                 .map_err(|_| refused("invalid native semantic point"))
         })
         .transpose()?;
-    if selected.is_some_and(|point| point.step > MAX_DELIVERIES as u64) {
+    if selected.is_some_and(|point| point.step > MAX_STEPS) {
         return Err(refused("native history exceeds this viewer's step limit"));
     }
     let bytes = snapshot_bytes(snapshot, &expected, artifacts).await?;
@@ -90,8 +90,8 @@ pub(crate) fn project_nexus(
     let head: RefPath = format!("{package}/head").parse()?;
     let recorded = engine.referred(&head)?;
     ensure!(
-        recorded.step == mission.deliveries.len() as u64,
-        "delivery facts do not cover the native head"
+        recorded.step <= MAX_STEPS,
+        "native history exceeds this viewer's step limit"
     );
     if let Some(recorded_in_report) = saved.get("point") {
         let point: Point = serde_json::from_value(recorded_in_report.clone())?;
@@ -101,11 +101,13 @@ pub(crate) fn project_nexus(
 
     let mut refs = vec![head];
     let mut deliveries = Vec::new();
-    let mut previous_tick = 0;
-    for (index, fact) in mission.deliveries.into_iter().enumerate() {
-        let step = index as u64 + 1;
+    let (mut previous_tick, mut previous_step) = (0, 0);
+    for fact in mission.deliveries {
+        let step = fact.point.step;
         ensure!(
-            fact.tick >= previous_tick
+            step > previous_step
+                && step <= recorded.step
+                && fact.tick >= previous_tick
                 && fact.tick <= mission.last_tick
                 && fact.tick > 0
                 && fact.event == format!("delivery/{}", fact.entity),
@@ -142,6 +144,7 @@ pub(crate) fn project_nexus(
             "native receipt differs from the observed delivery"
         );
         previous_tick = fact.tick;
+        previous_step = step;
         refs.push(path);
         deliveries.push(NexusTimelineDelivery {
             entity: fact.entity,
@@ -150,8 +153,11 @@ pub(crate) fn project_nexus(
         });
     }
     ensure!(
-        reader.refs(&format!("{package}/"), refs.len() + 1)?.len() == refs.len(),
-        "native task has unbound refs"
+        reader
+            .refs(&format!("{package}/delivery/"), MAX_DELIVERIES + 1)?
+            .len()
+            == deliveries.len(),
+        "native task has an unbound delivery ref"
     );
     drop(reader);
     let copy = Store::memory()?;
