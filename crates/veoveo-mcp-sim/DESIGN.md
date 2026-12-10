@@ -2243,6 +2243,16 @@ verified delivery tick for each point. Selecting a delivery in the App opens
 that point in the existing TimelineTree, independently of pose recording and
 Earth access. Inspecting history performs no physics or domain actions.
 
+When the selected native point is the run's canonical root or a verified
+delivery, Replay in Earth opens the current authorized pose recording at
+its exact physical tick. The root maps to tick zero. Other native steps
+may have no captured physical tick. The App names that absence and offers
+the ordinary recording link. A replay action first rechecks the report and
+uses only its currently authorized pose recording.
+The App's run link also carries the selected native point after a verified
+history read. Opening that link in another App view re-reads the report and
+projects the requested point as the current caller before showing it.
+
 An authorized rerun starts an ordinary new Task using `sim__run` with
 `parentReport`. The Timeline's Run again action asks Sim to recover the
 original scenario URL from the same owner's retained Nexus Task on the

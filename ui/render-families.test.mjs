@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusTimeline = null, nexusReportId = null, refuseFirstRerun = false } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusTimeline = null, nexusReportId = null, nexusRecording = null, refuseFirstRerun = false } = {}) {
   const heldTimelineReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
@@ -43,6 +43,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   if(family==='navigation'){mission.resolvedWaypointsM={a:[2,0,0],b:[2,2,0],dock:[0,0,0]};mission.observations=['a','b','dock'].map((waypoint,index)=>({sequence:index+1,waypoint,outcome:'arrived',completedPhysicsSteps:1000,positionM:mission.resolvedWaypointsM[waypoint]}));}
   const report = { report:'fixture-report', createdAt:'2026-11-24T06:00:00Z', replayArguments:{ scenario:`scenarios/${family === 'training' ? 'train-a1' : 'locomotion'}.rhai` }, document:{ physical:{ mission, recording:{status:family === 'training'?'not_requested':'complete'} }, outputs:family === 'training'?{}:{video:{artifact:'fixture-video'}}, replay:{arguments:{scenario:`scenarios/${family === 'training'?'train-a1':'locomotion'}.rhai`}} } };
   if(nexusReportId)report.report=nexusReportId;
+  if(nexusRecording)report.poseRecording=nexusRecording;
   report.reviewUri='https://sim.example/review/'+report.report;
   if(recordedSelection)report.document.selection=recordedSelection;
   if(projectContext)report.document.inputs={project:{repository:'ab'.repeat(16),revision:'cd'.repeat(32)}};
@@ -1981,6 +1982,44 @@ test('the Nexus App shows a genuine step-zero miss and preserves the physical re
   assert.match(panel.textContent,denied?/Timeline did not load/:/Initial semantic state/);
   assert.doesNotMatch(panel.textContent,/temporary provider-specific failure/);
  }
+});
+
+test('a native selection reopens in Sim and seeks Earth only at its matching recorded tick',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const root='run-'+'a'.repeat(32)+':0',delivery='run-'+'a'.repeat(32)+':1',other='run-'+'a'.repeat(32)+':2';
+ const nexusTimeline={point:other,recordedPoint:other,ancestors:[root,delivery,other],
+  nexusDeliveries:[{entity:'rover-east',tick:299,point:delivery}],document:{frames:[{},{}]}};
+ const options={ownOrigin:false,nexusTimeline,nexusReportId:report,nexusRecording:recording};
+ const app=fixture('motion',{...options,explicitReport:true});
+ await settle();
+ const action=(app,text)=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent===text);
+ const opened=(app)=>new URL(app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url,'https://hub.example');
+ for(const [point,step,tick] of [[root,0,'0'],[delivery,1,'299'],[other,2,null]]){
+  app.chooseNative(0,{point,step});
+  await action(app,'Replay in Earth').onclick();
+  assert.equal(opened(app).pathname,'/apps/earth/globe');
+  assert.equal(opened(app).searchParams.get('recording'),recording);
+  assert.equal(opened(app).searchParams.get('tick'),tick);
+ }
+ assert.match(app.ids.get('inspection').textContent,/no matching recorded physics tick/);
+ app.chooseNative(0,{point:delivery,step:1});
+ action(app,'Open this run ↗').onclick();
+ const target=opened(app);
+ assert.equal(target.pathname,'/apps/sim/runs');
+ const args=Object.fromEntries(target.searchParams);
+ assert.deepEqual(args,{view:'runs',report,point:delivery});
+ const beforeInitialize=[{method:'ui/notifications/tool-input',params:{arguments:args}}];
+ const reopened=fixture('motion',{...options,beforeInitialize});
+ await settle();
+ assert.equal(reopened.readRequests.find(request=>request.name==='inspect_timeline').args.point,delivery);
+ assert.equal(reopened.selectedHistories[0].point,delivery);
+ assert.equal(reopened.selectedHistories[0].focusStep,1);
+ await action(reopened,'Replay in Earth').onclick();
+ assert.equal(opened(reopened).searchParams.get('tick'),'299');
+ const refused=fixture('motion',{...options,beforeInitialize,historyFailures:1});
+ await settle();
+ action(refused,'Open this run ↗').onclick();
+ assert.equal(opened(refused).searchParams.has('point'),false);
 });
 
 test('Run again uses only the current report and accepts a fresh explicit URL after refusal',async()=>{

@@ -14,6 +14,7 @@ const dashboard = () => ({
 });
 const node = (tag, text) => ({ tag, text, setAttribute() {}, ...dashboard() });
 const timeline = {
+  activeHistory: null,
   historyFor: () => ({ status: node('p'), element: node('div') }),
   updateNexusTimeline() {},
 };
@@ -57,7 +58,8 @@ test('report without authorized pose recording still displays measured delivery 
   const hidden = { ...run, document: { ...run.document, outputs: { recording: { artifact: recording } } } };
   app.renderNexus(hidden);
   assert.equal(app.nexusRecordingLink(hidden, 'artifact'), null);
-  assert.equal(root.children.flatMap(item => item.children).find(item => item.tag === 'button'), undefined);
+  assert.equal(root.children.flatMap(item => item.children).some(item =>
+    ['Replay in Earth', 'Open pose recording'].includes(item.text)), false);
   const deliveries = root.children.find(item => item.tag === 'ul');
   assert.deepEqual(deliveries.children.map(item => item.text), ['rover delivered at tick 299', 'cart delivered at tick 551']);
 });

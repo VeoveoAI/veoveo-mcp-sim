@@ -1078,13 +1078,22 @@ function pinnedScenarioUrl(origin,source){
  if(path.length<2||path[0]!=='scenarios'||!path.at(-1).endsWith('.rhai')||path.some(part=>!part||part==='.'||part==='..'||part.includes('\\')))return null;
  return scenarioUrl(origin+'/lore/repositories/'+source.repository+'/files/@'+source.revision+'/'+path.map(encodeURIComponent).join('/'));
 }
-function earthApp(kind,id){
- return typeof id==='string'&&uuidPattern.test(id)?'/apps/earth/globe?'+new URLSearchParams({[kind]:id}):null;
+function earthApp(kind,id,tick){
+ if(typeof id!=='string'||!uuidPattern.test(id))return null;
+ const query=new URLSearchParams({[kind]:id});
+ if(kind==='recording'&&Number.isInteger(tick)&&tick>=0&&tick<=4294967295)query.set('tick',tick);
+ return '/apps/earth/globe?'+query;
 }
-function nexusRecordingLink(value,target='earth'){
+function nexusRecordingLink(value,target='earth',tick){
  const id=value?.poseRecording;
  if(value?.document?.backend!=='nexus'||typeof id!=='string'||!uuidPattern.test(id))return null;
- return target==='artifact'?'/view/artifact/'+id+'/':earthApp('recording',id);
+ return target==='artifact'?'/view/artifact/'+id+'/':earthApp('recording',id,tick);
+}
+function nexusTick(history){
+ const point=history?.nexusSelectedPoint??history?.data?.point;
+ if(!point||history?.nexusPending)return undefined;
+ if(history.data?.ancestors?.[0]===point)return 0;
+ return history.data?.nexusDeliveries?.find(fact=>fact.point===point)?.tick;
 }
 function nexusLiveLink(task){
  if(!['working','input_required'].includes(task.status))return null;
@@ -1269,7 +1278,7 @@ function canonicalReviewLocation(value,entry){
   return url.href;
  }catch{return null}
 }
-function runsWorkspaceUrl(report=null){return '/apps/sim/runs?view=runs'+(report?'&report='+encodeURIComponent(report)+(selectedTrial?'&trial='+encodeURIComponent(selectedTrial):'')+(requestedPoint?'&point='+encodeURIComponent(requestedPoint):''):'')}
+function runsWorkspaceUrl(report=null,point=requestedPoint){return '/apps/sim/runs?view=runs'+(report?'&report='+encodeURIComponent(report)+(selectedTrial?'&trial='+encodeURIComponent(selectedTrial):'')+(point?'&point='+encodeURIComponent(point):''):'')}
 /* review-navigation:end */
 
 /* app-entry:start */
@@ -1742,7 +1751,12 @@ function pairRounds(m){
 function renderNexus(value){
  const root=$('inspection'),facts=nexusFacts(value);
  const title=node('div');title.append(node('div','Simulation run','eyebrow'),node('h1','Nexus simulation'));
- const header=node('div',undefined,'hero');header.append(title,link('Open this run ↗',runsWorkspaceUrl(value.report)));
+ const header=node('div',undefined,'hero'),open=node('button','Open this run ↗','link');
+ open.onclick=()=>{
+  const history=activeHistory?.report===value.report?activeHistory:null;
+  openLink(runsWorkspaceUrl(value.report,history?.nexusPending?null:history?.nexusSelectedPoint??null));
+ };
+ header.append(title,open);
  root.replaceChildren(header,node('p',facts.outcome?human(facts.outcome):'Outcome unavailable','outcome'));
  if(facts.lastTick!==null)root.append(node('p','Final tick '+facts.lastTick));
  if(facts.deliveries.length){
@@ -1764,12 +1778,16 @@ function renderNexus(value){
   const button=node('button',label,target==='earth'?'primary':undefined);
   button.onclick=async()=>{
    const generation=openGeneration;
+   const history=activeHistory?.report===value.report?activeHistory:null;
+   const query=history?.query,point=history?.nexusSelectedPoint;
+   const tick=nexusTick(history);
    button.disabled=true;
    try{
     const fresh=await tool('inspect_run',{report:value.report});
     if(generation!==openGeneration||selected?.report!==value.report)return;
+    if(target==='earth'&&history&&(activeHistory!==history||history.query!==query||history.nexusSelectedPoint!==point))return;
     if(fresh.report!==value.report)throw Error('The report read belongs to another selection.');
-    const url=nexusRecordingLink(fresh,target);
+    const url=nexusRecordingLink(fresh,target,tick);
     if(!url){selected=fresh;render();return;}
     await request('ui/open-link',{url});
    }catch(failure){if(generation===openGeneration)error(failure)}
@@ -1890,17 +1908,19 @@ async function loadHistory(value,history,point=null){
  try{
   if(value.document?.backend==='nexus'){
    history.status.hidden=false;
+   history.nexusPending=true;updateNexusTick(history);
    const data=await tool('inspect_timeline',{report:value.report,point});
    if(activeHistory!==history||history.query!==query)return;
    if(data.report!==value.report||!nativePointId(data.recordedPoint)||!nativePointId(data.point)
-    ||(point&&data.point!==point)||!Array.isArray(data.nexusDeliveries)
+    ||(point&&data.point!==point)||!Array.isArray(data.ancestors)||data.ancestors.at(-1)!==data.point
+    ||!data.ancestors.every(ancestor=>nativePointId(ancestor)===ancestor)||!Array.isArray(data.nexusDeliveries)
     ||!data.nexusDeliveries.every(fact=>nativePointId(fact.point)&&typeof fact.entity==='string'
       &&Number.isSafeInteger(fact.tick)&&fact.tick>0))throw Error('The native Timeline does not belong to this report.');
-   history.data=data;history.nexusSelectedPoint=data.point;
+   history.data=data;history.nexusSelectedPoint=data.point;history.nexusPending=false;
    updateNexusTimeline(value,history);
    window.SimNativeHistory.show(history.element,{...data,focusStep:data.ancestors.length-1},
     next=>loadHistory(value,history,next),event=>{
-     if(activeHistory!==history||history.query!==query)return;
+     if(activeHistory!==history||history.query!==query||!data.ancestors.includes(event.point))return;
      history.nexusSelectedPoint=event.point;
      updateNexusTick(history);
     });
@@ -1923,16 +1943,18 @@ async function loadHistory(value,history,point=null){
   const focus=point?data.ancestors?.indexOf(point):-1;
   window.SimNativeHistory.show(history.element,focus>=0?{...data,focusStep:focus}:data,next=>loadHistory(value,history,next),event=>nativeSelection(history,event));history.status.hidden=true;updateAuthoredEventReview(value,history);
   if(pointChanged)render();
- }catch(e){if(activeHistory!==history||history.query!==query)return;if(value.document?.backend==='nexus'){history.data=null;history.nexusSelectedPoint=null;window.SimNativeHistory.close(history.element);updateNexusTimeline(value,history)}history.status.hidden=false;history.message.textContent='The native Timeline did not load for this request.';history.retry.hidden=false}
+ }catch(e){if(activeHistory!==history||history.query!==query)return;if(value.document?.backend==='nexus'){history.data=null;history.nexusSelectedPoint=null;history.nexusPending=false;window.SimNativeHistory.close(history.element);updateNexusTimeline(value,history)}history.status.hidden=false;history.message.textContent='The native Timeline did not load for this request.';history.retry.hidden=false}
 }
 
 function updateNexusTick(history){
  const label=history.nexusTick;
  if(!label)return;
+ if(history.nexusPending){label.textContent='';return;}
  const point=history.nexusSelectedPoint??history.data?.point;
  const delivery=history.data?.nexusDeliveries?.find(fact=>fact.point===point);
  label.textContent=delivery?`${delivery.entity} delivered at tick ${delivery.tick}.`
-  :point&&history.data?.ancestors?.[0]===point?'Initial semantic state · tick 0.':'';
+  :point&&nexusTick(history)===0?'Initial semantic state · tick 0.'
+  :point?'This native point has no matching recorded physics tick.':'';
 }
 function updateNexusTimeline(value,history){
  const nav=history.nexusLinks;

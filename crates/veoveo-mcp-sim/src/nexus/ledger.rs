@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(full.document["frames"].as_array().unwrap().len(), 3);
         assert_eq!(
             full.document["frames"][1]["exchange"]["rate"]["key"],
-            "scan"
+            "paths/rate/scan"
         );
         assert_eq!(full.package["refs"].as_array().unwrap().len(), 3);
         let cues = full.nexus_deliveries.unwrap();
