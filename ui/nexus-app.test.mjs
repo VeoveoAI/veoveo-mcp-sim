@@ -12,7 +12,11 @@ const dashboard = () => ({
   children: [], append(...children) { this.children.push(...children); },
   replaceChildren(...children) { this.children = children; },
 });
-const node = (tag, text) => ({ tag, text, ...dashboard() });
+const node = (tag, text) => ({ tag, text, setAttribute() {}, ...dashboard() });
+const timeline = {
+  historyFor: () => ({ status: node('p'), element: node('div') }),
+  updateNexusTimeline() {},
+};
 const facts = { status: 'completed', lastTick: 551, deliveries: [
   { entity: 'rover', tick: 299 }, { entity: 'cart', tick: 551 },
 ] };
@@ -32,7 +36,7 @@ test('project action uses the exact server pin and segment encoding, and manual 
   }
   assert.equal(app.scenarioUrl('http://host.test/source.rhai?x=1'), 'http://host.test/source.rhai?x=1');
   assert.match(html, /button.onclick=\(\)=>prefillNexus\(url,true\)/);
-  assert.match(html, /runAgain\(\{scenarioUrl:url\}\)/);
+  assert.match(html, /const input=\{scenarioUrl:url\}/);
   assert.match(html, /scenarioUrl==='string'.*prefillNexus\(args.scenarioUrl\);return/);
 });
 
@@ -47,7 +51,7 @@ test('a live link comes only from a working Task’s authoritative observation U
 
 test('report without authorized pose recording still displays measured delivery ticks', () => {
   const root = dashboard();
-  const app = vm.createContext({ URL, URLSearchParams, node, fullReview: false, $: () => root,
+  const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: () => root,
     human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}` });
   vm.runInContext(logic + renderer, app);
   const hidden = { ...run, document: { ...run.document, outputs: { recording: { artifact: recording } } } };
@@ -62,7 +66,7 @@ test('replay checks inspect_run again and only opens its same selected current p
   const root = dashboard(), calls = [];
   const visible = { ...run, poseRecording: recording };
   let current = run;
-  const app = vm.createContext({ URL, URLSearchParams, node, fullReview: false, $: () => root,
+  const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: () => root,
     human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}`, openGeneration: 1,
     selected: visible, render: () => app.renderNexus(app.selected),
     tool: async (...args) => { calls.push(args); return current; },

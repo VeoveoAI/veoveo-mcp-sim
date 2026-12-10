@@ -1040,6 +1040,8 @@ output {
 <form id="nexus-launch" hidden data-nexus-origin="">
 <label>Scenario URL<input id="nexus-url" type="url" required maxlength="8192" spellcheck="false" autocomplete="off"></label>
 <button id="nexus-start" type="submit" class="primary">Run Nexus scenario</button>
+<span id="nexus-rerun-context" hidden>Rerun the selected report with a fresh URL for the same inputs.</span>
+<button id="nexus-new-run" type="button" hidden>Start an independent run</button>
 </form>
 <p id="error" class="error" role="alert"></p>
 <section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="cancel">Cancel</button></div><p id="task-status"></p><button id="earth-live" type="button" class="link" hidden>Follow in Earth</button><p id="retention-status" class="muted" aria-live="polite"></p><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
@@ -1060,6 +1062,7 @@ const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
 const nexusOrigin=$('nexus-launch').dataset.nexusOrigin;
 let startingTask=false;
+let nexusParentReport=null;
 /* nexus-navigation:start */
 const uuidPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 function scenarioUrl(input){
@@ -1101,8 +1104,15 @@ function nexusFacts(value){
 function prefillNexus(input,focus=false){
  const url=nexusOrigin&&scenarioUrl(input);
  if(!url)return;
+ setNexusParent(null);
  $('nexus-url').value=url;
  if(focus)$('nexus-url').focus();
+}
+function setNexusParent(report){
+ nexusParentReport=report;
+ $('nexus-rerun-context').hidden=!report;
+ $('nexus-new-run').hidden=!report;
+ $('nexus-start').textContent=report?'Rerun with this URL':'Run Nexus scenario';
 }
 function pinnedNexusAction(container,source){
  const url=pinnedScenarioUrl(nexusOrigin,source);
@@ -1530,6 +1540,7 @@ function reportReadState(id,entry,generation,failed=false){
 }
 async function open(id,entry=null){
  const generation=++openGeneration;$('error').textContent='';$('open').disabled=true;
+ if(nexusParentReport&&nexusParentReport!==id)setNexusParent(null);
  if(activeHistory){window.SimNativeHistory.close(activeHistory.element);activeHistory=null;}
  if(activePlayer){activePlayer.video.pause();activePlayer=null;}
  reportReadState(id,entry,generation);
@@ -1927,6 +1938,15 @@ function updateNexusTimeline(value,history){
  const nav=history.nexusLinks;
  if(!nav)return;
  nav.replaceChildren();
+ if(history.data&&nexusOrigin&&!fullReview&&uuidPattern.test(value.report)){
+  const rerun=node('button','Run again','link');
+  rerun.onclick=()=>{
+   if(activeHistory!==history||selected?.report!==value.report||startingTask||currentTask)return;
+   setNexusParent(value.report);$('nexus-url').value='';
+   return runAgain({parentReport:value.report});
+  };
+  nav.append(rerun);
+ }
  for(const fact of history.data?.nexusDeliveries??[]){
   const button=node('button',`Inspect ${fact.entity} delivery · tick ${fact.tick}`,'link');
   button.onclick=()=>loadHistory(value,history,fact.point);
@@ -2004,6 +2024,7 @@ async function runAgain(args){
  try{
   const value=await request('tools/call',{name:'run',arguments:args});
   if(value.resultType!=='task')throw Error(value.content?.find(x=>x.text)?.text||'The simulation did not start as a Task');
+  if(nexusParentReport&&nexusParentReport===args.parentReport)setNexusParent(null);
   currentTask={id:value.taskId};taskView(value);render();schedule(value.pollIntervalMs);
  }catch(e){error(e)}finally{startingTask=false;updateNexusLaunch()}
 }
@@ -2260,12 +2281,15 @@ function projectBrowser() {
 
 const projects = fullReview ? null : projectBrowser();
 $('nexus-launch').hidden=!nexusOrigin||!!fullReview;
+$('nexus-new-run').onclick=()=>setNexusParent(null);
 $('nexus-launch').onsubmit=event=>{
  event.preventDefault();
  if(!nexusOrigin||fullReview)return;
  const url=scenarioUrl($('nexus-url').value);
  if(!url){error('Enter an HTTP(S) scenario URL without credentials or a fragment.');return;}
- requestedProjects=false;projects.mode(false);runAgain({scenarioUrl:url});
+ const input={scenarioUrl:url};
+ if(nexusParentReport)input.parentReport=nexusParentReport;
+ requestedProjects=false;projects.mode(false);runAgain(input);
 };
 if(fullReview){canonicalReviewTrial();$('view-projects').hidden=true;$('view-runs').hidden=true;}
 $('cancel').onclick=()=>cancelAndRetain(currentTask);

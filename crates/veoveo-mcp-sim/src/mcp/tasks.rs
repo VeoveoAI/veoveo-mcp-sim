@@ -124,14 +124,20 @@ impl DurableTaskService for SimTasks {
         #[cfg(feature = "nexus")]
         let admitted = match run.source {
             crate::api::RunSource::Nexus(request) => {
-                let input =
-                    crate::nexus::admit(self.work.hub.clone(), caller.client.clone(), &request)
-                        .await
-                        .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
-                serde_json::to_value(crate::nexus::Admitted {
-                    nexus: crate::nexus::AdmittedNexus { request, input },
-                })
-                .map_err(internal)?
+                let owner = task_owner(&caller.identity)?;
+                let nexus = crate::nexus::admit(
+                    self.work.hub.clone(),
+                    caller.client.clone(),
+                    request,
+                    |run| async move {
+                        crate::nexus::live::owned_run(&self.runtime, &owner, run)
+                            .await
+                            .ok()
+                    },
+                )
+                .await
+                .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+                serde_json::to_value(crate::nexus::Admitted { nexus }).map_err(internal)?
             }
             crate::api::RunSource::Legacy(request) => self.admit_legacy(*request, caller).await?,
         };

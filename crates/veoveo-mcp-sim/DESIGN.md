@@ -2243,9 +2243,27 @@ verified delivery tick for each point. Selecting a delivery in the App opens
 that point in the existing TimelineTree, independently of pose recording and
 Earth access. Inspecting history performs no physics or domain actions.
 
-An authorized rerun starts an ordinary new Task with explicitly captured
-scenario and model identities, re-admits the source and records its own native
-history. A selectable-point fork needs an independently authorized, exact
+An authorized rerun starts an ordinary new Task using `sim__run` with
+`parentReport`. The Timeline's Run again action asks Sim to recover the
+original scenario URL from the same owner's retained Nexus Task on the
+same deployment. Sim compares that Task's admitted input digests to the
+selected report before using its URL. The URL stays in the existing Task
+request and is never returned to the App. A caller who holds only the
+report, whose Task has expired, or whose original source has moved or
+become unreadable can submit a fresh `scenarioUrl` in the same form.
+Sim independently re-reads the report as the caller, binds the exact
+report Artifact and digest, and checks the original scenario digest before
+executing setup. The admitted model and setup-data digests must all match
+the report, in order. The worker reauthorizes the parent and rechecks these
+inputs before physics. The new Task starts at tick zero, records its own
+native history, and gives its retained report and products the existing
+parent Artifact lineage. It neither advances the parent's native ref nor
+claims a semantic fork. External URLs and private source locators are
+omitted from retained reports; historical reports with the original input
+digests use the same fresh URL path. An ordinary Nexus launch does not need
+a parent report.
+
+A selectable-point fork needs an independently authorized, exact
 physical checkpoint or deterministic reconstruction at that point, including
 solver state, guest memory and controls, scenario inputs and event ordering.
 It creates a distinct child Task and native branch from the verified parent

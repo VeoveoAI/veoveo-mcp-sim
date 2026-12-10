@@ -3,6 +3,7 @@ use super::{InputDigests, physics, verify};
 use crate::{
     admission::digest,
     api::{NexusRunRequest, RunCall},
+    relationships::{self, ParentRun},
     retention::{self, Access, ArtifactUpload},
     work::{ExecutionUnavailable, Work},
 };
@@ -30,14 +31,24 @@ pub(crate) struct Admitted {
 pub(crate) struct AdmittedNexus {
     pub request: NexusRunRequest,
     pub input: InputDigests,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_report: Option<ParentRun>,
 }
 
 pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition> {
     let Admitted { nexus } = serde_json::from_value(ctx.task().request.clone())?;
+    anyhow::ensure!(
+        nexus.request.parent_report == nexus.parent_report.as_ref().map(|parent| parent.artifact),
+        "the admitted parent report binding differs"
+    );
     let task = ctx.task_id();
     let caller = ctx.client()?;
+    let client = ArtifactClient::new(caller.clone(), work.http.clone());
     let verified = tokio::select! {
-        loaded = verify(work.hub.clone(), caller.clone(), &nexus.request, &nexus.input) => loaded?,
+        loaded = async {
+            relationships::reauthorize(nexus.parent_report.as_ref(), &client).await?;
+            verify(work.hub.clone(), caller, &nexus.request, &nexus.input).await
+        } => loaded?,
         () = ctx.cancelled() => {
             ctx.checkpoint().await?;
             return Ok(TaskTransition::Cancelled);
@@ -51,6 +62,8 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
             () = tokio::time::sleep(Duration::from_millis(250)) => {},
         }
     };
+    relationships::reauthorize(nexus.parent_report.as_ref(), &client).await?;
+    ctx.checkpoint().await?;
     let parent = work.root.join(task.to_string());
     tokio::fs::create_dir(&parent)
         .await
@@ -122,7 +135,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
             infrastructure_error = Some("Nexus physical execution failed");
         }
     }
-    let report = json!({
+    let mut report = json!({
         "format":"https://veoveo.ai/formats/simulation-run",
         "taskId":task,
         "invocationId":task.as_uuid(),
@@ -136,6 +149,9 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         "outputs":outputs,
         "incompleteOutputs":[]
     });
+    if let Some(parent) = &nexus.parent_report {
+        report["parentReport"] = serde_json::to_value(parent)?;
+    }
     retention::atomic(
         &parent.join(retention::READY),
         &serde_json::to_vec_pretty(&report)?,
@@ -150,7 +166,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         task,
         labels: ctx.task().owner.data_labels.clone(),
     };
-    let artifacts = ArtifactUpload(ArtifactClient::new(caller, work.http.clone()));
+    let artifacts = ArtifactUpload(client);
     let retained = retention::publish(
         &parent,
         &access,

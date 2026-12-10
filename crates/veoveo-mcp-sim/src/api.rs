@@ -101,8 +101,13 @@ pub enum RunSource {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NexusRunRequest {
-    /// An ordinary HTTP(S) URL to the Rhai delivery scenario.
-    pub scenario_url: String,
+    /// An ordinary HTTP(S) URL to the Rhai delivery scenario. Omit only to
+    /// recover the scenario from your own retained Nexus Task for parentReport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenario_url: Option<String>,
+    /// Optional retained Nexus report. Its admitted input bytes must match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_report: Option<ArtifactId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -546,6 +551,19 @@ mod tests {
         let call: RunCall = from_value(nexus.clone()).unwrap();
         assert!(matches!(&call.source, RunSource::Nexus(_)));
         assert_eq!(to_value(call).unwrap(), nexus);
+        let original_report = "01a2005c-b278-7c13-93ff-e3a9c4394657";
+        let rerun = json!({"parentReport":original_report});
+        let call: RunCall = from_value(rerun.clone()).unwrap();
+        assert!(
+            matches!(&call.source, RunSource::Nexus(request) if request.scenario_url.is_none())
+        );
+        assert_eq!(to_value(call).unwrap(), rerun);
+        let supplied = json!({"parentReport":original_report,"scenarioUrl":nexus["scenarioUrl"]});
+        let call: RunCall = from_value(supplied.clone()).unwrap();
+        assert!(
+            matches!(&call.source, RunSource::Nexus(request) if request.scenario_url.is_some())
+        );
+        assert_eq!(to_value(call).unwrap(), supplied);
 
         let legacy = json!({"repository":"ab".repeat(16),"revision":"main"});
         let call: RunCall = from_value(legacy.clone()).unwrap();

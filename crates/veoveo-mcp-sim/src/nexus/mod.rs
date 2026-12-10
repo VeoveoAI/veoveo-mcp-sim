@@ -15,13 +15,17 @@ use crate::api::{
     live::GeographicAnchor,
     vehicle::{PropertyValue, ScenarioVehicle, ScenarioVehicles, VehicleModel},
 };
-use anyhow::{Result, bail, ensure};
+use crate::relationships::{ParentRun, ParentUnavailable};
+use anyhow::{Context as _, Result, ensure};
 use rhai::{
     AST, Engine, EvalAltResult, ImmutableString, Scope, module_resolvers::StaticModuleResolver,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use veoveo_hub_sdk::client::HubClient;
+use veoveo_mcp_artifact::client::ArtifactClient;
+use veoveo_task::TaskSnapshot;
+use veoveo_types::TaskId;
 
 const MAX_SCENARIO_BYTES: usize = 128 * 1024;
 const MAX_FETCH_BYTES: usize = 64 * 1024;
@@ -323,12 +327,21 @@ struct Setup {
     urls: SetupUrls,
 }
 
-async fn setup(hub: url::Url, caller: HubClient, scenario_url: &str) -> Result<Setup> {
+async fn setup(
+    hub: url::Url,
+    caller: HubClient,
+    scenario_url: &str,
+    expected: Option<&Digest>,
+) -> Result<Setup> {
     let reader = fetch::Reader::new(hub, caller)?;
     let start =
         url::Url::parse(scenario_url).map_err(|_| anyhow::anyhow!("invalid scenario URL"))?;
     let source = reader.get(start, MAX_SCENARIO_BYTES).await?;
     let scenario_sha256 = source.digest();
+    ensure!(
+        expected.is_none_or(|digest| *digest == scenario_sha256),
+        "scenario bytes do not match the expected input"
+    );
     let urls = SetupUrls {
         reader,
         base: source.url,
@@ -394,14 +407,28 @@ async fn compiled(reader: &fetch::Reader, url: url::Url) -> Result<model::Compil
         .map_err(|_| anyhow::anyhow!("vehicle module failed descriptor and WebAssembly validation"))
 }
 
-async fn load(hub: url::Url, caller: HubClient, request: &NexusRunRequest) -> Result<Prepared> {
+async fn load(
+    hub: url::Url,
+    caller: HubClient,
+    request: &NexusRunRequest,
+    expected: Option<&InputDigests>,
+) -> Result<Prepared> {
     let Setup {
         scenario,
         rules,
         scenario_sha256,
         setup_data,
         urls,
-    } = setup(hub, caller, &request.scenario_url).await?;
+    } = setup(
+        hub,
+        caller,
+        request
+            .scenario_url
+            .as_deref()
+            .context("a scenario URL is required")?,
+        expected.map(|input| &input.scenario),
+    )
+    .await?;
     let mut models = Vec::with_capacity(scenario.vehicles.len());
     let mut vehicle_digests = Vec::with_capacity(scenario.vehicles.len());
     for input in &scenario.vehicles {
@@ -428,6 +455,10 @@ async fn load(hub: url::Url, caller: HubClient, request: &NexusRunRequest) -> Re
         vehicles: vehicle_digests,
         setup_data,
     };
+    ensure!(
+        expected.is_none_or(|input| *input == digests),
+        "vehicle or setup bytes do not match the expected inputs"
+    );
     Ok(Prepared {
         scenario,
         rules,
@@ -456,7 +487,7 @@ pub(crate) async fn list_models(
         scenario,
         urls,
         ..
-    } = setup(hub, caller, scenario_url).await?;
+    } = setup(hub, caller, scenario_url, None).await?;
     let mut vehicles = Vec::with_capacity(scenario.vehicles.len());
     for input in scenario.vehicles {
         let url = urls
@@ -477,15 +508,80 @@ pub(crate) async fn list_models(
     })
 }
 
-pub(crate) async fn admit(
+pub(crate) async fn admit<F, Fut>(
     hub: url::Url,
     caller: HubClient,
-    input: &NexusRunRequest,
-) -> Result<InputDigests, InvalidScenario> {
-    load(hub, caller, input)
+    mut request: NexusRunRequest,
+    owned_task: F,
+) -> Result<AdmittedNexus, InvalidScenario>
+where
+    F: FnOnce(TaskId) -> Fut + Send,
+    Fut: Future<Output = Option<TaskSnapshot>> + Send,
+{
+    let prepare = async {
+        let parent = if let Some(artifact) = request.parent_report {
+            let artifacts = ArtifactClient::new(caller.clone(), reqwest::Client::new());
+            let report = crate::runs::inspect_report(artifact, &artifacts)
+                .await
+                .map_err(|_| ParentUnavailable)?;
+            ensure!(
+                report.report == artifact && report.document["backend"] == "nexus",
+                ParentUnavailable
+            );
+            let required: InputDigests =
+                serde_json::from_value(report.document["inputDigests"].clone())
+                    .map_err(|_| ParentUnavailable)?;
+            if request.scenario_url.is_none() {
+                let run: TaskId = serde_json::from_value(report.document["taskId"].clone())
+                    .map_err(|_| ParentUnavailable)?;
+                request.scenario_url = owned_task(run)
+                    .await
+                    .filter(TaskSnapshot::is_terminal)
+                    .and_then(|task| saved_scenario(task.request, &required));
+                ensure!(
+                    request.scenario_url.is_some(),
+                    "the original Task source is unavailable; supply a fresh scenario URL"
+                );
+            }
+            Some((
+                ParentRun {
+                    artifact,
+                    sha256: report.sha256,
+                },
+                required,
+            ))
+        } else {
+            ensure!(
+                request.scenario_url.is_some(),
+                "a scenario URL or parent report is required"
+            );
+            None
+        };
+        let input = load(
+            hub,
+            caller,
+            &request,
+            parent.as_ref().map(|(_, input)| input),
+        )
+        .await?
+        .digests;
+        Ok::<_, anyhow::Error>(AdmittedNexus {
+            request,
+            input,
+            parent_report: parent.map(|(binding, _)| binding),
+        })
+    };
+    prepare
         .await
-        .map(|loaded| loaded.digests)
         .map_err(|error| InvalidScenario(error.to_string()))
+}
+
+fn saved_scenario(request: serde_json::Value, expected: &InputDigests) -> Option<String> {
+    let saved: Admitted = serde_json::from_value(request).ok()?;
+    if saved.nexus.input != *expected {
+        return None;
+    }
+    saved.nexus.request.scenario_url
 }
 
 async fn verify(
@@ -499,10 +595,7 @@ async fn verify(
         rules,
         models,
         digests,
-    } = load(hub, caller, input).await?;
-    if &digests != admitted {
-        bail!("simulation input bytes changed after admission");
-    }
+    } = load(hub, caller, input, Some(admitted)).await?;
     tokio::task::spawn_blocking(move || {
         let rovers = models
             .into_iter()
@@ -520,6 +613,94 @@ async fn verify(
         })
     })
     .await?
+}
+
+#[cfg(test)]
+mod rerun_tests {
+    use super::*;
+    use veoveo_hub_sdk::client::StaticBearer;
+
+    #[test]
+    fn owner_task_source_is_usably_bound_only_to_the_exact_report_inputs() {
+        let expected = InputDigests {
+            scenario: crate::admission::digest(b"scenario"),
+            vehicles: vec![
+                crate::admission::digest(b"first"),
+                crate::admission::digest(b"second"),
+            ],
+            setup_data: vec![crate::admission::digest(b"setup data")],
+        };
+        let stored = Admitted {
+            nexus: AdmittedNexus {
+                request: NexusRunRequest {
+                    scenario_url: Some("https://scenario.example/original.rhai".into()),
+                    parent_report: None,
+                },
+                input: expected.clone(),
+                parent_report: None,
+            },
+        };
+        let value = serde_json::to_value(stored).unwrap();
+        assert_eq!(
+            saved_scenario(value.clone(), &expected).as_deref(),
+            Some("https://scenario.example/original.rhai")
+        );
+        let mut reordered = expected.clone();
+        reordered.vehicles.reverse();
+        assert!(saved_scenario(value.clone(), &reordered).is_none());
+        let mut other_setup = expected.clone();
+        other_setup.setup_data[0] = crate::admission::digest(b"changed setup");
+        assert!(saved_scenario(value.clone(), &other_setup).is_none());
+        let mut other_scenario = expected;
+        other_scenario.scenario = crate::admission::digest(b"changed scenario");
+        assert!(saved_scenario(value, &other_scenario).is_none());
+    }
+
+    #[tokio::test]
+    async fn changed_rerun_scenario_is_refused_before_rhai_setup_reads_data() {
+        use axum::{Router, routing::get};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        veoveo_hub_sdk::tls::install().unwrap();
+        let touched = Arc::new(AtomicBool::new(false));
+        let probe = touched.clone();
+        let app = Router::new()
+            .route(
+                "/scenario.rhai",
+                get(|| async { r#"fn scenario() { fetch("data.txt"); #{} }"# }),
+            )
+            .route(
+                "/data.txt",
+                get(move || async move {
+                    probe.store(true, Ordering::Relaxed);
+                    "data"
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let hub = url::Url::parse("http://unused.invalid/").unwrap();
+        let caller = HubClient::new(
+            hub.join("mcp/testing").unwrap(),
+            reqwest::Client::new(),
+            StaticBearer::new("unused"),
+        );
+        let rejected = setup(
+            hub,
+            caller,
+            &format!("http://{origin}/scenario.rhai"),
+            Some(&crate::admission::digest(b"original scenario")),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(
+            rejected.to_string(),
+            "scenario bytes do not match the expected input"
+        );
+        assert!(!touched.load(Ordering::Relaxed));
+        server.abort();
+    }
 }
 
 #[cfg(test)]
@@ -611,11 +792,16 @@ mod gpu_integration {
             StaticBearer::new("unused"),
         );
         let request = NexusRunRequest {
-            scenario_url: format!("{origin}/delivery.rhai"),
+            scenario_url: Some(format!("{origin}/delivery.rhai")),
+            parent_report: None,
         };
-        let models = list_models(hub.clone(), caller.clone(), &request.scenario_url)
-            .await
-            .unwrap();
+        let models = list_models(
+            hub.clone(),
+            caller.clone(),
+            request.scenario_url.as_deref().unwrap(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             models.vehicles[0]
                 .model
@@ -629,10 +815,15 @@ mod gpu_integration {
         let directory = tempfile::tempdir().unwrap();
         let run = async |name: &str| {
             let request = NexusRunRequest {
-                scenario_url: format!("{origin}/{name}.rhai"),
+                scenario_url: Some(format!("{origin}/{name}.rhai")),
+                parent_report: None,
             };
-            let admitted = admit(hub.clone(), caller.clone(), &request).await.unwrap();
-            let loaded = verify(hub.clone(), caller.clone(), &request, &admitted)
+            let admitted = admit(hub.clone(), caller.clone(), request.clone(), |_| {
+                std::future::ready(None)
+            })
+            .await
+            .unwrap();
+            let loaded = verify(hub.clone(), caller.clone(), &request, &admitted.input)
                 .await
                 .unwrap();
             let store = directory.path().join(format!("{name}.redb"));
@@ -863,10 +1054,15 @@ mod gpu_integration {
         let directory = tempfile::tempdir().unwrap();
         let run = async |name: &str| {
             let request = NexusRunRequest {
-                scenario_url: format!("{origin}/{name}.rhai"),
+                scenario_url: Some(format!("{origin}/{name}.rhai")),
+                parent_report: None,
             };
-            let admitted = admit(hub.clone(), caller.clone(), &request).await.unwrap();
-            let loaded = verify(hub.clone(), caller.clone(), &request, &admitted)
+            let admitted = admit(hub.clone(), caller.clone(), request.clone(), |_| {
+                std::future::ready(None)
+            })
+            .await
+            .unwrap();
+            let loaded = verify(hub.clone(), caller.clone(), &request, &admitted.input)
                 .await
                 .unwrap();
             let store = directory.path().join(format!("{name}.redb"));
@@ -942,16 +1138,26 @@ mod gpu_integration {
         directory: &std::path::Path,
     ) {
         let request = NexusRunRequest {
-            scenario_url: format!("{origin}/long.rhai"),
+            scenario_url: Some(format!("{origin}/long.rhai")),
+            parent_report: None,
         };
         let scripted = NexusRunRequest {
-            scenario_url: format!("{origin}/scripted.rhai"),
+            scenario_url: Some(format!("{origin}/scripted.rhai")),
+            parent_report: None,
         };
-        let input = admit(hub.clone(), caller.clone(), &request).await.unwrap();
-        let script_input = admit(hub.clone(), caller.clone(), &scripted).await.unwrap();
+        let input = admit(hub.clone(), caller.clone(), request.clone(), |_| {
+            std::future::ready(None)
+        })
+        .await
+        .unwrap();
+        let script_input = admit(hub.clone(), caller.clone(), scripted.clone(), |_| {
+            std::future::ready(None)
+        })
+        .await
+        .unwrap();
         let (left, right) = tokio::join!(
-            verify(hub.clone(), caller.clone(), &scripted, &script_input),
-            verify(hub, caller, &request, &input),
+            verify(hub.clone(), caller.clone(), &scripted, &script_input.input),
+            verify(hub, caller, &request, &input.input),
         );
         let runs = Arc::new(live::LiveRuns::default());
         let a = TaskId::new();

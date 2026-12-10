@@ -16,7 +16,7 @@ use veoveo_hub_sdk::{
     durable_tasks::{TaskContext, authorized_snapshot, task_owner},
     hosting::{ResourceSubscriptions, RoutePolicy, hub_identity},
 };
-use veoveo_task::{TaskRuntime, TaskSnapshot, TaskStatus};
+use veoveo_task::{TaskOwner, TaskRuntime, TaskSnapshot, TaskStatus};
 use veoveo_types::{ResourceAddress, TaskId};
 
 const WINDOW: usize = 120;
@@ -201,6 +201,25 @@ pub(crate) struct LiveRoutes {
     runs: Arc<LiveRuns>,
 }
 
+pub(crate) async fn owned_run(
+    runtime: &TaskRuntime,
+    owner: &TaskOwner,
+    run: TaskId,
+) -> Result<TaskSnapshot, ErrorData> {
+    let query = runtime.for_owner(owner).of_type(RUN);
+    let task = authorized_snapshot(&query, &run.to_string()).await?;
+    if task.server != *runtime.server()
+        || task.deployment != runtime.deployment()
+        || task.request.get("nexus").is_none()
+    {
+        return Err(ErrorData::resource_not_found(
+            "unknown simulation run",
+            None,
+        ));
+    }
+    Ok(task)
+}
+
 impl LiveRoutes {
     pub(crate) fn new(runtime: TaskRuntime, runs: Arc<LiveRuns>) -> Self {
         Self { runtime, runs }
@@ -213,18 +232,7 @@ impl LiveRoutes {
     ) -> Result<TaskSnapshot, ErrorData> {
         let identity = hub_identity(context)?;
         let owner = task_owner(&identity)?;
-        let query = self.runtime.for_owner(&owner).of_type(RUN);
-        let task = authorized_snapshot(&query, &run.to_string()).await?;
-        if task.server != *self.runtime.server()
-            || task.deployment != self.runtime.deployment()
-            || task.request.get("nexus").is_none()
-        {
-            return Err(ErrorData::resource_not_found(
-                "unknown simulation run",
-                None,
-            ));
-        }
-        Ok(task)
+        owned_run(&self.runtime, &owner, run).await
     }
 
     pub(crate) async fn read(
