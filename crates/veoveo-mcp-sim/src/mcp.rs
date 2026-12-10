@@ -287,7 +287,11 @@ impl McpServerContract for SimContract {
         let mut config = ServerConfig::default();
         config.capabilities = capabilities;
         config.server_info = rmcp::model::Implementation::new("sim", env!("CARGO_PKG_VERSION"));
-        config.instructions = Some("Runs finite Go2 missions through native Axionomy semantics and a private Isaac worker. Guidance: skill://sim/run-mission/SKILL.md.".into());
+        #[cfg(feature = "nexus")]
+        let instructions = "Runs finite Bevy and Nexus delivery simulations as sim__run Tasks and records measured poses and native Axionomy deliveries. Read sim://rhai/scenario for the scenario bindings and use sim__list_scenario_vehicles to inspect a selected scenario. Use skills/list to discover available guidance. The embedded mission guide is at skill://sim/run-mission/SKILL.md.";
+        #[cfg(not(feature = "nexus"))]
+        let instructions = "Runs finite Go2 missions through native Axionomy semantics and a private Isaac worker. The mission guide is at skill://sim/run-mission/SKILL.md.";
+        config.instructions = Some(instructions.into());
         config
     }
 }
@@ -317,5 +321,22 @@ mod tests {
     fn task_contract_and_authorization_admit() {
         super::force_setup();
         assert!(super::AUTHORIZATION.calls_hub);
+    }
+
+    #[cfg(feature = "nexus")]
+    #[test]
+    fn nexus_instructions_name_the_task_and_discovery_routes() {
+        use super::{McpServerContract, SimContract};
+
+        let instructions = SimContract::server_config().instructions.unwrap();
+        for route in [
+            "sim__run",
+            "sim://rhai/scenario",
+            "sim__list_scenario_vehicles",
+            "skills/list",
+            "skill://sim/run-mission/SKILL.md",
+        ] {
+            assert!(instructions.contains(route), "missing {route}");
+        }
     }
 }

@@ -166,6 +166,11 @@ declaring it.
 
 ### Rhai context discovery
 
+The Nexus-enabled server's MCP initialization names `sim__run`, the scenario
+context, the model inspection tool and `skills/list`. The same instructions
+name the embedded mission skill. An authorized package is discovered in its
+own listing or explicit scenario, since the initialization text is shared.
+
 `sim://rhai/scenario` describes the actual registered Nexus setup engine.
 It uses the `ai.veoveo/rhai` pilot context shape to present types and
 functions from Rhai, entry points, phase-specific effects and the validation
