@@ -544,6 +544,13 @@ mod gpu_integration {
         .await
         .unwrap();
         let scenario = include_str!("../../../../examples/nexus-assembly/delivery.rhai");
+        let motor_trial = std::env::var("VEOVEO_ASSEMBLY_MOTOR_TRIAL").ok();
+        assert!(
+            motor_trial
+                .as_deref()
+                .is_none_or(|side| matches!(side, "left" | "right"))
+        );
+        let motor_scenario = scenario.replace("maxTicks: 1400", "maxTicks: 120");
         let idle_scenario = scenario.replace("maxTicks: 1400", "maxTicks: 200").replace(
             "cruiseMps: 1.1,",
             "cruiseMps: 1.1, properties: [#{key: \"drive_scale\", value: 0.0}],",
@@ -565,6 +572,13 @@ mod gpu_integration {
             let app =
                 Router::new()
                     .route("/delivery.rhai", get(move || async move { scenario }))
+                    .route(
+                        "/motor.rhai",
+                        get(move || {
+                            let source = motor_scenario.clone();
+                            async move { source }
+                        }),
+                    )
                     .route(
                         "/idle.rhai",
                         get(move || {
@@ -635,7 +649,12 @@ mod gpu_integration {
             .unwrap()
             .unwrap()
         };
-        let recording = run("delivery").await;
+        let recording = run(if motor_trial.is_some() {
+            "motor"
+        } else {
+            "delivery"
+        })
+        .await;
         let bytes = serde_json::to_vec(&recording).unwrap();
         if let Some(file) = std::env::var_os("VEOVEO_ASSEMBLY_TEST_RECORDING") {
             std::fs::write(file, &bytes).unwrap();
@@ -652,6 +671,29 @@ mod gpu_integration {
         let first = replay.frame(0);
         let moving = replay.frame(90);
         let wheel = part("left-wheel");
+        if let Some(side) = motor_trial {
+            use nexus3d::rbd::{glamx::Quat, math::Vec3};
+            let yaw = |pose: crate::api::assembly::PartTransform| {
+                let f = Quat::from_array(pose.rotation_xyzw) * Vec3::X;
+                (-f.x).atan2(-f.z)
+            };
+            let cart = part("cart");
+            let initial = yaw(first.part_poses[cart]);
+            for tick in [30, 60, 90, 120] {
+                let measured = replay.frame(tick);
+                let pose = measured.part_poses[cart];
+                let diff = yaw(pose) - initial;
+                println!(
+                    "motor_trial={side} tick={tick} yaw_delta_rad={:.6} cart_m={:?}",
+                    diff.sin().atan2(diff.cos()),
+                    pose.translation_m,
+                );
+            }
+            assert_eq!(replay.last_tick(), 120);
+            assert!(replay.deliveries.is_empty());
+            endpoint.abort();
+            return;
+        }
         assert!(
             moving.part_poses[wheel].translation_m[0]
                 > first.part_poses[wheel].translation_m[0] + 0.10,
