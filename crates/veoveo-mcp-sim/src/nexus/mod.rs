@@ -1,5 +1,6 @@
 //! Caller-authorized Nexus scenarios and per-vehicle WebAssembly.
 mod assembly;
+pub(crate) mod compare;
 pub(crate) mod economy;
 mod fetch;
 mod fork;

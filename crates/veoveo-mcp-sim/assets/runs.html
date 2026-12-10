@@ -1764,8 +1764,12 @@ function renderNexus(value){
  root.replaceChildren(header,node('p',facts.outcome?human(facts.outcome):'Outcome unavailable','outcome'));
  const origin=value.document.forkOrigin,parent=value.document.parentReport?.artifact;
  if(origin&&uuidPattern.test(parent)&&nativePointId(origin.point)&&Number.isSafeInteger(origin.tick)){
-  root.append(node('p','Selected parent boundary · tick '+origin.tick,'source-note'),
-   link('Open parent point ↗',runsWorkspaceUrl(parent,origin.point)));
+  root.append(node('p','Selected parent boundary · tick '+origin.tick,'source-note'));
+  if(!fullReview){
+   const compare=node('button','Compare with parent','link'),panel=node('section',undefined,'comparison-pane');
+   panel.hidden=true;compare.onclick=()=>loadNexusComparison(value,parent,origin,compare,panel);
+   root.append(compare,panel);
+  }
  }
  if(facts.lastTick!==null)root.append(node('p','Final tick '+facts.lastTick));
  if(facts.deliveries.length){
@@ -1811,6 +1815,66 @@ function renderNexus(value){
   actions.append(button);
  }
  root.append(actions,node('p','Earth replays geographic runs. For a local metre-space run, open the pose recording and download it for the Sim desktop viewer.','muted'));
+}
+async function loadNexusComparison(value,parent,origin,button,panel,tick){
+ const generation=openGeneration;
+ button.disabled=true;panel.hidden=false;
+ const status=node('p','Reading both retained recordings…');
+ panel.replaceChildren(status);
+ try{
+  const input={childReport:value.report};
+  if(tick!==undefined)input.tick=tick;
+  const comparison=await tool('compare_nexus_fork',input);
+  if(generation!==openGeneration||selected?.report!==value.report)return;
+  const shared=comparison.commonLastTick,sample=comparison.tick;
+  const sides=[['Parent',comparison.parent,parent],['Child',comparison.child,value.report]];
+  if(!Number.isSafeInteger(shared)||!Number.isSafeInteger(sample)||sample<0||sample>shared
+    ||comparison.forkTick!==origin.tick||(tick!==undefined&&sample!==tick)||!Array.isArray(comparison.tracks)
+    ||sides.some(([,side,expected])=>side?.report!==expected||!uuidPattern.test(side.recording)
+     ||!Number.isSafeInteger(side.lastTick)||side.lastTick<shared||!Array.isArray(side.deliveries)))
+   throw Error('The comparison does not match these retained runs.');
+  panel.replaceChildren(node('h2','Parent and child'),node('p',`Shared tick ${sample} of ${shared} · fork at tick ${origin.tick}`));
+  const form=node('form'),label=node('label','Shared tick '),seek=node('input'),load=node('button','Compare tick');
+  seek.type='number';seek.min=0;seek.max=shared;seek.step=1;seek.required=true;seek.value=sample;
+  form.onsubmit=event=>{
+   event.preventDefault();
+   const requested=Number(seek.value);
+   if(seek.value!==''&&Number.isSafeInteger(requested)&&requested>=0&&requested<=shared)
+    loadNexusComparison(value,parent,origin,button,panel,requested);
+  };
+  label.append(seek);form.append(label,load);panel.append(form);
+  const pair=node('div',undefined,'comparison-grid');
+  for(const [name,side] of sides){
+   const section=node('section');section.append(node('h3',name),node('p',`Final tick ${side.lastTick}`));
+   const output=side.geographic?earthApp('recording',side.recording,sample):'/view/artifact/'+encodeURIComponent(side.recording);
+   if(output)section.append(link(side.geographic?`Replay ${name.toLowerCase()} at tick ${sample} ↗`:'Open pose file ↗',output));
+   const native=side.native;
+   if(nativePointId(native?.point))section.append(link('Open native Timeline ↗',runsWorkspaceUrl(side.report,native.point)));
+   else section.append(node('p','Native Timeline unavailable','muted'));
+   for(const delivery of side.deliveries){
+    const cue=native?.deliveries?.find(cue=>cue.entity===delivery.entity&&cue.tick===delivery.tick&&nativePointId(cue.point));
+    const text=`${delivery.entity} delivered at tick ${delivery.tick}`;
+    section.append(cue?link(text,runsWorkspaceUrl(side.report,cue.point)):node('p',text));
+   }
+   for(const move of native?.moves??[]){
+    if(Number.isSafeInteger(move.tick)&&nativePointId(move.point))
+     section.append(link(`Native move at tick ${move.tick}`,runsWorkspaceUrl(side.report,move.point)));
+   }
+   if(!side.deliveries.length)section.append(node('p','No deliveries were recorded.'));
+   pair.append(section);
+  }
+  const table=node('ul');
+  for(const track of comparison.tracks){
+   const format=position=>position.map(value=>value.toFixed(3)).join(', ');
+   if(![track.separationM,track.peakSeparationM,...track.parentXzM,...track.childXzM].every(Number.isFinite))continue;
+   const label=track.deliveryLink?`${track.entity} · ${track.deliveryLink}`:track.entity;
+   const separation=track.firstDivergingTick===null?'No measured separation in the shared suffix.':
+    `First separation at tick ${track.firstDivergingTick}; peak ${track.peakSeparationM.toFixed(3)} m.`;
+   table.append(node('li',`${label}: parent [${format(track.parentXzM)}] and child [${format(track.childXzM)}] m · ${track.separationM.toFixed(3)} m apart. ${separation}`));
+  }
+  panel.append(pair,table);
+ }catch(failure){if(generation===openGeneration&&selected?.report===value.report)status.textContent=failure.message;}
+ finally{button.disabled=false;}
 }
 function render(){
  if(!selected)return;

@@ -56,6 +56,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     lastTick:551,deliveries:nexusDeliveries,point:recordedPoint}},outputs:{semanticSnapshot:{artifact:'fixture-snapshot'}}};
    if(nexusTimeline.continuationId)report.document.executables={nexusContinuation:nexusTimeline.continuationId};
    if(nexusTimeline.moveOffers)report.document.physical.mission.nativeEconomy={name:'warehouse'};
+   if(nexusTimeline.forkOrigin)Object.assign(report.document,{forkOrigin:nexusTimeline.forkOrigin,parentReport:{artifact:nexusTimeline.parentReport}});
    Object.assign(history,nexusTimeline,{report:report.report});
   }
   assets.report=report.report;assets.unavailable=null;assets.trial=null;
@@ -211,6 +212,10 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
       value=scenarioData??{source:args,launchContractCompatible:!oldDefinition,control:projectPairs?'virtual_tag':family==='training'?'train_velocity':'body_velocity',selections:projectPairs?{red:assets.selection,blue:{...assets.selection,robot:{...assets.selection.robot,name:'Source Blue robot'}}}:{robot:assets.selection},notices:[],library,ancestry:{mount:'upstream-mission',name:'Original source project',path:'missions/locomotion',viewUri:'/pinned/source/mission'}};
       if(holdScenarioRead){const captured=value;heldScenarioReads.push(()=>respond({structuredContent:captured,content:[]}));return;}
       respond({structuredContent:value,content:[]});return;
+    }
+    if(name==='compare_nexus_fork'){
+     if(message.params.arguments.tick!==undefined){respond({isError:true,content:[{text:'the retained comparison is unavailable or not readable'}]});return;}
+     respond({structuredContent:nexusTimeline.comparison,content:[]});return;
     }
     if(name==='inspect_fork_moves'){respond({structuredContent:nexusTimeline.moveOffers,content:[]});return;}
     if(name==='run'){nativeCalls.push(message);if(refuseFirstRerun){
@@ -2107,4 +2112,40 @@ test('a person can deliberate at a retained point before starting its child with
  assert.deepEqual(launched()[0],launched()[1],'explicit retry keeps the same command ID');
  assert.deepEqual(launched()[0],{parentReport:report,forkPoint:root,
   forkMove:{set:moveOffers.set,program,commandId:'4fde0aa1-a93c-4e30-8143-73da433ba923'}});
+});
+
+test('Nexus comparison opens each admitted recording at the same tick and clears a revoked pair',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
+ const childRecording='019a5b30-0000-7000-8000-000000000003',parentRecording='019a5b30-0000-7000-8000-000000000004';
+ const root='run-'+'a'.repeat(32)+':0',childPoint='run-'+'b'.repeat(32)+':1';
+ const nexusTimeline={point:childPoint,recordedPoint:childPoint,ancestors:[root,childPoint],
+  forkOrigin:{point:root,tick:0},parentReport:parent,nexusDeliveries:[],document:{frames:[{}]},
+  comparison:{forkTick:0,tick:18,commonLastTick:18,tracks:[{entity:'cart',deliveryLink:'cargo',
+   parentXzM:[1,0],childXzM:[2,0],separationM:1,peakSeparationM:1,firstDivergingTick:18}],
+   parent:{report:parent,recording:parentRecording,lastTick:18,geographic:true,deliveries:[]},
+   child:{report,recording:childRecording,lastTick:24,geographic:true,deliveries:[],
+    native:{point:childPoint,deliveries:[],moves:[{point:childPoint,tick:1}]}}}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
+  nexusRecording:childRecording,nexusOrigin:'https://hub.example'});
+ await settle();
+ const panel=app.ids.get('inspection');
+ const find=text=>panel.querySelectorAll('button').find(button=>button.textContent===text);
+ await find('Compare with parent').onclick();
+ assert.match(panel.textContent,/Shared tick 18 of 18/);
+ assert.match(panel.textContent,/cart · cargo.*1.000 m apart/);
+ for(const [role,id] of [['parent',parentRecording],['child',childRecording]]){
+  find(`Replay ${role} at tick 18 ↗`).onclick();
+  const clicked=app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url;
+  const target=new URL(clicked,'https://hub.example');
+  assert.equal(target.pathname,'/apps/earth/globe');
+  assert.deepEqual(Object.fromEntries(target.searchParams),{recording:id,tick:'18'});
+ }
+ assert.ok(find('Native move at tick 1'));
+ const request=panel.querySelectorAll('form')[0];
+ request.querySelector('input').value='1';
+ request.onsubmit({preventDefault(){}});
+ await settle();
+ assert.equal(find('Replay parent at tick 18 ↗'),undefined);
+ assert.match(panel.textContent,/the retained comparison is unavailable or not readable/);
+ assert.match(panel.textContent,/Timeline/);
 });

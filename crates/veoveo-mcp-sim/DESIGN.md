@@ -2338,6 +2338,18 @@ The worker reconstructs and reassesses the selected move before applying it
 at the first child step. Deliberation uses no live solver or GPU permit.
 A repeated command ID returns the first Task only when its original bound
 parent, native point, input digests and selected move still agree.
+
+From a retained child, Compare with parent reads its bound parent report and
+both pose recordings as the current caller. It verifies the recorded fork
+position and matching physical prefix before comparing sampled trajectories.
+The shared tick stops at the earlier recording's end. Each side also shows
+its own final and delivery ticks. For articulated vehicles the trajectory
+uses the actual delivery link; other vehicles use their measured root poses.
+The comparison opens the existing Earth viewer held at the same shared tick
+for each geographic recording, or offers the ordinary authorized pose file
+for the desktop viewer. Native point links use the normal Timeline inspector
+after separately checking the corresponding native snapshot.
+
 Delivery poses and semantic points alone do
 not restore those physical states. The read-only review exposes no action or
 fork until those execution paths are qualified.

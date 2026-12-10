@@ -208,6 +208,11 @@ fn check(first: Loaded, fresh: Loaded, directory: &Path) {
     let parent_replay = Replay::read(&parent_pose).unwrap();
     assert!(replay.geographic_anchor.is_some());
     assert_eq!(replay.frame(fork_tick), parent_replay.frame(fork_tick));
+    let tracks =
+        crate::nexus::compare::compare_tracks(&parent_replay, &replay, fork_tick, parent_tick)
+            .unwrap();
+    let tracks = serde_json::to_value(tracks).unwrap();
+    assert!(tracks[0]["peakSeparationM"].as_f64().unwrap() > 0.0);
     let east = replay
         .vehicles
         .iter()

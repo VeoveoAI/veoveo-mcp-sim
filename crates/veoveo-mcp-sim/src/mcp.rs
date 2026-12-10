@@ -232,6 +232,15 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             |domain, request, context| async move {
                 Ok::<_, veoveo_hub_sdk::hosting::ToolError>(domain.live()?.inspect_fork_moves(domain.hub.clone(), request, &context).await?)
             },
+        )
+        .tool::<crate::nexus::compare::Request, _, _>(
+            "Compare the actual retained poses, deliveries and native points of a physical child and its bound parent at a shared tick.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"),
+            |domain, request, context| async move {
+                use veoveo_hub_sdk::hosting::ClientContext as _;
+                let artifacts = veoveo_mcp_artifact::client::ArtifactClient::new(context.client()?, domain.http);
+                crate::nexus::compare::compare(request, &artifacts).await
+            },
         );
     #[cfg(feature = "scoped-skills")]
     let routes = routes.scoped_skills(
@@ -260,6 +269,8 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 crate::nexus::economy::ApplyMove::TOOL,
                 #[cfg(feature = "nexus")]
                 crate::nexus::economy::InspectForkMoves::TOOL,
+                #[cfg(feature = "nexus")]
+                crate::nexus::compare::Request::TOOL,
             ],
             &[UiVisibility::Model, UiVisibility::App],
         )

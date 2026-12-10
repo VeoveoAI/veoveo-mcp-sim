@@ -209,7 +209,7 @@ fn boundary_tick(projected: &crate::api::RunTimeline, recording: &Replay) -> Res
     Ok(tick)
 }
 
-async fn read_recording(
+pub(super) async fn read_recording(
     report: &RunInspection,
     artifact: veoveo_mcp_artifact::contract::ArtifactId,
     artifacts: &ArtifactClient,

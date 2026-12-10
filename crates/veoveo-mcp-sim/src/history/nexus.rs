@@ -69,7 +69,7 @@ struct MoveRequest {
     command_id: uuid::Uuid,
 }
 
-pub(super) async fn inspect(
+pub(crate) async fn inspect(
     report: RunInspection,
     selected_point: Option<String>,
     artifacts: &ArtifactClient,
