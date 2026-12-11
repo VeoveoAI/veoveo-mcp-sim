@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     admission::digest,
-    api::{NexusRunRequest, replay::Replay},
+    api::{RunCall, replay::Replay},
     history::nexus::project_nexus,
     nexus::{
         admit,
@@ -125,7 +125,7 @@ async fn reconstructs_a_real_delivery_boundary_before_the_child_diverges() {
         reqwest::Client::new(),
         StaticBearer::new("unused"),
     );
-    let request = NexusRunRequest {
+    let request = RunCall {
         scenario_url: Some(format!("{origin}/delivery.rhai")),
         parent_report: None,
         fork_point: None,

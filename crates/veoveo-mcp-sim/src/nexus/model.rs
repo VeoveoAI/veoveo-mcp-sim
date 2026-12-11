@@ -72,14 +72,10 @@ pub(super) fn compile(source: Source) -> Result<Compiled> {
         .iter()
         .filter_map(|reference| match reference {
             ModelSkillReference::Published(uri) => Some(uri.clone()),
-            ModelSkillReference::Relative { path } => {
-                #[cfg(feature = "scoped-skills")]
-                if let Some(model) = &source.native_lore {
-                    return crate::package_skills::reference(model, path);
-                }
-                let _ = path;
-                None
-            }
+            ModelSkillReference::Relative { path } => source
+                .native_lore
+                .as_ref()
+                .and_then(|model| crate::package_skills::reference(model, path)),
         })
         .collect();
     Ok(Compiled {

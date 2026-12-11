@@ -3,7 +3,6 @@ pub mod assembly;
 pub mod live;
 pub mod replay;
 pub mod script;
-#[cfg(feature = "nexus")]
 pub mod vehicle;
 
 use schemars::JsonSchema;
@@ -51,9 +50,9 @@ hex_identity!(Revision, 64);
 hex_identity!(Digest, 64);
 hex_identity!(GitRevision, 40);
 
+/// Historical Isaac request evidence, used only for retained inspection and fixtures.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[veoveo_hub_sdk::tool(provider = SimProvider, output = veoveo_hub_sdk::definition::Product<RunCompleted>, name = "run", task = true)]
 pub struct RunRequest {
     /// Repository-relative ordinary simulation definition; defaults to the original inspection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,30 +76,11 @@ pub struct RunRequest {
     pub expected_runtime: Option<ExpectedRuntime>,
 }
 
-/// Arguments accepted by the run tool on the Nexus branch.
-#[cfg(feature = "nexus")]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[veoveo_hub_sdk::tool(provider = SimProvider, output = veoveo_hub_sdk::definition::Product<RunCompleted>, name = "run", task = true)]
-pub struct RunCall {
-    #[serde(flatten)]
-    pub source: RunSource,
-}
-
-#[cfg(not(feature = "nexus"))]
-pub type RunCall = RunRequest;
-
-#[cfg(feature = "nexus")]
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum RunSource {
-    Nexus(NexusRunRequest),
-    Legacy(Box<RunRequest>),
-}
-
-#[cfg(feature = "nexus")]
+/// Arguments accepted by the hosted simulation Task.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct NexusRunRequest {
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = veoveo_hub_sdk::definition::Product<RunCompleted>, name = "run", task = true)]
+pub struct RunCall {
     /// An ordinary HTTP(S) URL to the Rhai delivery scenario. Omit only to
     /// recover the scenario from your own retained Nexus Task for parentReport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,7 +93,19 @@ pub struct NexusRunRequest {
     pub fork_point: Option<String>,
     /// The optional authored move to apply at the first real child tick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) fork_move: Option<crate::nexus::economy::ForkMove>,
+    pub fork_move: Option<ForkMove>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ForkMove {
+    /// The canonical name of the authored Axionomy candidate set.
+    #[schemars(regex(
+        pattern = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(/[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
+    ))]
+    pub set: String,
+    pub program: String,
+    pub command_id: uuid::Uuid,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -245,6 +237,7 @@ pub struct RunInspection {
     pub sha256: Digest,
     /// Caller-readable projection of the retained report, with exact economic quantities as strings.
     pub document: serde_json::Value,
+    /// Original launch inputs on a historical Isaac report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_arguments: Option<RunRequest>,
     /// The currently readable Nexus pose recording.
@@ -497,6 +490,7 @@ pub struct SourceAncestry {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
 #[serde(rename_all = "camelCase")]
 pub struct ScenarioInspection {
+    /// Whether the definition matches the historical Isaac wire format.
     pub launch_contract_compatible: bool,
     pub source: SourceRunIdentity,
     pub control: String,
@@ -574,38 +568,34 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "nexus")]
     #[test]
-    fn run_call_keeps_both_request_sources_flat() {
+    fn run_call_keeps_nexus_wire_and_refuses_retired_arguments() {
         use serde_json::{from_value, json, to_value};
 
-        let nexus = json!({"scenarioUrl":"https://scenarios.example/delivery.rhai"});
-        let call: RunCall = from_value(nexus.clone()).unwrap();
-        assert!(matches!(&call.source, RunSource::Nexus(_)));
-        assert_eq!(to_value(call).unwrap(), nexus);
         let original_report = "01a2005c-b278-7c13-93ff-e3a9c4394657";
+        let scenario = json!({"scenarioUrl":"https://scenarios.example/delivery.rhai"});
         let rerun = json!({"parentReport":original_report});
-        let call: RunCall = from_value(rerun.clone()).unwrap();
-        assert!(
-            matches!(&call.source, RunSource::Nexus(request) if request.scenario_url.is_none())
-        );
-        assert_eq!(to_value(call).unwrap(), rerun);
-        let supplied = json!({"parentReport":original_report,"scenarioUrl":nexus["scenarioUrl"]});
-        let call: RunCall = from_value(supplied.clone()).unwrap();
-        assert!(
-            matches!(&call.source, RunSource::Nexus(request) if request.scenario_url.is_some())
-        );
-        assert_eq!(to_value(call).unwrap(), supplied);
-
-        let legacy = json!({"repository":"ab".repeat(16),"revision":"main"});
-        let call: RunCall = from_value(legacy.clone()).unwrap();
-        assert!(matches!(&call.source, RunSource::Legacy(_)));
-        let plain: RunRequest = from_value(legacy.clone()).unwrap();
-        assert_eq!(to_value(call).unwrap(), to_value(plain).unwrap());
-
-        let mut mixed = legacy;
-        mixed["scenarioUrl"] = nexus["scenarioUrl"].clone();
-        assert!(from_value::<RunCall>(mixed).is_err());
+        let fork = json!({
+            "parentReport": original_report,
+            "forkPoint": "run-abcd0000000000000000000000000000:2",
+            "forkMove": {
+                "set": "warehouse/moves",
+                "program": "detour()",
+                "commandId": "01a2005c-b278-7c13-93ff-e3a9c4394656"
+            }
+        });
+        for arguments in [scenario.clone(), rerun, fork] {
+            let call = from_value::<RunCall>(arguments.clone()).unwrap();
+            assert_eq!(to_value(call).unwrap(), arguments);
+        }
+        let mut retired = json!({"repository":"ab".repeat(16),"revision":"main"});
+        assert!(from_value::<RunRequest>(retired.clone()).is_ok());
+        assert!(from_value::<RunCall>(retired.clone()).is_err());
+        retired["scenarioUrl"] = scenario["scenarioUrl"].clone();
+        assert!(from_value::<RunCall>(retired).is_err());
+        let mut retired_override = scenario;
+        retired_override["controller"] = json!(original_report);
+        assert!(from_value::<RunCall>(retired_override).is_err());
     }
 
     #[test]

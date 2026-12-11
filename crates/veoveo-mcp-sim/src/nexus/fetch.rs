@@ -17,7 +17,6 @@ pub(super) struct Reader {
 pub(super) struct Source {
     pub url: Url,
     pub bytes: Vec<u8>,
-    #[cfg(feature = "scoped-skills")]
     pub native_lore: Option<crate::admission::SourceIdentity>,
 }
 
@@ -78,7 +77,6 @@ impl Reader {
             status => bail!("simulation input returned HTTP {status}"),
         }
         let url = response.url().clone();
-        #[cfg(feature = "scoped-skills")]
         let native_lore = if on_hub {
             response
                 .headers()
@@ -105,7 +103,6 @@ impl Reader {
         Ok(Source {
             url,
             bytes,
-            #[cfg(feature = "scoped-skills")]
             native_lore,
         })
     }
@@ -124,7 +121,6 @@ pub(super) fn checked(url: &Url) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "scoped-skills")]
 fn source_location(
     hub: &Url,
     original: &Url,
@@ -164,7 +160,7 @@ fn source_location(
     })
 }
 
-#[cfg(all(test, feature = "scoped-skills"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

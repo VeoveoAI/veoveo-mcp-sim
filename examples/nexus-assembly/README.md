@@ -23,7 +23,7 @@ regression compares the same cart powered and idle, applies a fixed-tick
 reroute and checks the passive hitch and independent cargo delivery pose.
 
 ```sh
-cargo test --locked -p veoveo-mcp-sim --features scoped-skills --lib \
+cargo test --locked -p veoveo-mcp-sim --features server --lib \
   independently_published_cart_tows_and_delivers_the_measured_cargo_link \
   -- --ignored --nocapture
 ```

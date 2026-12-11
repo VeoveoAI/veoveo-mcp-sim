@@ -1,12 +1,18 @@
 # Simulation server
 
-The `veoveo-mcp-sim` component runs finite, caller-admitted simulations. The legacy
-Isaac Lab inspection mission visits A, B and dock in that order. Native Axionomy
-source compilation, Rhai proposals, economic application and live-ref CAS own
-mission state. The adapter keeps no second authoritative mission state machine.
+The `veoveo-mcp-sim` component runs finite, caller-admitted Bevy and Nexus
+simulations. Native Axionomy source compilation, Rhai proposals, economic
+application and live-ref CAS own mission state. Sim keeps no second
+authoritative mission state machine. The historical Isaac inspection mission,
+worker protocol and retained report formats described below remain available for
+historical evidence and semantic fixtures.
 
-The `server` feature hosts the `sim` MCP service through the Hub SDK. Its `run`
-tool requires native Task support and creates an owner-scoped finite Task with
+The `server` feature hosts the `sim` MCP service through the Hub SDK. Its sole
+`run` contract admits a scenario URL or an authorized retained parent and
+optional native fork point and move. The lightweight `contract` feature
+describes the same request fields. Admission rejects worker and controller
+inputs before allocating a Task and validates the authored candidate-set path
+with Axionomy. The tool creates an owner-scoped finite Task with
 `InterruptedIndeterminate` recovery. It uses core's Task store directly and owns
 no PostgreSQL domain tables. The server installs the SDK's
 [TLS profile](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#tls-profile)
@@ -20,15 +26,13 @@ External Bioma package fixtures use an explicit test feature.
 ## Bevy and Nexus delivery runs
 
 Bevy and Nexus implement delivery runs in the `sim` service through the
-`sim__run` Task entry point. Factory startup builds the checkout with
-`--locked --features scoped-skills` and runs the server with `--nexus-only`.
+`sim__run` Task entry point. Factory builds the checkout with
+`--locked --features server` and runs that same executable. The `server` feature includes caller-scoped
+package discovery.
 The Linux Factory uses an NVIDIA Vulkan adapter through WebGPU. Its image installs
 Rust 1.100.0, `cargo-gpu` 0.10.0 and the Rust-GPU compiler for its pinned Nexus
-shader crate. The server can start without the physics adapter. It requests
-an adapter when a Task starts a world. The `--nexus-only` launch mode returns
-an unsupported-backend error for legacy requests. A deployment that starts
-without that flag and installs the separate Isaac Lab worker can serve the
-legacy mission path. A delivery run names an ordinary HTTP(S)
+shader crate. The server can register before acquiring a physics adapter.
+It requests an adapter when a Task starts a world. A delivery run names an ordinary HTTP(S)
 `scenarioUrl`. Rust reads the bounded Rhai scenario and resolves its relative
 vehicle URL against the scenario response's final URL. The run needs no
 particular repository or package layout. A Hub URL can traverse Lore's
@@ -352,9 +356,7 @@ point to the embedded `run-delivery` skill for the scenario URL, Task,
 TimelineTree, replay and acting workflow. The guide distinguishes Hub's Task
 handle from the native run UUID used by Sim control and observation routes.
 It shows how to inspect a selected native point and reopen or act on an
-authorized child using the existing APIs. The `run-mission` skill describes
-the separately installed Isaac worker and its project and controller inputs.
-An authorized package is discovered in its own listing or explicit scenario,
+authorized child using the existing APIs. An authorized package is discovered in its own listing or explicit scenario,
 since the initialization text is shared.
 
 `sim://rhai/scenario` describes the actual registered Nexus setup engine.
@@ -566,8 +568,7 @@ and the current caller's grants. Changing branches selects a new revision.
 An existing report continues to open its recorded inputs.
 
 For the selected project, the App lists the definitions in its `scenarios/`
-directory. When the selected service supports Nexus, choosing a definition
-shows the selected file and pinned revision. **Inspect vehicles** makes an
+directory. Choosing a definition shows the selected file and pinned revision. **Inspect vehicles** makes an
 intentional `list_scenario_vehicles` call with its immutable Hub file URL
 through the App bridge. The returned
 entities, model descriptors and effective properties describe the authored
@@ -577,15 +578,8 @@ separate run permission. Changing the selected source retires its pending
 inspection and clears previously displayed details. Refused or malformed
 results leave the exact pin and a fresh inspection action available.
 
-Legacy review remains the default on legacy deployments. A service that has
-both runtimes offers an explicit Isaac definition review. The legacy scenario
-defines which robot or participants and which stage
-appear. A training definition using a registered Flat environment shows that
-environment when established by its native binding. The ontology view follows
-the selected mission package to its definitions, laws and strategy. The review
-offers source-model previews, URDF and composed USD inspection using the same
-read paths as run review. A missing or denied preview leaves the verified
-source link usable. An empty selected branch states that no definitions supported
+Historical reports and exact historical tool results retain caller-authorized
+source, model and package inspection. An empty selected branch states that no definitions supported
 by this release were returned. It keeps the branch chooser and offers the native
 Repo Files view at that exact caller-resolved repository/revision, without
 scanning other branches or substituting a source pin. This lets a person read an
@@ -2203,7 +2197,8 @@ from the one bounded native Rhai evaluation before native typed decoding. Nested
 participant, training and acceptance projections use the same explicit read fields.
 This is necessary because the native decoder rejects all ignored fields, including
 otherwise valid launch-only fields. The original evaluated value independently enters
-the unchanged strict launch parser; extra fields never imply launch compatibility.
+the historical strict parser. Its compatibility result describes that historical
+format.
 Malformed selected references or wrong types in displayed fields remain errors.
 
 ## Native Timeline review

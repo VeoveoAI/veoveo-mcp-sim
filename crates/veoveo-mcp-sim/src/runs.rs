@@ -764,7 +764,6 @@ pub(crate) async fn inspect_report(
     read_report(report, artifacts, false).await
 }
 
-#[cfg(feature = "nexus")]
 pub(crate) async fn inspect_child_report(
     report: ArtifactId,
     artifacts: &ArtifactClient,

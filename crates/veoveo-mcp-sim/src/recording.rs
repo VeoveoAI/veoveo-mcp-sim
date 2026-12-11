@@ -1,23 +1,16 @@
 //! Bounded capture of the stopped worker's known output files, never raw pixels.
-use crate::{active::MissionEvidence, admission::digest, retention};
+use crate::{
+    active::MissionEvidence,
+    admission::digest,
+    retention::{self, FRAME_LIMIT, FRAMES, TRIAL_OUTPUTS, VIDEO, VIDEO_LIMIT},
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{fs::File, path::Path};
 
-pub(crate) const VIDEO: &str = "recorded-video.mp4";
-pub(crate) const FRAMES: &str = "recorded-frame-times.jsonl";
-pub(crate) const VIDEO_LIMIT: usize = 96 * 1024 * 1024;
-pub(crate) const FRAME_LIMIT: usize = 16 * 1024 * 1024;
 const EVERY: u64 = 10;
 const FPS: u64 = 20;
 const MAX_STEPS: u64 = 240_000;
-
-pub(crate) const TRIAL_OUTPUTS: [(&str, &str, &str); 4] = [
-    ("trial-0000", "trial-0000-video", "trial-0000-frame-map"),
-    ("trial-0001", "trial-0001-video", "trial-0001-frame-map"),
-    ("trial-0002", "trial-0002-video", "trial-0002-frame-map"),
-    ("trial-0003", "trial-0003-video", "trial-0003-frame-map"),
-];
 
 /// Each independently readable movie must contain only its own native world.
 pub(crate) async fn freeze_pairs(

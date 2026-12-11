@@ -27,6 +27,18 @@ pub(crate) const LOCK: &str = "report-publication.lock";
 pub(crate) const LOG: &str = "worker-diagnostic.txt";
 pub(crate) const NEXUS_RECORDING: &str = "nexus-recording.json";
 pub(crate) const NEXUS_RECORDING_LIMIT: usize = crate::api::replay::MAX_RECORDING_BYTES;
+pub(crate) const VIDEO: &str = "recorded-video.mp4";
+pub(crate) const FRAMES: &str = "recorded-frame-times.jsonl";
+pub(crate) const VIDEO_LIMIT: usize = 96 * 1024 * 1024;
+pub(crate) const FRAME_LIMIT: usize = 16 * 1024 * 1024;
+
+pub(crate) const TRIAL_OUTPUTS: [(&str, &str, &str); 4] = [
+    ("trial-0000", "trial-0000-video", "trial-0000-frame-map"),
+    ("trial-0001", "trial-0001-video", "trial-0001-frame-map"),
+    ("trial-0002", "trial-0002-video", "trial-0002-frame-map"),
+    ("trial-0003", "trial-0003-video", "trial-0003-frame-map"),
+];
+
 const REPORT_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -478,19 +490,13 @@ where
                 "trained-controller.pt",
                 128 * 1024 * 1024,
             ),
-            (
-                "video",
-                "video",
-                "video/mp4",
-                crate::recording::VIDEO,
-                crate::recording::VIDEO_LIMIT,
-            ),
+            ("video", "video", "video/mp4", VIDEO, VIDEO_LIMIT),
             (
                 "frameTimeMap",
                 "frame-map",
                 "application/x-ndjson",
-                crate::recording::FRAMES,
-                crate::recording::FRAME_LIMIT,
+                FRAMES,
+                FRAME_LIMIT,
             ),
         ] {
             if report["outputs"].get(field).is_none() {
@@ -557,7 +563,7 @@ where
         }
         // Trial films/maps remain independently granted members. The native
         // semantic snapshot above contains the complete caller-owned batch.
-        for (id, video_kind, map_kind) in crate::recording::TRIAL_OUTPUTS {
+        for (id, video_kind, map_kind) in TRIAL_OUTPUTS {
             let Some(index) = report["outputs"]["trials"]
                 .as_array()
                 .and_then(|rows| rows.iter().position(|row| row["trialId"] == id))
@@ -565,19 +571,13 @@ where
                 continue;
             };
             for (field, kind, media, extension, limit) in [
-                (
-                    "video",
-                    video_kind,
-                    "video/mp4",
-                    "mp4",
-                    crate::recording::VIDEO_LIMIT,
-                ),
+                ("video", video_kind, "video/mp4", "mp4", VIDEO_LIMIT),
                 (
                     "frameTimeMap",
                     map_kind,
                     "application/x-ndjson",
                     "jsonl",
-                    crate::recording::FRAME_LIMIT,
+                    FRAME_LIMIT,
                 ),
             ] {
                 let bytes = read(&parent.join(format!("{kind}.{extension}")), limit).await;
@@ -1217,12 +1217,8 @@ mod tests {
         // Deliberately synthetic publication bytes, not a camera or encoded video.
         let video = b"synthetic compressed-video publication fixture";
         let frames = b"synthetic frame-map publication fixture";
-        atomic(&dir.path().join(crate::recording::VIDEO), video)
-            .await
-            .unwrap();
-        atomic(&dir.path().join(crate::recording::FRAMES), frames)
-            .await
-            .unwrap();
+        atomic(&dir.path().join(VIDEO), video).await.unwrap();
+        atomic(&dir.path().join(FRAMES), frames).await.unwrap();
         let mut report = ready(dir.path(), access.task).await.unwrap().unwrap();
         report["outputs"]["video"] = json!({"sha256":digest(video)});
         report["outputs"]["frameTimeMap"] = json!({"sha256":digest(frames)});
@@ -1253,7 +1249,7 @@ mod tests {
             .is_err()
         );
         assert!(!dir.path().join(FINAL).exists());
-        assert!(dir.path().join(crate::recording::VIDEO).exists());
+        assert!(dir.path().join(VIDEO).exists());
         let retry = Fake::new(provider.clone(), "retry-current-cancel-request");
         let result = publish(
             dir.path(),
@@ -1284,8 +1280,8 @@ mod tests {
         assert_eq!(calls[5].authority, "retry-current-cancel-request");
         assert_eq!(calls[5].derived, BTreeSet::from([controller]));
         assert_eq!(calls.last().unwrap().derived.len(), 5);
-        assert!(!dir.path().join(crate::recording::VIDEO).exists());
-        assert!(!dir.path().join(crate::recording::FRAMES).exists());
+        assert!(!dir.path().join(VIDEO).exists());
+        assert!(!dir.path().join(FRAMES).exists());
         let records = provider.records.lock().unwrap();
         let report: Value = serde_json::from_slice(&records["report"].1).unwrap();
         assert_eq!(
@@ -1304,7 +1300,7 @@ mod tests {
         let (dir, access, _) = fixture().await;
         let mut report = ready(dir.path(), access.task).await.unwrap().unwrap();
         let mut trials = Vec::new();
-        for (id, video, map) in crate::recording::TRIAL_OUTPUTS {
+        for (id, video, map) in TRIAL_OUTPUTS {
             let movie = format!("synthetic compressed packets for {id}").into_bytes();
             let frames = format!("synthetic frame metadata for {id}").into_bytes();
             atomic(&dir.path().join(format!("{video}.mp4")), &movie)
@@ -1357,7 +1353,7 @@ mod tests {
             retained["physical"]["mission"]["semanticSnapshotVisibility"],
             "caller_owned_batch_all_four_live_refs"
         );
-        for (index, (_, video, map)) in crate::recording::TRIAL_OUTPUTS.iter().enumerate() {
+        for (index, (_, video, map)) in TRIAL_OUTPUTS.iter().enumerate() {
             assert_eq!(
                 retained["outputs"]["trials"][index]["video"]["artifact"],
                 json!(records[video].0)
@@ -1376,7 +1372,7 @@ mod tests {
     #[tokio::test]
     async fn unavailable_recording_member_is_explicit_and_does_not_invent_media() {
         let (dir, access, _) = recording_fixture().await;
-        tokio::fs::remove_file(dir.path().join(crate::recording::VIDEO))
+        tokio::fs::remove_file(dir.path().join(VIDEO))
             .await
             .unwrap();
         let provider = Arc::new(Provider::default());

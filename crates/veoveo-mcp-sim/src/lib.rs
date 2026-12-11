@@ -1,7 +1,7 @@
 //! Native mission semantics and the private simulator's bounded wire contract.
-//! The optional `server` feature hosts the finite mission through the native SDK.
+//! The optional `server` feature hosts Bevy and Nexus simulations through the native SDK.
 
-#[cfg(feature = "server")]
+#[cfg(all(feature = "server", test))]
 mod active;
 pub mod contract;
 #[cfg(feature = "server")]
@@ -27,7 +27,7 @@ pub mod admission;
 pub mod api;
 #[cfg(feature = "server")]
 pub mod assets;
-#[cfg(feature = "server")]
+#[cfg(all(feature = "server", test))]
 pub mod execution;
 #[cfg(feature = "server")]
 pub mod facts;
@@ -35,9 +35,9 @@ pub mod facts;
 pub mod history;
 #[cfg(feature = "server")]
 pub mod mcp;
-#[cfg(feature = "nexus")]
+#[cfg(feature = "server")]
 mod nexus;
-#[cfg(feature = "scoped-skills")]
+#[cfg(feature = "server")]
 mod package_skills;
 #[cfg(feature = "server")]
 mod playback;
@@ -45,7 +45,7 @@ mod playback;
 mod prerequisite;
 #[cfg(feature = "server")]
 pub mod projects;
-#[cfg(feature = "server")]
+#[cfg(all(feature = "server", test))]
 mod recording;
 #[cfg(feature = "server")]
 mod relationships;

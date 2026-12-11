@@ -2,7 +2,7 @@
 use super::{InputDigests, fork, physics, verify};
 use crate::{
     admission::digest,
-    api::{NexusRunRequest, RunCall},
+    api::RunCall,
     relationships::{self, ParentRun},
     retention::{self, Access, ArtifactUpload},
     work::{ExecutionUnavailable, Work},
@@ -30,7 +30,7 @@ pub(crate) struct Admitted {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AdmittedNexus {
-    pub request: NexusRunRequest,
+    pub request: RunCall,
     pub input: InputDigests,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_report: Option<ParentRun>,
@@ -72,6 +72,9 @@ fn stopped_report_matches(
 
 pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition> {
     let Admitted { nexus } = serde_json::from_value(ctx.task().request.clone())?;
+    if let Some(choice) = &nexus.request.fork_move {
+        choice.set.parse::<axionomy_engine::CandidatesPath>()?;
+    }
     anyhow::ensure!(
         nexus.request.parent_report == nexus.parent_report.as_ref().map(|parent| parent.artifact),
         "the admitted parent report binding differs"
@@ -142,7 +145,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         let stop = stop.clone();
         let done = monitor_end.clone();
         let ctx = ctx.clone();
-        let limit = work.program.wall_timeout;
+        let limit = work.wall_timeout;
         tokio::spawn(async move {
             let deadline = tokio::time::Instant::now() + limit;
             loop {
@@ -158,7 +161,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         })
     };
     work.live
-        .watch_completion(&ctx, work.program.wall_timeout + Duration::from_secs(180));
+        .watch_completion(&ctx, work.wall_timeout + Duration::from_secs(180));
     let result = {
         let store_path = store_path.clone();
         let stop = stop.clone();

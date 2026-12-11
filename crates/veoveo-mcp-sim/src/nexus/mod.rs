@@ -15,7 +15,7 @@ pub(crate) use task::{Admitted, AdmittedNexus, run};
 mod vehicle;
 
 use crate::api::{
-    Digest, NexusRunRequest,
+    Digest, RunCall,
     live::GeographicAnchor,
     vehicle::{PropertyValue, ScenarioVehicle, ScenarioVehicles, VehicleModel},
 };
@@ -418,7 +418,7 @@ async fn compiled(reader: &fetch::Reader, url: url::Url) -> Result<model::Compil
 async fn load(
     hub: url::Url,
     caller: HubClient,
-    request: &NexusRunRequest,
+    request: &RunCall,
     expected: Option<&InputDigests>,
 ) -> Result<Prepared> {
     let Setup {
@@ -535,7 +535,7 @@ pub(crate) async fn list_models(
 pub(crate) async fn admit<F, Fut>(
     hub: url::Url,
     caller: HubClient,
-    mut request: NexusRunRequest,
+    mut request: RunCall,
     owned_task: F,
 ) -> Result<AdmittedNexus, InvalidScenario>
 where
@@ -543,6 +543,12 @@ where
     Fut: Future<Output = Option<TaskSnapshot>> + Send,
 {
     let prepare = async {
+        if let Some(choice) = &mut request.fork_move {
+            choice.set = choice
+                .set
+                .parse::<axionomy_engine::CandidatesPath>()?
+                .to_string();
+        }
         ensure!(
             request.fork_move.is_none() || request.fork_point.is_some(),
             "a starting move requires a native fork point"
@@ -619,7 +625,7 @@ where
             let engine = axionomy_engine::Engine::new(axionomy_store::Store::from_bytes(
                 &evidence.snapshot,
             )?)?;
-            let command = choice.request(evidence.binding.parent_task, evidence.point);
+            let command = choice.request(evidence.binding.parent_task, evidence.point)?;
             let rovers = prepared
                 .scenario
                 .vehicles
@@ -675,7 +681,7 @@ where
         let prepared = load(
             hub,
             caller,
-            &NexusRunRequest {
+            &RunCall {
                 scenario_url: Some(scenario_url),
                 parent_report: Some(input.report),
                 fork_point: Some(point),
@@ -732,7 +738,7 @@ pub(crate) fn same_fork_move(original: &serde_json::Value, retry: &serde_json::V
 async fn verify(
     hub: url::Url,
     caller: HubClient,
-    input: &NexusRunRequest,
+    input: &RunCall,
     admitted: &InputDigests,
 ) -> Result<Loaded> {
     let Prepared {
@@ -783,6 +789,17 @@ mod rerun_tests {
                 "fork":{"parentTask":task,"point":point,"tick":0}
             }
         });
+        let decoded: Admitted = serde_json::from_value(admitted.clone()).unwrap();
+        let choice = decoded.nexus.request.fork_move.as_ref().unwrap();
+        let set = choice
+            .set
+            .parse::<axionomy_engine::CandidatesPath>()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(set).unwrap(),
+            admitted["nexus"]["request"]["forkMove"]["set"]
+        );
+        assert_eq!(serde_json::to_value(decoded).unwrap(), admitted);
         assert!(same_fork_move(&admitted, &admitted));
         let mut replaced = admitted.clone();
         replaced["nexus"]["request"]["scenarioUrl"] = "https://fixture.example/b.rhai".into();
@@ -812,6 +829,37 @@ mod rerun_tests {
         }
     }
 
+    #[tokio::test]
+    async fn malformed_candidate_set_is_refused_before_parent_read() {
+        veoveo_hub_sdk::tls::install().unwrap();
+        let hub = url::Url::parse("http://unused.invalid/").unwrap();
+        let caller = HubClient::new(
+            hub.join("mcp/testing").unwrap(),
+            reqwest::Client::new(),
+            StaticBearer::new("unused"),
+        );
+        let parent = veoveo_mcp_artifact::contract::ArtifactId::new();
+        let request = serde_json::from_value(serde_json::json!({
+            "parentReport":parent,
+            "forkPoint":format!("run-{}:0", "ab".repeat(16)),
+            "forkMove":{"set":"warehouse//dispatch","program":"detour()","commandId":uuid::Uuid::new_v4()},
+        }))
+        .unwrap();
+        let mut looked_up = false;
+        let rejected = admit(hub, caller, request, |_| {
+            looked_up = true;
+            std::future::ready(None)
+        })
+        .await
+        .unwrap_err();
+        assert!(!looked_up);
+        assert!(
+            rejected
+                .to_string()
+                .contains("segment 1 of a path is empty")
+        );
+    }
+
     #[test]
     fn owner_task_source_is_usably_bound_only_to_the_exact_report_inputs() {
         let expected = InputDigests {
@@ -824,7 +872,7 @@ mod rerun_tests {
         };
         let stored = Admitted {
             nexus: AdmittedNexus {
-                request: NexusRunRequest {
+                request: RunCall {
                     scenario_url: Some("https://scenario.example/original.rhai".into()),
                     parent_report: None,
                     fork_point: None,
@@ -986,7 +1034,7 @@ mod gpu_integration {
             reqwest::Client::new(),
             StaticBearer::new("unused"),
         );
-        let request = NexusRunRequest {
+        let request = RunCall {
             scenario_url: Some(format!("{origin}/delivery.rhai")),
             parent_report: None,
             fork_point: None,
@@ -1011,7 +1059,7 @@ mod gpu_integration {
         );
         let directory = tempfile::tempdir().unwrap();
         let run = async |name: &str| {
-            let request = NexusRunRequest {
+            let request = RunCall {
                 scenario_url: Some(format!("{origin}/{name}.rhai")),
                 parent_report: None,
                 fork_point: None,
@@ -1252,7 +1300,7 @@ mod gpu_integration {
         );
         let directory = tempfile::tempdir().unwrap();
         let run = async |name: &str| {
-            let request = NexusRunRequest {
+            let request = RunCall {
                 scenario_url: Some(format!("{origin}/{name}.rhai")),
                 parent_report: None,
                 fork_point: None,
@@ -1338,13 +1386,13 @@ mod gpu_integration {
         caller: HubClient,
         directory: &std::path::Path,
     ) {
-        let request = NexusRunRequest {
+        let request = RunCall {
             scenario_url: Some(format!("{origin}/long.rhai")),
             parent_report: None,
             fork_point: None,
             fork_move: None,
         };
-        let scripted = NexusRunRequest {
+        let scripted = RunCall {
             scenario_url: Some(format!("{origin}/scripted.rhai")),
             parent_report: None,
             fork_point: None,

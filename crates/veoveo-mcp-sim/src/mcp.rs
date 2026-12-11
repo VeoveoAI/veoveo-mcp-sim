@@ -41,9 +41,8 @@ static SKILLS: LazyLock<ServerSkills> = LazyLock::new(|| veoveo_hub_sdk::server_
 static SETUP: LazyLock<McpServerSetup<SimContract>> =
     LazyLock::new(|| McpServerSetup::new().expect("simulation MCP setup"));
 
-#[cfg(any(feature = "nexus", test))]
 const DELIVERY_GUIDE: &str = "skill://sim/run-delivery/SKILL.md";
-#[cfg(any(not(feature = "nexus"), test))]
+#[cfg(test)]
 const ISAAC_GUIDE: &str = "skill://sim/run-mission/SKILL.md";
 
 #[derive(Clone)]
@@ -51,10 +50,7 @@ pub struct SimMcp {
     hub: url::Url,
     http: reqwest::Client,
     app_origin: Option<String>,
-    #[cfg(feature = "nexus")]
     live: Option<crate::nexus::live::LiveRoutes>,
-    #[cfg(feature = "nexus")]
-    legacy_worker: bool,
 }
 impl SimMcp {
     pub fn new(hub: url::Url, http: reqwest::Client) -> Self {
@@ -62,27 +58,17 @@ impl SimMcp {
             hub,
             http,
             app_origin: None,
-            #[cfg(feature = "nexus")]
             live: None,
-            #[cfg(feature = "nexus")]
-            legacy_worker: false,
         }
     }
     pub fn with_app_origin(mut self, origin: Option<String>) -> Self {
         self.app_origin = origin;
         self
     }
-    #[cfg(feature = "nexus")]
-    pub(crate) fn with_live(
-        mut self,
-        live: crate::nexus::live::LiveRoutes,
-        legacy_worker: bool,
-    ) -> Self {
+    pub(crate) fn with_live(mut self, live: crate::nexus::live::LiveRoutes) -> Self {
         self.live = Some(live);
-        self.legacy_worker = legacy_worker;
         self
     }
-    #[cfg(feature = "nexus")]
     fn live(&self) -> Result<&crate::nexus::live::LiveRoutes, ErrorData> {
         self.live
             .as_ref()
@@ -121,7 +107,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<InspectScenarioRequest, _, _>(
-            "Inspect an exact pinned simulation definition before running it, with its verified selected models, arena and governing Rhai source. Optional linked ancestry and previews require their own current grants.",
+            "Inspect an exact pinned historical simulation definition with its verified selected models, arena and governing Rhai source. Use list_scenario_vehicles for a current scenario URL. Optional linked ancestry and previews require their own current grants.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move {
                 let reader = domain.reader(&context)?;
@@ -165,14 +151,13 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             |_, request, context| async move { crate::history::inspect(request, context).await },
         )
         .task::<RunCall, _, _>(
-            "Run a finite simulation as a Task. On the Nexus branch, scenarioUrl selects a caller-authorized HTTP(S) Rhai scenario, and parentReport starts a new run with the same input bytes. Omit scenarioUrl for a rerun from your own retained Task. Legacy runs use the selected caller-authorized project inputs. A from-scratch train_velocity definition omits controller inputs; ordinary motion and native policy episodes require an authorized controller and digest; native episode source bytes are verified under the Task before physics; virtual_tag requires two exact participant controller/evidence bindings. Retained reports are Artifact products; use native Task methods for progress and cancellation.",
+            "Run a finite Bevy and Nexus delivery simulation as a Task. scenarioUrl selects an authorized HTTP(S) Rhai scenario. parentReport reruns its admitted inputs, and forkPoint selects an authorized native point for physical continuation. Omit scenarioUrl when reusing the source from your retained Task. The optional forkMove requires control permission. Reports are Artifact products. Use native Task methods for progress and cancellation.",
             RoutePolicy::permission(SimPermission::RunsRun).expect("simulation run permission"),
             |_, _, _: RequestContext<RoleServer>| async move {
                 Err::<Product<RunCompleted>, _>(ErrorData::missing_required_client_capability(ClientCapabilities::builder().enable_tasks().build()).into())
             },
         )
         ;
-    #[cfg(feature = "nexus")]
     let routes = routes
         .singleton(
             crate::api::script::ReadScriptContext,
@@ -209,7 +194,6 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                     .await.map_err(|error| ErrorData::invalid_params(error.to_string(), None).into())
             },
         );
-    #[cfg(feature = "nexus")]
     let routes = routes
         .template::<crate::api::live::ReadRunStatus, _, _>(
             veoveo_hub_sdk::hosting::ResourceBuilder::new("Owned simulation run status")
@@ -278,7 +262,6 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 Ok::<_, veoveo_hub_sdk::hosting::ToolError>(domain.live()?.active_children(request, domain.http.clone(), &context).await?)
             },
         );
-    #[cfg(feature = "scoped-skills")]
     let routes = routes.scoped_skills(
         RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
         |domain, context| async move {
@@ -299,19 +282,12 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 InspectTimelineRequest::TOOL,
                 InspectAssetsRequest::TOOL,
                 RunCall::TOOL,
-                #[cfg(feature = "nexus")]
                 crate::api::vehicle::ScenarioVehiclesRequest::TOOL,
-                #[cfg(feature = "nexus")]
                 crate::api::live::RetryRunRetention::TOOL,
-                #[cfg(feature = "nexus")]
                 crate::nexus::economy::InspectMoves::TOOL,
-                #[cfg(feature = "nexus")]
                 crate::nexus::economy::ApplyMove::TOOL,
-                #[cfg(feature = "nexus")]
                 crate::nexus::economy::InspectForkMoves::TOOL,
-                #[cfg(feature = "nexus")]
                 crate::nexus::compare::Request::TOOL,
-                #[cfg(feature = "nexus")]
                 crate::nexus::family::Request::TOOL,
             ],
             &[UiVisibility::Model, UiVisibility::App],
@@ -350,7 +326,6 @@ impl McpServerContract for SimContract {
             .enable_tools()
             .enable_resources()
             .enable_completions();
-        #[cfg(feature = "nexus")]
         let capabilities = capabilities.enable_resources_subscribe();
         let mut capabilities = capabilities.build();
         veoveo_hub_sdk::apps::extend_capabilities(&mut capabilities);
@@ -368,13 +343,8 @@ impl McpServerContract for SimContract {
         let mut config = ServerConfig::default();
         config.capabilities = capabilities;
         config.server_info = rmcp::model::Implementation::new("sim", env!("CARGO_PKG_VERSION"));
-        #[cfg(feature = "nexus")]
         let instructions = format!(
             "Runs finite Bevy and Nexus delivery simulations as sim__run Tasks with scenarioUrl. Read sim://rhai/scenario for Rhai bindings and use sim__list_scenario_vehicles to inspect a scenario. Use skills/list for package guidance. Read {DELIVERY_GUIDE} for measured replay, native TimelineTree, reruns, forks and live moves."
-        );
-        #[cfg(not(feature = "nexus"))]
-        let instructions = format!(
-            "Runs finite Go2 missions through native Axionomy semantics and a private Isaac worker. The mission guide is at {ISAAC_GUIDE}."
         );
         config.instructions = Some(instructions);
         config
@@ -431,7 +401,6 @@ mod tests {
         assert!(super::AUTHORIZATION.calls_hub);
     }
 
-    #[cfg(feature = "nexus")]
     #[test]
     fn nexus_instructions_name_the_task_and_discovery_routes() {
         let instructions = SimContract::server_config().instructions.unwrap();
@@ -446,14 +415,6 @@ mod tests {
             assert!(instructions.contains(route), "missing {route}");
         }
         assert!(!instructions.contains(ISAAC_GUIDE));
-    }
-
-    #[cfg(not(feature = "nexus"))]
-    #[test]
-    fn legacy_instructions_select_the_isaac_worker_guide() {
-        let instructions = SimContract::server_config().instructions.unwrap();
-        assert!(instructions.contains(ISAAC_GUIDE));
-        assert!(!instructions.contains(DELIVERY_GUIDE));
     }
 
     #[tokio::test]
@@ -491,33 +452,35 @@ mod tests {
         let skills = listed["result"]["skills"]
             .as_array()
             .unwrap_or_else(|| panic!("guide discovery failed: {listed}"));
-        for (uri, source) in [
-            (
-                DELIVERY_GUIDE,
-                include_str!("../skills/run-delivery/SKILL.md"),
-            ),
-            (ISAAC_GUIDE, include_str!("../skills/run-mission/SKILL.md")),
-        ] {
-            let entry = skills.iter().find(|skill| skill["uri"] == uri).unwrap();
-            let got = caller
-                .request("sim", "skills/get", json!({ "uri": uri }))
-                .await;
-            assert_eq!(&got["result"]["skill"], entry);
-            let manifest: GetSkillResult = serde_json::from_value(got["result"].clone()).unwrap();
-            let SkillResources::Files(files) = manifest.skill.resources else {
-                panic!("expected a complete embedded manifest");
-            };
-            assert_eq!(files.len(), 1);
-            assert_eq!(files[0].uri, uri);
+        let uri = DELIVERY_GUIDE;
+        let source = include_str!("../skills/run-delivery/SKILL.md");
+        let entry = skills.iter().find(|skill| skill["uri"] == uri).unwrap();
+        let got = caller
+            .request("sim", "skills/get", json!({ "uri": uri }))
+            .await;
+        assert_eq!(&got["result"]["skill"], entry);
+        let manifest: GetSkillResult = serde_json::from_value(got["result"].clone()).unwrap();
+        let SkillResources::Files(files) = manifest.skill.resources else {
+            panic!("expected a complete embedded manifest");
+        };
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].uri, uri);
 
-            let read = caller
-                .request("sim", "resources/read", json!({ "uri": uri }))
+        let read = caller
+            .request("sim", "resources/read", json!({ "uri": uri }))
+            .await;
+        let file = &read["result"]["contents"][0];
+        assert_eq!(file["mimeType"], "text/markdown");
+        let text = file["text"].as_str().unwrap();
+        files[0].verify(text.as_bytes()).unwrap();
+        assert_eq!(text, source);
+
+        assert!(!skills.iter().any(|skill| skill["uri"] == ISAAC_GUIDE));
+        for method in ["skills/get", "resources/read"] {
+            let refused = caller
+                .request("sim", method, json!({ "uri": ISAAC_GUIDE }))
                 .await;
-            let file = &read["result"]["contents"][0];
-            assert_eq!(file["mimeType"], "text/markdown");
-            let text = file["text"].as_str().unwrap();
-            files[0].verify(text.as_bytes()).unwrap();
-            assert_eq!(text, source);
+            assert!(refused["error"].is_object(), "{refused}");
         }
 
         let delivery = include_str!("../skills/run-delivery/SKILL.md");
@@ -544,7 +507,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "nexus")]
     #[tokio::test]
     async fn run_advertises_the_scenario_context_only_with_both_permissions() {
         let resource = "sim://rhai/scenario";
@@ -563,6 +525,21 @@ mod tests {
             let tools = listed["result"]["tools"].as_array().unwrap();
             let run = tools.iter().find(|tool| tool["name"] == "run");
             assert_eq!(run.is_some(), sees_run);
+            if let Some(run) = run {
+                let schema = &run["inputSchema"];
+                assert_eq!(schema["additionalProperties"], false);
+                let fields = schema["properties"].as_object().unwrap();
+                assert_eq!(
+                    fields
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<std::collections::BTreeSet<_>>(),
+                    ["scenarioUrl", "parentReport", "forkPoint", "forkMove"]
+                        .into_iter()
+                        .collect()
+                );
+            }
+
             assert_eq!(
                 run.and_then(|tool| tool["_meta"]["ai.veoveo/rhai"]["resourceUri"].as_str()),
                 (sees_run && reads_context).then_some(resource)

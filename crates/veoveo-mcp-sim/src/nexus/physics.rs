@@ -167,7 +167,7 @@ pub(super) fn run_with_parent(
     stop: &CancellationToken,
     live: Option<RunLease>,
     parent: Option<super::fork::Evidence>,
-    starting_move: Option<economy::ForkMove>,
+    starting_move: Option<crate::api::ForkMove>,
 ) -> Result<Recording> {
     let mut task_state = match parent {
         Some(parent) => Simulation::continue_from(loaded, task, store_path, stop, parent)?,
@@ -177,7 +177,7 @@ pub(super) fn run_with_parent(
         let at = task_state.ledger.head()?;
         task_state.initial_move = Some(
             task_state
-                .prepare_move(choice.request(task, at))
+                .prepare_move(choice.request(task, at)?)
                 .map_err(|error| anyhow::anyhow!("{}", error.message))?,
         );
     }

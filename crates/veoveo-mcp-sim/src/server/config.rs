@@ -56,38 +56,9 @@ pub(super) struct Args {
         value_parser = parse_allowed_host
     )]
     pub allowed_hosts: Vec<String>,
-    /// Serve the Nexus backend without loading legacy worker executables or identity files.
-    #[cfg(feature = "nexus")]
-    #[arg(long, env = "VEOVEO_SIM_NEXUS_ONLY", default_value_t = false)]
-    pub nexus_only: bool,
     /// Maximum simultaneous Nexus worlds in this process.
-    #[cfg(feature = "nexus")]
     #[arg(long, env = "VEOVEO_SIM_NEXUS_GPU_JOBS", default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=4))]
     pub nexus_gpu_jobs: u8,
-    #[arg(
-        long,
-        env = "VEOVEO_SIM_PYTHON",
-        default_value = "/usr/local/veoveo/robot_lab/.venv/bin/python"
-    )]
-    pub worker_python: PathBuf,
-    #[arg(
-        long,
-        env = "VEOVEO_SIM_RUNTIME_ROOT",
-        default_value = "/usr/local/veoveo/runtime"
-    )]
-    pub worker_runtime_root: PathBuf,
-    #[arg(
-        long,
-        env = "VEOVEO_SIM_CONFINE",
-        default_value = "/usr/local/bin/veoveo-mcp-thumb"
-    )]
-    pub confine_program: PathBuf,
-    #[arg(
-        long,
-        env = "VEOVEO_SIM_RUNTIME_IDENTITY",
-        default_value = "/usr/local/veoveo/runtime-identity.json"
-    )]
-    pub runtime_identity: PathBuf,
     #[arg(
         long,
         env = "VEOVEO_SIM_RUNS_DIRECTORY",

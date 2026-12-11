@@ -1,7 +1,7 @@
 //! A scenario can use one ordinary Axionomy package for its actor economy.
 use super::{Rover, in_arena, ledger};
-use crate::api::SimProvider;
 use crate::api::live::AppliedReroute;
+use crate::api::{ForkMove, SimProvider};
 use crate::history::nexus::EconomyDescription;
 use anyhow::{Context, Result, ensure};
 use axionomy::{Quantity, path, paths};
@@ -64,23 +64,15 @@ pub(crate) struct InspectForkMoves {
     pub set: Option<CandidatesPath>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ForkMove {
-    pub set: CandidatesPath,
-    pub program: String,
-    pub command_id: uuid::Uuid,
-}
-
 impl ForkMove {
-    pub fn request(&self, run: TaskId, point: Point) -> ApplyMove {
-        ApplyMove {
+    pub(crate) fn request(&self, run: TaskId, point: Point) -> Result<ApplyMove> {
+        Ok(ApplyMove {
             run,
             point: point.into(),
-            set: self.set.clone(),
+            set: self.set.parse()?,
             program: self.program.clone(),
             command_id: self.command_id,
-        }
+        })
     }
 }
 

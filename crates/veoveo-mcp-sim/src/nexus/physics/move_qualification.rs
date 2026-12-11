@@ -2,11 +2,10 @@
 use super::*;
 use crate::{
     admission::digest,
-    api::{NexusRunRequest, replay::Replay},
+    api::{ForkMove, RunCall, replay::Replay},
     history::nexus::project_nexus,
     nexus::{
         admit,
-        economy::ForkMove,
         fork::{Binding, Evidence},
         verify,
     },
@@ -112,7 +111,7 @@ async fn the_selected_warehouse_move_controls_the_first_child_step_and_records_i
         reqwest::Client::new(),
         StaticBearer::new("unused"),
     );
-    let request = NexusRunRequest {
+    let request = RunCall {
         scenario_url: Some(format!("{origin}/delivery.rhai")),
         parent_report: None,
         fork_point: None,
@@ -160,7 +159,7 @@ fn check(first: Loaded, fresh: Loaded, directory: &Path) {
         .find(|candidate| candidate.exchange.rate() == &path!("detour"))
         .unwrap();
     let choice = ForkMove {
-        set,
+        set: set.to_string(),
         program: detour.program.clone(),
         command_id: uuid::Uuid::new_v4(),
     };

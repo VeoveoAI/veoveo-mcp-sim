@@ -1037,7 +1037,7 @@ output {
 <body>
 <main class="shell">
 <header class="app-nav"><span class="brand">Simulation</span><button id="view-runs" aria-pressed="true">Recent runs</button><button id="view-projects" aria-pressed="false">Projects</button><span class="spacer"></span><button id="refresh">Refresh runs</button><button id="library">Artifacts</button></header>
-<section id="nexus-launch" aria-label="Launch a Nexus scenario" hidden data-nexus-origin="" data-nexus-run="false" data-legacy-worker="false">
+<section id="nexus-launch" aria-label="Launch a Nexus scenario" hidden data-nexus-origin="" data-nexus-run="false">
 <label>Scenario URL<input id="nexus-url" type="url" required maxlength="8192" spellcheck="false" autocomplete="off"></label>
 <button id="nexus-start" type="button" class="primary">Run Nexus scenario</button>
 <span id="nexus-rerun-context" hidden>Rerun the selected report with a fresh URL for the same inputs.</span>
@@ -1062,7 +1062,6 @@ const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
 const nexusOrigin=$('nexus-launch').dataset.nexusOrigin;
 const nexusCanRun=$('nexus-launch').dataset.nexusRun==='true';
-const legacyWorker=$('nexus-launch').dataset.legacyWorker==='true';
 let startingTask=false;
 let nexusParentReport=null,nexusForkPoint=null,nexusForkMove=null;
 /* nexus-navigation:start */
@@ -1643,7 +1642,6 @@ async function loadAssets(value,generation,implicitTrial=false){
 }
 
 function detail(title,value){const d=node('details');d.append(node('summary',title),node('pre',JSON.stringify(value,null,2)));return d}
-function repeatArguments(value){return {...value.replayArguments,parentReport:value.report}}
 /* derived-runs:start */
 function derivedRunsUrl(report){return '/apps/sim/runs?report='+encodeURIComponent(report)+'&derived=1'}
 function activeTaskUrl(id){return '/apps/sim/runs?view=runs&task='+encodeURIComponent(id)}
@@ -1992,7 +1990,7 @@ function render(){
  const observations=node('div',undefined,'observations');let cumulative=0;for(const o of paired?[]:m?.observations||[]){const n=node('div',undefined,'observation');n.onclick=()=>chooseObservation(o.sequence);n.append(node('div',(o.action?'ACTION ':'LEG ')+o.sequence,'step'),node('strong',`${o.action?human(o.action):destination(o.waypoint)} · ${['pass','fail'].includes(o.semanticRate?.split('/').at(-1))?o.semanticRate.split('/').at(-1):o.outcome}`));if(o.iterations!==undefined){n.append(node('p',`${o.iterations} confirmed learning iterations`));if(o.lastNativeIteration!==null)n.append(node('p',`Native final iteration index ${o.lastNativeIteration}`));if(Number.isFinite(o.learnerWallSeconds))n.append(node('p',`${o.learnerWallSeconds.toFixed(2)} s learner wall time`));observations.append(n);continue}const time=Number(o.completedPhysicsSteps??o.elapsedSteps)*Number(m.physicsDtNs)/1e9;cumulative+=time;n.append(node('p',`${Number.isFinite(cumulative)?durationNumber(cumulative,2)+' s mission time':'Time not retained'}`));n.append(node('p',`${Number.isFinite(time)?durationNumber(time,2)+' s leg duration':''}${Number.isFinite(o.arrivalDistanceM)?' · '+o.arrivalDistanceM.toFixed(3)+' m from target':''}`));if(Number.isFinite(o.goalDistanceM))n.append(node('p',`${o.goalDistanceM.toFixed(3)} m from goal center${o.goalReached?' · Goal reached':''}`));if(Number.isSafeInteger(o.policyDecisions))n.append(node('p',`${o.policyDecisions} native policy decisions`));if(Number.isFinite(o.displacementAlongStartM))n.append(node('p',`${o.displacementAlongStartM.toFixed(3)} m along the starting heading`));if(Number.isFinite(o.signedYawRad))n.append(node('p',`${o.signedYawRad.toFixed(3)} rad signed turn`));if(Number.isSafeInteger(o.uprightSlowDwellSteps))n.append(node('p',`${durationNumber(o.uprightSlowDwellSteps*Number(m.physicsDtNs)/1e9,2)} s consecutive upright and slow at the end`));if(o.semanticRate)n.append(node('p',`Native event: ${o.semanticRate}`));observations.append(n)}if(observations.childNodes.length)root.append(observations);if(paired)root.append(pairRounds(m));
 
  const parentRun=relatedRun('parent');if(parentRun)root.append(parentRun);
- const actions=node('div',undefined,'actions'),again=node('button','Run the pinned simulation again','primary');again.disabled=!!currentTask;again.onclick=()=>fullReview?location.assign(new URL(runsWorkspaceUrl(value.report),fullReview.hubOrigin).href):runAgain(repeatArguments(value));if(fullReview)again.textContent='Return to Simulation to run again';if(value.replayArguments)actions.append(again);if(assets?.controller)actions.append(link('Controller weights',assets.controller.viewUri));if(assets?.checkpoint)actions.append(link('Learned checkpoint',assets.checkpoint.viewUri));root.append(actions,derivedRuns(value));
+ const actions=node('div',undefined,'actions');if(assets?.controller)actions.append(link('Controller weights',assets.controller.viewUri));if(assets?.checkpoint)actions.append(link('Learned checkpoint',assets.checkpoint.viewUri));root.append(actions,derivedRuns(value));
  const sameDefinition=definition?relatedScenarioRuns([...rows.values()],definition).filter(item=>item.report!==value.report):[];
  if(sameDefinition.length){const related=node('div',undefined,'related');related.append(node('h3','Other runs of this definition'));const other=node('div',undefined,'related-list');for(const item of sameDefinition.slice(0,4)){const b=node('button',[item.participant,human(item.scenario),item.outcome||'retained',when(item.createdAt)].filter(Boolean).join(' · '));b.onclick=()=>selectListedReport(item);other.append(b)}related.append(other);root.append(related);}
  const technical=node('details',undefined,'technical');technical.append(node('summary','Source pins and technical details'));technical.append(node('p',row?when(row.createdAt):'Retained run report'));const selectedDetails=detail('Verified selected assets',selection);selectedDetails.className='selected-asset-detail';technical.append(selectedDetails,detail('Execution and cleanup',{execution:p?.executionOutcome,infrastructureError:r.infrastructureError||p?.infrastructureError,workerCleanup:p?.workerCleanup,workerExitSuccess:p?.workerExitSuccess,executionGateClosed:r.executionGateClosed}),detail('Replay inputs',{arguments:value.replayArguments,requiresCurrentInputGrants:true,bitwiseGpuReplayQualified:false}),detail('Output members',r.outputs),detail('Retained details and source SHA-256 '+value.sha256,r));root.append(technical);
@@ -2401,7 +2399,6 @@ function taskView(t){
  taskReport(t);
 }
 async function runAgain(args){
- if(typeof args?.scenario==='string'&&!args.scenario.endsWith('.rhai')){error('This run retains an older definition. Open its original pinned source; this release launches authored Rhai definitions.');return}
  if(currentTask||startingTask)return;
  const generation=openGeneration;
  startingTask=true;updateNexusLaunch();$('error').textContent='';
@@ -2410,8 +2407,7 @@ async function runAgain(args){
   if(closed||generation!==openGeneration)return;
   if(value.resultType!=='task')throw Error(value.content?.find(x=>x.text)?.text||'The simulation did not start as a Task');
   if(nexusParentReport&&nexusParentReport===args.parentReport)setNexusParent(null);
-  const nexus=typeof args.scenarioUrl==='string'||selected?.document?.backend==='nexus'&&args.parentReport===selected.report;
-  currentTask={id:value.taskId,nexus,parent:nexus?args.parentReport:null};taskView(value);render();schedule(value.pollIntervalMs);
+  currentTask={id:value.taskId,nexus:true,parent:args.parentReport};taskView(value);render();schedule(value.pollIntervalMs);
  }catch(e){if(generation===openGeneration&&!closed)error(e)}finally{startingTask=false;updateNexusLaunch()}
 }
 function schedule(ms){clearTimeout(pollTimer);if(currentTask&&!closed)pollTimer=setTimeout(poll,Math.min(10000,Math.max(500,Number(ms)||1000)))}
@@ -2521,9 +2517,6 @@ async function cancelAndRetain(task){
 function relatedScenarioRuns(reports, source) {
  return reports.filter(report => report.source?.repository === source.repository
   && report.source.revision === source.revision && report.source.scenario === source.scenario);
-}
-function scenarioRequest(source) {
- return {repository:source.repository, revision:'@'+source.revision, scenario:source.scenario};
 }
 function projectBrowser() {
  const state = {repositories:[], branches:[], repository:null, branch:null, pin:null, scenario:null, query:0, active:false, focusedRun:null, inspection:null};
@@ -2659,21 +2652,14 @@ function projectBrowser() {
  }
  function renderDefinition(data) {
   const first = Object.values(data.selections)[0], project = state.repositories.find(item => item.repository === data.source.repository);
-  state.inspection=data;review.replaceChildren();pinnedNexusAction(review,pinnedScenarioUrl(nexusOrigin,data.source));
+  state.inspection=data;review.replaceChildren();
   const header = node('div',undefined,'hero'), title = node('div');
   title.append(node('div',project?.name || 'Selected project','eyebrow'),node('h1',first.missionName));
   const teams=data.control==='virtual_tag'?['red','blue']:Object.keys(data.selections);
   const robots = teams.map(team => (team === 'robot' ? '' : human(team)+': ')+(data.selections[team]?.robot.name||'source details unavailable'));
   title.append(node('p',[...robots,first.scene?.name || (first.nativeEnvironment ? 'Native Flat terrain' : null)].filter(Boolean).join(' · '),'run-identity'));
-  header.append(title);const pinnedUrl=definitionUrl(data.source);if(pinnedUrl)header.append(link('Open this pinned definition ↗',pinnedUrl));review.append(header,node('p','Pinned simulation definition · '+(state.branch||'revision '+data.source.revision.slice(0,12)),'source-note'));
-  const compatible=data.launchContractCompatible===true;
-  review.append(node('p',compatible?'Definition matches the current launch format.':'This pinned definition is readable, but it does not match the current launch format. Its source and recorded evidence remain available.','source-note'));
-  if(data.control === 'train_velocity') {
-   if(!nexusOrigin||legacyWorker&&nexusCanRun){
-    const start = node('button','Start native training','primary'); start.disabled = !!currentTask||!compatible;
-    start.onclick = () => { if(start.disabled)return;mode(false);runAgain(scenarioRequest(data.source)); };review.append(start);
-   }
-  } else review.append(node('p',data.control === 'virtual_tag' ? 'A run requires two controller Artifacts and their independently readable locomotion evidence.' : 'A run requires an authorized controller Artifact and its SHA-256. Related runs below retain their own launch bindings.','muted'));
+  header.append(title);const pinnedUrl=definitionUrl(data.source);if(pinnedUrl)header.append(link('Link to this pinned selection ↗',pinnedUrl));review.append(header,node('p','Pinned simulation definition · '+(state.branch||'revision '+data.source.revision.slice(0,12)),'source-note'));
+  review.append(node('p','This pinned definition is readable. Its original source and recorded evidence remain available.','source-note'));
   const visuals = node('div',undefined,'visuals');
   for(const team of teams){const selection=data.selections[team],model=selection?robotContext(selection,true,team):node('section',undefined,'robot-context');if(team!=='robot')model.prepend(node('h3',human(team)+' participant'));if(!selection)model.append(node('p','Robot source details are unavailable for this request. Refresh this pinned definition to check current access.','source-note'));visuals.append(model)}
   if(Object.keys(data.selections).length === 1) visuals.append(sourceScene(first));
@@ -2725,7 +2711,6 @@ function projectBrowser() {
   const source=chooseSource(path);if(!source)return;
   const url=pinnedScenarioUrl(nexusOrigin,source);
   review.replaceChildren(node('h1',human(path)),node('p',source.scenario+' · Pinned revision '+source.revision,'source-note'));
-  if(legacyWorker){const legacy=node('button','Inspect Isaac definition');legacy.onclick=()=>inspect(path);review.append(legacy)}
   if(!url){review.append(node('p','A pinned Nexus scenario URL is unavailable for this selection.','source-note'));return}
   pinnedNexusAction(review,url);
   const action=node('button','Inspect vehicles'),details=node('section');

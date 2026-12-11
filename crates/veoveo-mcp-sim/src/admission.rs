@@ -1578,7 +1578,6 @@ impl Reader {
 
     /// Find Agent Skills directories in one exact source tree. Every file remains
     /// bound to the publisher's repository, revision and attributed content address.
-    #[cfg(feature = "scoped-skills")]
     pub(crate) async fn package_skill_roots(
         &self,
         repository: &RepositoryId,
@@ -1613,7 +1612,6 @@ impl Reader {
             .collect())
     }
 
-    #[cfg(feature = "scoped-skills")]
     pub(crate) async fn package_skill_files(
         &self,
         source: &SourceIdentity,

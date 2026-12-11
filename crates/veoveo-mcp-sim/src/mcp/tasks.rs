@@ -1,5 +1,5 @@
 use crate::{
-    api::{RunCall, RunRequest},
+    api::RunCall,
     work::{RUN, Work},
 };
 use rmcp::{
@@ -42,51 +42,11 @@ impl SimTasks {
     pub fn new(runtime: TaskRuntime, work: Arc<Work>) -> Self {
         Self { runtime, work }
     }
-
-    async fn admit_legacy(
-        &self,
-        run: RunRequest,
-        caller: &Caller,
-    ) -> Result<serde_json::Value, McpError> {
-        self.work
-            .legacy_facts()
-            .map_err(|error| McpError::invalid_params(error.to_string(), None))?
-            .admit(run.expected_runtime.as_ref())
-            .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
-        serde_json::to_value(
-            self.work
-                .admit(run, caller.client.clone())
-                .await
-                .map_err(admission_error)?,
-        )
-        .map_err(internal)
-    }
 }
 
 fn internal(error: impl std::fmt::Display) -> McpError {
     tracing::error!(%error, "simulation request failed");
     McpError::internal_error("simulation request could not complete", None)
-}
-
-fn admission_error(error: anyhow::Error) -> McpError {
-    if error.is::<crate::relationships::ParentUnavailable>() {
-        McpError::invalid_params(crate::relationships::ParentUnavailable.to_string(), None)
-    } else if error.is::<crate::admission::SourceUnavailable>() {
-        McpError::invalid_params(crate::admission::SourceUnavailable.to_string(), None)
-    } else if error.is::<crate::admission::UnadmittedInput>() {
-        McpError::invalid_params(crate::admission::UnadmittedInput.to_string(), None)
-    } else if error.is::<crate::admission::UnsupportedTrainingSetting>() {
-        McpError::invalid_params(
-            crate::admission::UnsupportedTrainingSetting.to_string(),
-            None,
-        )
-    } else if error.is::<crate::prerequisite::EvidenceUnavailable>() {
-        McpError::invalid_params(crate::prerequisite::EvidenceUnavailable.to_string(), None)
-    } else if error.is::<crate::work::ExecutionUnavailable>() {
-        McpError::internal_error(crate::work::ExecutionUnavailable.to_string(), None)
-    } else {
-        internal(error)
-    }
 }
 
 impl DurableTaskService for SimTasks {
@@ -117,52 +77,38 @@ impl DurableTaskService for SimTasks {
             }
         }
         let pins = retention_pins(request.meta.as_ref())?;
-        let run: RunCall = serde_json::from_value(serde_json::Value::Object(
+        let request: RunCall = serde_json::from_value(serde_json::Value::Object(
             request.arguments.unwrap_or_default(),
         ))
         .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
-        #[cfg(feature = "nexus")]
-        let (admitted, idempotency_key) = match run.source {
-            crate::api::RunSource::Nexus(request) => {
-                if request.fork_move.is_some()
-                    && !caller
-                        .identity
-                        .grants(&crate::api::SimPermission::RunsControl.name())
-                {
-                    return Err(McpError::invalid_request(
-                        "simulation control permission was not granted",
-                        None,
-                    ));
-                }
-                let key = request
-                    .fork_move
-                    .as_ref()
-                    .map(|choice| format!("fork-move:{}", choice.command_id));
-                let owner = task_owner(&caller.identity)?;
-                let nexus = crate::nexus::admit(
-                    self.work.hub.clone(),
-                    caller.client.clone(),
-                    request,
-                    |run| async move {
-                        crate::nexus::live::owned_run(&self.runtime, &owner, run)
-                            .await
-                            .ok()
-                    },
-                )
-                .await
-                .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
-                (
-                    serde_json::to_value(crate::nexus::Admitted { nexus }).map_err(internal)?,
-                    key,
-                )
-            }
-            crate::api::RunSource::Legacy(request) => {
-                (self.admit_legacy(*request, caller).await?, None)
-            }
-        };
-        #[cfg(not(feature = "nexus"))]
-        let (admitted, idempotency_key) = (self.admit_legacy(run, caller).await?, None);
-        #[cfg(feature = "nexus")]
+        if request.fork_move.is_some()
+            && !caller
+                .identity
+                .grants(&crate::api::SimPermission::RunsControl.name())
+        {
+            return Err(McpError::invalid_request(
+                "simulation control permission was not granted",
+                None,
+            ));
+        }
+        let idempotency_key = request
+            .fork_move
+            .as_ref()
+            .map(|choice| format!("fork-move:{}", choice.command_id));
+        let owner = task_owner(&caller.identity)?;
+        let nexus = crate::nexus::admit(
+            self.work.hub.clone(),
+            caller.client.clone(),
+            request,
+            |run| async move {
+                crate::nexus::live::owned_run(&self.runtime, &owner, run)
+                    .await
+                    .ok()
+            },
+        )
+        .await
+        .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+        let admitted = serde_json::to_value(crate::nexus::Admitted { nexus }).map_err(internal)?;
         let attempted = idempotency_key.as_ref().map(|_| admitted.clone());
         let created = self
             .runtime
@@ -180,7 +126,6 @@ impl DurableTaskService for SimTasks {
             })
             .await
             .map_err(internal)?;
-        #[cfg(feature = "nexus")]
         if !created.created
             && attempted.as_ref().is_some_and(|request| {
                 !crate::nexus::same_fork_move(&created.snapshot.request, request)
@@ -200,48 +145,41 @@ impl DurableTaskService for SimTasks {
         request: GetTaskParams,
     ) -> Result<GetTaskResult, McpError> {
         let query = self.runtime.for_owner(&task_owner(&caller.identity)?);
-        #[cfg(feature = "nexus")]
         let snapshot = authorized_snapshot(&query, &request.task_id).await?;
-        let result =
-            cancelled_report_locator(get_durable_task(&self.runtime, &query, request).await);
-        #[cfg(not(feature = "nexus"))]
-        return result;
-        #[cfg(feature = "nexus")]
+        let mut result =
+            cancelled_report_locator(get_durable_task(&self.runtime, &query, request).await)?;
+        if snapshot.request.get("nexus").is_some()
+            && caller
+                .identity
+                .grants(&crate::api::SimPermission::RunsRead.name())
         {
-            let mut result = result?;
-            if snapshot.request.get("nexus").is_some()
-                && caller
-                    .identity
-                    .grants(&crate::api::SimPermission::RunsRead.name())
+            use crate::api::live::{LIVE_RESOURCE_META, LiveResource};
+            let uri = LiveResource::Observations(snapshot.task_id)
+                .to_uri()
+                .map_err(internal)?;
+            let mut live = serde_json::json!({"uri":uri});
+            if !snapshot.is_terminal()
+                && let Some((tick, native)) = self.work.live.current_native(snapshot.task_id)
             {
-                use crate::api::live::{LIVE_RESOURCE_META, LiveResource};
-                let uri = LiveResource::Observations(snapshot.task_id)
-                    .to_uri()
-                    .map_err(internal)?;
-                let mut live = serde_json::json!({"uri":uri});
-                if !snapshot.is_terminal()
-                    && let Some((tick, native)) = self.work.live.current_native(snapshot.task_id)
-                {
-                    live["lastTick"] = serde_json::json!(tick);
-                    live["point"] =
-                        serde_json::json!(axionomy_studio_api::PointId::from(native.point));
-                    if native.moves && snapshot.status != veoveo_task::TaskStatus::CancelRequested {
-                        live["moves"] = serde_json::json!(true);
-                        live["canApply"] = serde_json::json!(
-                            caller
-                                .identity
-                                .grants(&crate::api::SimPermission::RunsControl.name())
-                        );
-                    }
+                live["lastTick"] = serde_json::json!(tick);
+                live["point"] = serde_json::json!(axionomy_studio_api::PointId::from(native.point));
+                if native.moves && snapshot.status != veoveo_task::TaskStatus::CancelRequested {
+                    live["moves"] = serde_json::json!(true);
+                    live["canApply"] = serde_json::json!(
+                        caller
+                            .identity
+                            .grants(&crate::api::SimPermission::RunsControl.name())
+                    );
                 }
-                result
-                    .meta
-                    .get_or_insert_with(rmcp::model::MetaObject::new)
-                    .insert(LIVE_RESOURCE_META.to_owned(), live);
             }
-            Ok(result)
+            result
+                .meta
+                .get_or_insert_with(rmcp::model::MetaObject::new)
+                .insert(LIVE_RESOURCE_META.to_owned(), live);
         }
+        Ok(result)
     }
+
     async fn update_task(
         &self,
         caller: &Caller,
@@ -261,7 +199,6 @@ impl DurableTaskService for SimTasks {
         let original = authorized_snapshot(&query, &task_id).await?;
         // Stop first. Publication never delays issuing native cancellation.
         cancel_durable_task(&query, task_id).await?;
-        #[cfg(feature = "nexus")]
         if original.request.get("nexus").is_some()
             && let Some(current) = query.get(original.task_id).await.map_err(internal)?
             && current.is_terminal()
@@ -362,82 +299,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn selected_unadmitted_reference_is_a_normal_non_disclosing_input_error() {
-        let wire = serde_json::to_value(admission_error(crate::admission::UnadmittedInput.into()))
-            .unwrap();
-        assert_eq!(wire["code"], -32602);
-        assert_eq!(
-            wire["message"],
-            "a selected simulation reference is outside the admitted source inputs"
-        );
-        assert!(!wire.to_string().contains("upstream-mission"));
-    }
-
-    #[test]
-    fn unsupported_training_is_a_static_input_refusal_before_a_task_is_created() {
-        let wire = serde_json::to_value(admission_error(
-            crate::admission::UnsupportedTrainingSetting.into(),
-        ))
-        .unwrap();
-        assert_eq!(wire["code"], -32602);
-        assert_eq!(
-            wire["message"],
-            crate::admission::UnsupportedTrainingSetting.to_string()
-        );
-        assert!(wire["data"].is_null());
-    }
-
-    #[test]
-    fn inaccessible_parent_is_a_normal_input_error_without_provider_details() {
-        let wire = serde_json::to_value(admission_error(
-            crate::relationships::ParentUnavailable.into(),
-        ))
-        .unwrap();
-        assert_eq!(wire["code"], -32602);
-        assert_eq!(
-            wire["message"],
-            crate::relationships::ParentUnavailable.to_string()
-        );
-    }
-
     use super::*;
     use rmcp::model::{DetailedTask, Task, TaskPayload};
-
-    #[test]
-    fn forbidden_and_missing_source_reads_are_the_same_non_disclosing_input_error() {
-        for status in [
-            reqwest::StatusCode::FORBIDDEN,
-            reqwest::StatusCode::NOT_FOUND,
-        ] {
-            let failure = crate::admission::check_read_status(status)
-                .unwrap_err()
-                .context("caller-bound Lore links read failed");
-            let wire = serde_json::to_value(admission_error(failure)).unwrap();
-            assert_eq!(wire["code"], -32602);
-            assert_eq!(
-                wire["message"],
-                "one or more simulation inputs are unavailable or not readable by the caller"
-            );
-            assert!(wire.get("data").is_none_or(serde_json::Value::is_null));
-            assert!(!wire.to_string().contains(&status.as_u16().to_string()));
-        }
-    }
-
-    #[test]
-    fn upstream_and_transport_source_failures_remain_internal() {
-        let upstream =
-            crate::admission::check_read_status(reqwest::StatusCode::SERVICE_UNAVAILABLE)
-                .unwrap_err()
-                .context("caller-bound Lore tree read failed");
-        let transport = anyhow::anyhow!("caller-bound Lore file read failed");
-        for failure in [upstream, transport] {
-            let wire = serde_json::to_value(admission_error(failure)).unwrap();
-            assert_eq!(wire["code"], -32603);
-            assert_eq!(wire["message"], "simulation request could not complete");
-            assert!(wire.get("data").is_none_or(serde_json::Value::is_null));
-        }
-    }
 
     #[test]
     fn owner_authorized_cancelled_locator_survives_opaque_hub_id_projection() {

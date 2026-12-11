@@ -36,7 +36,6 @@ pub(crate) fn source_document() -> String {
 struct NexusApp {
     origin: String,
     can_run: bool,
-    legacy_worker: bool,
 }
 
 fn document(nexus: Option<&NexusApp>) -> std::io::Result<AppHtml> {
@@ -44,10 +43,10 @@ fn document(nexus: Option<&NexusApp>) -> std::io::Result<AppHtml> {
     if let Some(nexus) = nexus {
         // Url::origin serialization contains only the HTTP(S) scheme/authority.
         html = html.replacen(
-            r#"data-nexus-origin="" data-nexus-run="false" data-legacy-worker="false""#,
+            r#"data-nexus-origin="" data-nexus-run="false""#,
             &format!(
-                r#"data-nexus-origin="{}" data-nexus-run="{}" data-legacy-worker="{}""#,
-                nexus.origin, nexus.can_run, nexus.legacy_worker
+                r#"data-nexus-origin="{}" data-nexus-run="{}""#,
+                nexus.origin, nexus.can_run
             ),
             1,
         );
@@ -55,25 +54,17 @@ fn document(nexus: Option<&NexusApp>) -> std::io::Result<AppHtml> {
     AppHtml::new(html)
 }
 
-#[cfg(feature = "nexus")]
 fn nexus_app(
     domain: &SimMcp,
     context: &rmcp::service::RequestContext<rmcp::RoleServer>,
 ) -> Option<NexusApp> {
-    domain.live().ok()?;
     let identity = veoveo_hub_sdk::hosting::hub_identity(context).ok()?;
     identity
         .grants(&crate::api::SimPermission::RunsRead.name())
         .then(|| NexusApp {
             origin: domain.hub.origin().ascii_serialization(),
             can_run: identity.grants(&crate::api::SimPermission::RunsRun.name()),
-            legacy_worker: domain.legacy_worker,
         })
-}
-
-#[cfg(not(feature = "nexus"))]
-fn nexus_app(_: &SimMcp, _: &rmcp::service::RequestContext<rmcp::RoleServer>) -> Option<NexusApp> {
-    None
 }
 
 pub fn register(routes: RoutesBuilder<SimMcp>) -> RoutesBuilder<SimMcp> {
@@ -97,15 +88,14 @@ mod tests {
                 .as_str()
                 .contains(r#"data-nexus-origin="""#)
         );
-        for (can_run, legacy_worker) in [(false, false), (true, true)] {
+        for can_run in [false, true] {
             let admitted = super::document(Some(&super::NexusApp {
                 origin: "https://hub.example".to_owned(),
                 can_run,
-                legacy_worker,
             }))
             .unwrap();
             assert!(admitted.as_str().contains(&format!(
-                r#"data-nexus-origin="https://hub.example" data-nexus-run="{can_run}" data-legacy-worker="{legacy_worker}""#
+                r#"data-nexus-origin="https://hub.example" data-nexus-run="{can_run}""#
             )));
         }
         assert!(super::source_document().contains(r#"data-nexus-origin="""#));

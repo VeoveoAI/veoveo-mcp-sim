@@ -28,4 +28,4 @@ RUN --mount=type=cache,id=veoveo-mcp-sim-cargo-registry,target=/usr/local/cargo/
     cargo fmt --all -- --check \
     && cargo clippy --locked --all-targets --all-features -- -D warnings \
     && cargo test --locked --workspace --all-targets \
-    && cargo test --locked --features scoped-skills --all-targets
+    && cargo test --locked --features server --all-targets

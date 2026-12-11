@@ -1,9 +1,7 @@
-//! Native hosted server registration, core Task runtime and the finite worker.
+//! Native hosted registration, core Tasks and finite Nexus simulations.
 mod config;
 mod registration;
 use crate::{
-    execution::Program,
-    facts::RuntimeFacts,
     mcp::{self, SimMcp, SimTasks},
     work::Work,
 };
@@ -41,17 +39,6 @@ pub async fn run() -> Result<()> {
         (10..=7200).contains(&args.wall_timeout_secs),
         "simulation wall timeout must be 10..7200 seconds"
     );
-    #[cfg(feature = "nexus")]
-    let nexus_only = args.nexus_only;
-    #[cfg(not(feature = "nexus"))]
-    let nexus_only = false;
-    let facts = if nexus_only {
-        None
-    } else {
-        Some(Arc::new(
-            RuntimeFacts::installed(&args.worker_runtime_root, &args.runtime_identity).await?,
-        ))
-    };
     tokio::fs::create_dir_all(&args.runs_directory).await?;
     let registered = registration::register(&args, declaration).await?;
     let registration::Registered {
@@ -65,7 +52,7 @@ pub async fn run() -> Result<()> {
     let mut served = None;
     let maintained = client
         .maintain(registration, async {
-            served = Some(serve(&args, &deployment, &issued, &metadata, &key, http, facts).await);
+            served = Some(serve(&args, &deployment, &issued, &metadata, &key, http).await);
         })
         .await;
     if let Err(error) = maintained {
@@ -81,7 +68,6 @@ async fn serve(
     metadata: &veoveo_hub_sdk::registration::ClientMetadata,
     key: &veoveo_hub_sdk::registration::statement::ServerKeyPair,
     http: reqwest::Client,
-    facts: Option<Arc<RuntimeFacts>>,
 ) -> Result<()> {
     let grant = registration
         .database()
@@ -98,27 +84,15 @@ async fn serve(
     .await?;
     let instance = runtime.instance().clone();
     let calls = ServerCalls::discover(registration, metadata, key, http.clone()).await?;
-    #[cfg(feature = "nexus")]
-    let legacy_worker = facts.is_some();
     let work = Arc::new(Work {
         hub: args.hub_issuer.clone().context("Hub issuer is required")?,
         http: http.clone(),
-        program: Program {
-            confine: args.confine_program.clone(),
-            python: args.worker_python.clone(),
-            runtime_root: args.worker_runtime_root.clone(),
-            wall_timeout: Duration::from_secs(args.wall_timeout_secs),
-        },
+        wall_timeout: Duration::from_secs(args.wall_timeout_secs),
         root: args.runs_directory.clone(),
-        facts,
-        gpu: Arc::new(tokio::sync::Semaphore::new(1)),
-        #[cfg(feature = "nexus")]
         nexus_gpu: Arc::new(tokio::sync::Semaphore::new(args.nexus_gpu_jobs.into())),
-        #[cfg(feature = "nexus")]
         live: Arc::default(),
     });
     let tasks = SimTasks::new(runtime.clone(), work.clone());
-    #[cfg(feature = "nexus")]
     let live =
         crate::nexus::live::LiveRoutes::new(runtime.clone(), work.live.clone(), work.root.clone());
     let stop = CancellationToken::new();
@@ -140,8 +114,7 @@ async fn serve(
             .app_origin()
             .map(|origin| origin.as_str().to_owned()),
     );
-    #[cfg(feature = "nexus")]
-    let domain = domain.with_live(live.clone(), legacy_worker);
+    let domain = domain.with_live(live.clone());
     let playback = crate::playback::routes(
         args.hub_issuer.clone().context("Hub issuer is required")?,
         http.clone(),
@@ -151,10 +124,7 @@ async fn serve(
         .allowed_hosts(args.allowed_hosts.iter().cloned())
         .internal_trust(registration.access_tokens(), http)?
         .handler(move || {
-            #[cfg(feature = "nexus")]
             let task_support = DurableTasks::with_resources(tasks.clone(), live.clone());
-            #[cfg(not(feature = "nexus"))]
-            let task_support = DurableTasks::tasks_only(tasks.clone());
             Hosted::new(domain.clone()).with_tasks(task_support)
         })
         .calls(calls)

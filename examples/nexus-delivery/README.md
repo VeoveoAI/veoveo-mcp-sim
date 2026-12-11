@@ -17,8 +17,7 @@ rover's selected properties before launch. `sim__run` takes the same
 To publish the package's skill, keep `field-navigation/` beside the model and
 mark the publishing Lore repository's `veoveo.sim.skills` metadata as `true`.
 The caller needs access to that repository, including when a different
-scenario repository links to it. With the Sim `scoped-skills` feature, model
-inspection of a native Hub file returns the qualified skill URI. Use native
+scenario repository links to it. Model inspection of a native Hub file returns the qualified skill URI. Use native
 `skills/list` to discover the package, `skills/get` for its manifest and
 `resources/read` for a manifest file. The publisher's grant is checked on
 every request.
@@ -39,7 +38,7 @@ Space starts or pauses playback. Arrow keys step one tick. Page Up and Page
 Down seek one second. `D` jumps to the next delivered event, and Home and End
 show the first or last sample.
 
-To follow a live run, use the canonical Task ID returned by `sim__run` after
+To follow a live run, use the Hub Task handle returned by `sim__run` after
 signing in with `veoveo-hub-sdk-cli login`. The viewer uses that stored sign-in.
 
 ```sh
