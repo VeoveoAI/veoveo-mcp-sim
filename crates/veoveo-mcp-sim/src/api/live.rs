@@ -3,6 +3,7 @@ use super::SimProvider;
 use super::assembly::{PartLayout, PartTransform};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use veoveo_hub_sdk::definition::Product;
 use veoveo_mcp_artifact::contract::ArtifactId;
 use veoveo_types::{ResourceProfile, ResourceProfileSpec, ResourceRouteError, ResourceUri, TaskId};
 
@@ -70,6 +71,22 @@ pub struct RunStatus {
     pub moves: bool,
     pub can_apply: bool,
     pub report: Option<ArtifactId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_retry_retention: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = SimProvider, output = Product<RetainedRunReport>, name = "retry_run_retention")]
+pub struct RetryRunRetention {
+    pub run: TaskId,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetainedRunReport {
+    pub report: ArtifactId,
+    pub mission_outcome: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

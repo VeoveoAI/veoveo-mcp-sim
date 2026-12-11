@@ -1044,7 +1044,7 @@ output {
 <button id="nexus-new-run" type="button" hidden>Start an independent run</button>
 </section>
 <p id="error" class="error" role="alert"></p>
-<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="task-parent" type="button" class="link" hidden>Return to parent</button><button id="cancel">Cancel</button></div><p id="task-status"></p><p id="task-native" class="source-note" hidden></p><button id="live-moves" type="button" hidden>Live moves</button><section id="live-moves-panel" hidden></section><button id="earth-live" type="button" class="link" hidden>Follow in Earth</button><p id="retention-status" class="muted" aria-live="polite"></p><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
+<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="task-parent" type="button" class="link" hidden>Return to parent</button><button id="cancel">Cancel</button></div><p id="task-status"></p><p id="task-native" class="source-note" hidden></p><button id="live-moves" type="button" hidden>Live moves</button><section id="live-moves-panel" hidden></section><button id="earth-live" type="button" class="link" hidden>Follow in Earth</button><p id="retention-status" class="muted" aria-live="polite"></p><button id="task-report" type="button" hidden></button><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
 <div class="layout" id="run-view">
 <aside class="sidebar"><h2>Recent runs</h2><div id="reports" class="run-list" aria-live="polite"></div><div class="list-footer"><p id="page-status" class="muted"></p><button id="more" hidden>Load earlier runs</button><details><summary>Open a report directly</summary><div class="advanced-open"><input id="report-id" aria-label="Report Artifact ID" placeholder="Artifact ID" spellcheck="false"><button id="open">Open</button></div></details></div></aside>
 <article id="inspection" aria-live="polite"><div class="empty"><div class="eyebrow">Simulation</div><h1>Reading your recent runs</h1><p>A run brings together its selected robot, environment, recorded observations and native decisions.</p></div></article>
@@ -1146,7 +1146,7 @@ let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=nul
 let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null,retentionEpoch=0,retentionTimer=null;
 function post(message){if(fullReview)return;parent.postMessage({jsonrpc:'2.0',...message},'*')}
 function notify(method,params){if(!closed)post({method,params})}
-function request(method,params){if(fullReview)return fullRequest(method,params);return new Promise((resolve,reject)=>{if(closed)return reject(Error('The view has closed'));const id=next++;const timer=setTimeout(()=>{pending.delete(id);reject(Error('The host did not answer '+method))},45000);pending.set(id,{resolve,reject,timer});post({id,method,params})})}
+function request(method,params,timeoutMs=45000){if(fullReview)return fullRequest(method,params);return new Promise((resolve,reject)=>{if(closed)return reject(Error('The view has closed'));const id=next++;const timer=setTimeout(()=>{pending.delete(id);reject(Error('The host did not answer '+method))},timeoutMs);pending.set(id,{resolve,reject,timer});post({id,method,params})})}
 addEventListener('message',event=>{
  if(event.source!==parent)return;const m=event.data;if(!m||m.jsonrpc!=='2.0')return;
  if(m.method){
@@ -1220,7 +1220,7 @@ function error(e){$('error').textContent=e?.message||String(e)}
 function openLink(url){request('ui/open-link',{url}).catch(error)}
 function link(text,url){const b=node('button',text,'link');b.onclick=()=>openLink(url);return b}
 /* tool-envelope:start */
-async function tool(name,args){const answer=await request('tools/call',{name,arguments:args});if(answer.isError)throw Error(answer.content?.find(x=>x.text)?.text||'The request was refused');if(!answer.structuredContent)throw Error('The server returned no structured result');return answer.structuredContent}
+async function tool(name,args,timeoutMs){const answer=await request('tools/call',{name,arguments:args},timeoutMs);if(answer.isError)throw Error(answer.content?.find(x=>x.text)?.text||'The request was refused');if(!answer.structuredContent)throw Error('The server returned no structured result');return answer.structuredContent}
 /* tool-envelope:end */
 /* result-context:start */
 function nativePointId(value){
@@ -2275,7 +2275,7 @@ function closeLiveMoves(){
 function clearNexusTask(){
  clearTimeout(pollTimer);currentTask=null;closeLiveMoves();$('task').hidden=true;
  $('task-detail').textContent='';$('task-native').hidden=true;$('live-moves').hidden=true;
- $('earth-live').hidden=true;$('task-parent').hidden=true;$('cancel').hidden=true;updateNexusLaunch();
+ $('earth-live').hidden=true;$('task-parent').hidden=true;$('cancel').hidden=true;taskReport(null);retentionStatus('');updateNexusLaunch();
 }
 function selectNexusTask(id){
  requestedNexusTask=id;requestedProjects=false;pushedReport=null;requestedSource=null;pushedScenario=null;
@@ -2295,7 +2295,7 @@ async function readReopenedTask(id){
   ||(advance?value.observations!==expected:value.observations!=null)
   ||(value.report!=null&&(!ended||!uuidPattern.test(value.report))))throw Error('Task unavailable');
  return {taskId:id,status:advance?'working':value.state,state:value.state,pollIntervalMs:value.pollIntervalMs,
-  report:value.report,_meta:{'ai.veoveo/sim-live':{uri:expected,lastTick:value.lastTick,point:value.point,
+  report:value.report,canRetryRetention:value.state==='failed'&&value.report==null&&value.canRetryRetention===true,_meta:{'ai.veoveo/sim-live':{uri:expected,lastTick:value.lastTick,point:value.point,
    moves:value.state==='running'&&value.moves===true,canApply:value.canApply===true}}};
 }
 async function openNexusTask(id){
@@ -2380,6 +2380,7 @@ function taskView(t){
  back.hidden=!parent;back.onclick=parent?()=>selectReport(parent):null;
  const show=$('live-moves');show.hidden=meta?.moves!==true;show.onclick=show.hidden?null:()=>inspectLiveMoves(task);
  if(show.hidden||(liveMoveState&&liveMoveState.canApply!==meta.canApply))closeLiveMoves();
+ taskReport(t);
 }
 async function runAgain(args){
  if(typeof args?.scenario==='string'&&!args.scenario.endsWith('.rhai')){error('This run retains an older definition. Open its original pinned source; this release launches authored Rhai definitions.');return}
@@ -2408,13 +2409,59 @@ async function poll(){
   currentTask=null;$('cancel').hidden=true;$('task-parent').hidden=true;updateNexusLaunch();render();
   await listing();
   if(closed||generation!==openGeneration||currentTask)return;
-  const report=task.reopened?value.report:resultReport(value.result);if(report)await open(report);
+  let report=task.reopened?value.report:resultReport(value.result);
+  if(task.nexus&&!task.reopened&&value.status==='failed'){
+   const failure=value.error?.data;
+   const run=task.run??(failure?.taskCode==='simulation_retention_pending'&&uuidPattern.test(failure.details?.run)?failure.details.run:null);
+   if(run){
+    const status=await readReopenedTask(run).catch(()=>null);
+    if(closed||generation!==openGeneration||currentTask)return;
+    if(status?.state==='failed'){taskView(status);report=status.report;}
+   }
+   if(!report&&failure?.taskCode==='mission_failed')report=artifactReportId(failure.details?.report);
+  }
+  if(report)await open(report);
  }catch(e){
   if(currentTask===task&&task.nexus){clearNexusTask();error('The selected simulation Task is unavailable.');}
   else if(currentTask===task)error(e);
  }
 }
 /* SIM_COMPARISON_CODE */
+function artifactReportId(uri){
+ const match=typeof uri==='string'?/^artifact:\/\/artifacts\/([a-f0-9-]+)$/.exec(uri):null;
+ return match&&uuidPattern.test(match[1])?match[1]:null;
+}
+function taskReport(t){
+ const button=$('task-report'),generation=openGeneration;
+ const report=t?.state==='failed'&&uuidPattern.test(t.report)?t.report:null;
+ const run=t?.canRetryRetention===true&&uuidPattern.test(t.taskId)?t.taskId:null;
+ button.hidden=!report&&!run;button.disabled=false;
+ button.textContent=report?'Open retained report':'Retry report publication';
+ button.onclick=report?()=>{if(!closed&&generation===openGeneration)open(report)}:run?()=>retryReportPublication(run,button,generation):null;
+ if(run)retentionStatus('The simulation stopped. You can retry report publication.');
+}
+async function retryReportPublication(run,button,generation){
+ const action=button.onclick;
+ const active=()=>!closed&&generation===openGeneration&&button.onclick===action;
+ if(!active()||button.disabled)return;
+ button.disabled=true;
+ retentionStatus('Publishing the stopped simulation’s report…');
+ let reply;
+ try{reply=await tool('retry_run_retention',{run},160000);}catch{}
+ if(!active())return;
+ const status=await readReopenedTask(run).catch(()=>null);
+ if(!active())return;
+ if(status?.state==='failed'&&status.report&&(!reply||artifactReportId(reply.resultUri)===status.report&&reply.metadata?.report===status.report)){
+  const opened=open(status.report),reportGeneration=openGeneration;
+  await opened;
+  if(closed||reportGeneration!==openGeneration)return;
+  taskView(status);
+  retentionStatus('The stopped simulation’s report is retained.');
+ }else{
+  retentionStatus('The report is unavailable. You can check this run again or retry publication.');
+  button.disabled=false;
+ }
+}
 /* cancelled-retention:start */
 function retentionPending(error){return error?.data?.reason==='simulation_retention_pending'}
 function retentionStatus(text){const element=$('retention-status');if(element)element.textContent=text}

@@ -227,6 +227,13 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
                 .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
         )
+        .tool::<crate::api::live::RetryRunRetention, _, _>(
+            "Retry publication of your stopped Nexus simulation report using its exact retained evidence. This does not start a run or change the original Task outcome.",
+            RoutePolicy::permission(SimPermission::RunsRun).expect("simulation run permission"),
+            |domain, request, context| async move {
+                Ok::<_, veoveo_hub_sdk::hosting::ToolError>(domain.live()?.retry_retention(request, domain.http.clone(), &context).await?)
+            },
+        )
         .tool::<crate::api::live::RerouteVehicle, _, _>(
             "Ask a rover in your active simulation to drive to a new destination. Returns the measured tick that used the new route.",
             RoutePolicy::permission(SimPermission::RunsControl).expect("simulation control permission"),
@@ -294,6 +301,8 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 RunCall::TOOL,
                 #[cfg(feature = "nexus")]
                 crate::api::vehicle::ScenarioVehiclesRequest::TOOL,
+                #[cfg(feature = "nexus")]
+                crate::api::live::RetryRunRetention::TOOL,
                 #[cfg(feature = "nexus")]
                 crate::nexus::economy::InspectMoves::TOOL,
                 #[cfg(feature = "nexus")]

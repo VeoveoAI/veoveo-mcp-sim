@@ -173,7 +173,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   if(modelThumbnail)assets.selection.thumbnailDataUri=modelThumbnail;
   if(modelIdentity){assets.selection.robot={...assets.selection.robot,...modelIdentity};if(assets.participants)for(const role of ['red','blue'])assets.participants[role].robot={...assets.participants[role].robot,...modelIdentity};}
   const body = new Element('body'), ids = new Map();
-  for (const id of ['nexus-launch','nexus-url','nexus-start','nexus-rerun-context','nexus-new-run','earth-live','refresh','library','error','task','cancel','task-status','task-parent','task-native','live-moves','live-moves-panel','retention-status','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
+  for (const id of ['nexus-launch','nexus-url','nexus-start','nexus-rerun-context','nexus-new-run','earth-live','refresh','library','error','task','cancel','task-status','task-parent','task-native','live-moves','live-moves-panel','retention-status','task-report','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
   Object.assign(ids.get('nexus-launch').dataset,{nexusOrigin,nexusRun:String(nexusCanRun),legacyWorker:String(legacyWorker)});
   const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection'].includes(n.id)));
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
@@ -194,6 +194,8 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
     if(message.method==='resources/read'&&liveFamily){
      nativeCalls.push(message);
      const run=message.params.uri.split('/').at(-1);
+     const status=liveFamily.statuses?.[run];
+     if(status){respond({contents:[{uri:message.params.uri,text:JSON.stringify(status)}]});return;}
      const chosen=liveFamily.tasks?.[run]??(liveFamily.task?.taskId===run?liveFamily.task:null);
      if(chosen){
       const info=chosen._meta['ai.veoveo/sim-live'];
@@ -245,6 +247,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
      respond({structuredContent:nexusTimeline.comparison,content:[]});return;
     }
     if(name==='list_active_children'){respond({structuredContent:liveFamily.active,content:[]});return;}
+    if(name==='retry_run_retention'){respond(liveFamily.retry(message.params.arguments));return;}
     if(name==='inspect_moves'){respond({structuredContent:liveFamily.offers,content:[]});return;}
     if(name==='apply_move'){
      if(message.params.arguments.point!==liveFamily.offers.point){respond({isError:true,content:[{text:'native head advanced'}]});return;}
@@ -2430,6 +2433,80 @@ test('a page-created opaque Task handle never becomes a native control ID',async
  assert.equal(app.ids.get('task-status').textContent,'Completed');
  assert.equal(app.ids.get('live-moves').hidden,true);
  assert.equal(app.ids.get('cancel').hidden,true);
+ assert.equal(app.calls.filter(name=>name==='inspect_run').length,before+1);
+ app.sendNotification('ui/resource-teardown',{});
+});
+
+
+test('an authorized retry from a failed Task opens only its freshly readable retained report',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001';
+ const run='019a5b30-0000-7000-8000-000000000007',handle='gtr_'+'X'.repeat(43);
+ const point='run-'+'a'.repeat(32)+':0';
+ const product={resultUri:'artifact://artifacts/'+report,metadata:{report,missionOutcome:'completed'}};
+ const liveFamily={launchIds:[handle],manualPoll:true,statuses:{[run]:{run,state:'failed',canRetryRetention:true}},
+  tasks:{[handle]:{taskId:handle,status:'failed',error:{data:{taskCode:'simulation_retention_pending',details:{run}}}}},
+  retry:({run:target})=>{
+   assert.equal(target,run);
+   liveFamily.statuses[run]={run,state:'failed',report};
+   return {structuredContent:product,content:[]};
+  }};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusOrigin:'https://hub.example',
+  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}},liveFamily});
+ await settle();
+ const before=app.calls.filter(name=>name==='inspect_run').length;
+ const start=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run again');
+ await start.onclick();await app.pollTask();
+ const action=app.ids.get('task-report');
+ assert.equal(action.hidden,false);
+ assert.equal(action.textContent,'Retry report publication');
+ assert.equal(app.ids.get('task-status').textContent,'Failed');
+ assert.equal(app.calls.includes('retry_run_retention'),false);
+ assert.equal(app.calls.filter(name=>name==='inspect_run').length,before);
+ await action.onclick();
+ assert.deepEqual(app.readRequests.filter(call=>call.name==='retry_run_retention').map(call=>call.args.run),[run]);
+ assert.equal(action.textContent,'Open retained report');
+ assert.equal(app.ids.get('task-status').textContent,'Failed');
+ assert.equal(app.calls.filter(name=>name==='inspect_run').length,before+1);
+ assert.equal(app.readRequests.filter(call=>call.name==='inspect_run').at(-1).args.report,report);
+ assert.equal(app.nativeCalls.filter(call=>call.method==='tasks/get').at(-1).params.taskId,handle);
+ app.sendNotification('ui/resource-teardown',{});
+});
+
+test('reopening a failed run without current recovery or report access offers no action',async()=>{
+ const run='019a5b30-0000-7000-8000-000000000007';
+ for(const status of [{run,state:'failed'},undefined]){
+  const app=fixture('motion',{ownOrigin:false,liveFamily:{statuses:{[run]:status}},beforeInitialize:[
+   {method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}
+  ]});
+  await settle();
+  assert.equal(app.ids.get('task-report').hidden,true);
+  assert.equal(app.calls.includes('retry_run_retention'),false);
+  assert.equal(app.calls.includes('inspect_run'),false);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+
+test('a normal mission failure still opens its report when the run status resource is unavailable',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001';
+ const run='019a5b30-0000-7000-8000-000000000007',handle='gtr_'+'X'.repeat(43);
+ const point='run-'+'a'.repeat(32)+':0';
+ const liveFamily={launchIds:[handle],manualPoll:true,tasks:{[handle]:{
+  taskId:handle,status:'working',_meta:{'ai.veoveo/sim-live':{uri:'sim://runs/'+run+'/observations'}}
+ }}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusOrigin:'https://hub.example',
+  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}},liveFamily});
+ await settle();
+ const before=app.calls.filter(name=>name==='inspect_run').length;
+ const start=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run again');
+ await start.onclick();await app.pollTask();
+ liveFamily.tasks[handle]={taskId:handle,status:'failed',error:{data:{
+  taskCode:'mission_failed',details:{report:'artifact://artifacts/'+report}
+ }}};
+ await app.pollTask();
+ assert.equal(app.ids.get('task-status').textContent,'Failed');
+ assert.equal(app.ids.get('task-report').hidden,true);
+ assert.equal(app.calls.includes('retry_run_retention'),false);
  assert.equal(app.calls.filter(name=>name==='inspect_run').length,before+1);
  app.sendNotification('ui/resource-teardown',{});
 });

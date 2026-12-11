@@ -119,7 +119,8 @@ async fn serve(
     });
     let tasks = SimTasks::new(runtime.clone(), work.clone());
     #[cfg(feature = "nexus")]
-    let live = crate::nexus::live::LiveRoutes::new(runtime.clone(), work.live.clone());
+    let live =
+        crate::nexus::live::LiveRoutes::new(runtime.clone(), work.live.clone(), work.root.clone());
     let stop = CancellationToken::new();
     let mut working = {
         let stop = stop.clone();

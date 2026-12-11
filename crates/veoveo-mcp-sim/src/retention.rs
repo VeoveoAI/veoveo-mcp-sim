@@ -218,13 +218,32 @@ pub(crate) async fn ready(parent: &Path, task: TaskId) -> Result<Option<Value>> 
         }
         Err(error) => return Err(error),
     };
-    let value: Value = serde_json::from_slice(&bytes)?;
+    Ok(Some(bound_report(&bytes, task)?))
+}
+
+fn bound_report(bytes: &[u8], task: TaskId) -> Result<Value> {
+    let value: Value = serde_json::from_slice(bytes)?;
     ensure!(
         value["format"] == "https://veoveo.ai/formats/simulation-run"
             && value["taskId"] == task.to_string(),
         "retained report does not match the authorized invocation"
     );
-    Ok(Some(value))
+    Ok(value)
+}
+
+/// Only reads an existing receipt. It does not reconcile Artifact or clean scratch.
+pub(crate) async fn receipt(parent: &Path) -> Result<Option<ArtifactId>> {
+    match read(&parent.join(RECEIPT), 128).await {
+        Ok(bytes) => Ok(Some(ArtifactId::parse(String::from_utf8(bytes)?)?)),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.context("native Artifact receipt is unreadable")),
+    }
 }
 
 pub(crate) fn stopped(report: &Value) -> bool {
@@ -329,21 +348,9 @@ where
 {
     let lock = Arc::new(lock(parent, access, check, until).await?);
     authorized(check, access).await?;
-    let receipt = match read(&parent.join(RECEIPT), 128).await {
-        Ok(bytes) => Some(bytes),
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            None
-        }
-        Err(error) => return Err(error.context("native Artifact receipt is unreadable")),
-    };
-    if let Some(bytes) = receipt {
-        let id = ArtifactId::parse(String::from_utf8(bytes)?)?;
-        let final_report: Value =
-            serde_json::from_slice(&read(&parent.join(FINAL), REPORT_LIMIT).await?)?;
+    if let Some(id) = receipt(parent).await? {
+        let final_report =
+            bound_report(&read(&parent.join(FINAL), REPORT_LIMIT).await?, access.task)?;
         return finish(parent, id, &final_report, lock).await;
     }
     let frozen = parent.join(FINAL);
@@ -495,6 +502,12 @@ where
                         serde_json::to_value(digest(&bytes))? == report["outputs"][field]["sha256"],
                         "frozen recording differs from stopped report"
                     );
+                    if field == "recording" {
+                        ensure!(
+                            report["outputs"][field]["size"].as_u64() == Some(bytes.len() as u64),
+                            "frozen recording size differs from stopped report"
+                        );
+                    }
                     let current = authorized(check, access).await?;
                     match tokio::time::timeout_at(
                         until,
@@ -621,7 +634,7 @@ where
         atomic(&frozen, &bytes).await?;
         bytes
     };
-    let report: Value = serde_json::from_slice(&bytes)?;
+    let report = bound_report(&bytes, access.task)?;
     let mut derived = BTreeSet::new();
     if let Some(id) = report.pointer("/parentReport/artifact") {
         derived.insert(serde_json::from_value(id.clone())?);
@@ -874,7 +887,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nexus_task_result_names_the_artifact_that_received_the_pose_bytes() {
+    async fn nexus_publication_deadline_keeps_exact_pose_bytes_for_authorized_retry() {
         let directory = tempfile::tempdir().unwrap();
         let access = Access {
             task: TaskId::new(),
@@ -902,7 +915,43 @@ mod tests {
             .await
             .unwrap();
         let provider = Arc::new(Provider::default());
+        let mut initial = Fake::new(provider.clone(), "initial-task-owner");
+        initial.delay = Duration::from_secs(2);
+        let timeout = publish(
+            directory.path(),
+            &access,
+            &initial,
+            || std::future::ready(Ok(access.clone())),
+            tokio::time::Instant::now() + Duration::from_millis(20),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(failure_class(&timeout), "deadline");
+        assert!(receipt(directory.path()).await.unwrap().is_none());
+        assert_eq!(
+            read(
+                &directory.path().join(NEXUS_RECORDING),
+                NEXUS_RECORDING_LIMIT
+            )
+            .await
+            .unwrap(),
+            bytes
+        );
         let uploader = Fake::new(provider.clone(), "current-owner");
+        let before_refusal = provider.calls.lock().unwrap().len();
+        let refused = publish(
+            directory.path(),
+            &access,
+            &uploader,
+            || std::future::ready(Err(AuthorityUnavailable.into())),
+            deadline(),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(failure_class(&refused), "owner-authorization");
+        assert_eq!(provider.calls.lock().unwrap().len(), before_refusal);
         let result = publish(
             directory.path(),
             &access,
@@ -912,6 +961,22 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(
+            receipt(directory.path()).await.unwrap(),
+            Some(result.product.report)
+        );
+        let after_publication = provider.calls.lock().unwrap().len();
+        let retry = publish(
+            directory.path(),
+            &access,
+            &uploader,
+            || std::future::ready(Ok(access.clone())),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(retry.product.report, result.product.report);
+        assert_eq!(provider.calls.lock().unwrap().len(), after_publication);
         let records = provider.records.lock().unwrap();
         let (recording, uploaded) = &records["recording"];
         let report: Value = serde_json::from_slice(&records["report"].1).unwrap();

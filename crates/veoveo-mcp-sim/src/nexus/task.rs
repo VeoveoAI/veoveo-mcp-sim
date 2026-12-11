@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
 use veoveo_hub_sdk::{
     definition::Product,
@@ -18,7 +18,8 @@ use veoveo_hub_sdk::{
     hosting::task_result,
 };
 use veoveo_mcp_artifact::{client::ArtifactClient, contract::ArtifactResource};
-use veoveo_task::{TaskFailure, TaskTransition};
+use veoveo_task::{TaskFailure, TaskSnapshot, TaskStatus, TaskTransition};
+use veoveo_types::TaskId;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +36,38 @@ pub(crate) struct AdmittedNexus {
     pub parent_report: Option<ParentRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<fork::Binding>,
+}
+
+pub(super) const RETENTION_PENDING: &str = "simulation_retention_pending";
+pub(super) const PUBLICATION_WINDOW: Duration = Duration::from_secs(120);
+
+/// Binds only protected stopped evidence to an already owner-authorized Task.
+pub(super) async fn retry_ready(parent: &Path, task: &TaskSnapshot) -> Result<bool> {
+    if task.status != TaskStatus::Failed
+        || !task.error.as_ref().is_some_and(|failure| {
+            matches!(failure.code.as_str(), RETENTION_PENDING | "task_error")
+        })
+    {
+        return Ok(false);
+    }
+    let Admitted { nexus } = serde_json::from_value(task.request.clone())?;
+    let Some(report) = retention::ready(parent, task.task_id).await? else {
+        return Ok(false);
+    };
+    stopped_report_matches(&report, task.task_id, &nexus)
+}
+
+fn stopped_report_matches(
+    report: &serde_json::Value,
+    task: TaskId,
+    nexus: &AdmittedNexus,
+) -> Result<bool> {
+    Ok(report["backend"] == "nexus"
+        && retention::stopped(report)
+        && report["invocationId"] == json!(task.as_uuid())
+        && report["inputDigests"] == serde_json::to_value(&nexus.input)?
+        && report["parentReport"] == serde_json::to_value(&nexus.parent_report)?
+        && report["forkOrigin"] == serde_json::to_value(&nexus.fork)?)
 }
 
 pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition> {
@@ -233,9 +266,22 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
             ctx.checkpoint().await?;
             Ok(access.clone())
         },
-        tokio::time::Instant::now() + Duration::from_secs(120),
+        tokio::time::Instant::now() + PUBLICATION_WINDOW,
     )
-    .await?;
+    .await;
+    let retained = match retained {
+        Ok(retained) => retained,
+        Err(error) if error.is::<tokio::time::error::Elapsed>() => {
+            ctx.checkpoint().await?;
+            let mut failure = TaskFailure::new(
+                RETENTION_PENDING,
+                "The simulation stopped and report publication can be retried",
+            );
+            failure.details = Some(json!({"run": task}));
+            return Ok(TaskTransition::Failed(failure));
+        }
+        Err(error) => return Err(error),
+    };
     if retained.incomplete || outcome != "completed" {
         let mut failure = TaskFailure::new(
             "mission_failed",
@@ -253,4 +299,41 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         task_result::<RunCall>(&product)
             .map_err(|error| anyhow::anyhow!(error.message.to_string()))?,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopped_report_must_match_the_original_admitted_evidence() {
+        let task = TaskId::new();
+        let input =
+            json!({"scenario": digest(b"scenario"), "vehicles":[digest(b"model")], "setupData":[]});
+        let nexus = serde_json::from_value(json!({
+            "request":{"scenarioUrl":"https://scenario.example/delivery.rhai"},
+            "input":input,
+        }))
+        .unwrap();
+        let report = json!({
+            "backend":"nexus", "invocationId":task.as_uuid(),
+            "nexusStopped":true, "executionGateClosed":false, "inputDigests":input,
+        });
+        assert!(stopped_report_matches(&report, task, &nexus).unwrap());
+        assert!(!stopped_report_matches(&report, TaskId::new(), &nexus).unwrap());
+        for (field, changed) in [
+            ("nexusStopped", json!(false)),
+            ("executionGateClosed", json!(true)),
+            (
+                "inputDigests",
+                json!({"scenario":digest(b"another byte set")}),
+            ),
+            ("parentReport", json!({"sha256":digest(b"wrong parent")})),
+            ("forkOrigin", json!({"point":"wrong point"})),
+        ] {
+            let mut wrong = report.clone();
+            wrong[field] = changed;
+            assert!(!stopped_report_matches(&wrong, task, &nexus).unwrap());
+        }
+    }
 }

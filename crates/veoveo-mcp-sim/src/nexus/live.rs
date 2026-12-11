@@ -1,8 +1,9 @@
 //! Run-owned observations and command inboxes, exposed only after native Task admission.
 use super::economy::{AppliedMove, ApplyMove, InspectForkMoves, InspectMoves, MoveList};
-use super::family;
+use super::{family, task};
 use crate::{
     api::{SimPermission, live::*},
+    retention::{self, Access, ArtifactUpload, AuthorityUnavailable},
     work::RUN,
 };
 use axionomy_store::Point;
@@ -10,16 +11,21 @@ use rmcp::{ErrorData, RoleServer, service::RequestContext};
 use std::{
     collections::{BTreeMap, VecDeque, btree_map::Entry},
     future::poll_fn,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::{mpsc, oneshot};
 use veoveo_hub_sdk::{
     SubscriptionHub,
+    definition::Product,
     durable_tasks::{TaskContext, authorized_snapshot, task_owner},
     hosting::{ClientContext, ResourceSubscriptions, RoutePolicy, hub_identity},
 };
-use veoveo_mcp_artifact::contract::{ArtifactId, ArtifactResource};
+use veoveo_mcp_artifact::{
+    client::ArtifactClient,
+    contract::{ArtifactId, ArtifactResource},
+};
 use veoveo_task::{TaskOwner, TaskRuntime, TaskSnapshot, TaskStatus};
 use veoveo_types::{ResourceAddress, TaskId};
 
@@ -251,6 +257,7 @@ impl Drop for RunLease {
 pub(crate) struct LiveRoutes {
     runtime: TaskRuntime,
     runs: Arc<LiveRuns>,
+    root: PathBuf,
 }
 
 pub(crate) async fn owned_run(
@@ -273,8 +280,12 @@ pub(crate) async fn owned_run(
 }
 
 impl LiveRoutes {
-    pub(crate) fn new(runtime: TaskRuntime, runs: Arc<LiveRuns>) -> Self {
-        Self { runtime, runs }
+    pub(crate) fn new(runtime: TaskRuntime, runs: Arc<LiveRuns>, root: PathBuf) -> Self {
+        Self {
+            runtime,
+            runs,
+            root,
+        }
     }
 
     async fn authorize_run(
@@ -303,18 +314,27 @@ impl LiveRoutes {
             TaskStatus::Cancelled => RunActivity::Cancelled,
         };
         let mut report = None;
+        let mut can_retry_retention = false;
         let mut observations = None;
         let mut current = None;
         if task.is_terminal() {
-            if let Some(candidate) = retained_report(&task) {
-                let artifacts =
-                    veoveo_mcp_artifact::client::ArtifactClient::new(context.client()?, http);
-                if let Ok(inspection) = crate::runs::inspect_report(candidate, &artifacts).await
-                    && inspection.document["backend"] == "nexus"
-                    && inspection.document["taskId"] == run.to_string()
+            let mut candidate = retained_report(&task);
+            if candidate.is_none() {
+                let parent = self.root.join(run.to_string());
+                if self.runs.active(run).is_none()
+                    && task::retry_ready(&parent, &task).await.unwrap_or(false)
+                    && let Ok(receipt) = retention::receipt(&parent).await
                 {
-                    report = Some(inspection.report);
+                    candidate = receipt;
+                    can_retry_retention = receipt.is_none()
+                        && hub_identity(context)?.grants(&SimPermission::RunsRun.name());
                 }
+            }
+            if let Some(candidate) = candidate {
+                let artifacts = ArtifactClient::new(context.client()?, http);
+                report = readable_report(candidate, run, &artifacts)
+                    .await
+                    .map(|report| report.report);
             }
         } else {
             observations = Some(
@@ -338,7 +358,76 @@ impl LiveRoutes {
             moves,
             can_apply,
             report,
+            can_retry_retention,
         })
+    }
+
+    pub(crate) async fn retry_retention(
+        &self,
+        request: RetryRunRetention,
+        http: reqwest::Client,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Product<RetainedRunReport>, ErrorData> {
+        RoutePolicy::permission(SimPermission::RunsRead)
+            .expect("runs read permission")
+            .check(context)?;
+        let run = request.run;
+        let task = self.authorize_run(run, context).await?;
+        let parent = self.root.join(run.to_string());
+        if self.runs.active(run).is_some()
+            || !task::retry_ready(&parent, &task).await.unwrap_or(false)
+        {
+            return Err(refused("stopped report publication is unavailable"));
+        }
+        let access = Access {
+            task: run,
+            labels: task.owner.data_labels,
+        };
+        let artifacts = ArtifactUpload(ArtifactClient::new(context.client()?, http));
+        let id = match retention::receipt(&parent).await {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                let retained = retention::publish(
+                    &parent,
+                    &access,
+                    &artifacts,
+                    || async {
+                        let current = self
+                            .authorize_run(run, context)
+                            .await
+                            .map_err(|_| AuthorityUnavailable)?;
+                        Ok(Access {
+                            task: run,
+                            labels: current.owner.data_labels,
+                        })
+                    },
+                    tokio::time::Instant::now() + task::PUBLICATION_WINDOW,
+                )
+                .await
+                .map_err(|error| {
+                    tracing::warn!(
+                        class = retention::failure_class(&error),
+                        "Nexus report publication retry did not finish"
+                    );
+                    refused("stopped report publication could not finish")
+                })?;
+                retained.product.report
+            }
+            Err(_) => return Err(refused("stopped report publication is unavailable")),
+        };
+        let report = readable_report(id, run, &artifacts.0)
+            .await
+            .ok_or_else(|| refused("the retained report is unavailable"))?;
+        Product::new(
+            &ArtifactResource::artifact(report.report),
+            RetainedRunReport {
+                report: report.report,
+                mission_outcome: crate::runs::retained_outcome(&report.document)
+                    .unwrap_or("unavailable")
+                    .to_owned(),
+            },
+        )
+        .map_err(|_| refused("the retained report address is unavailable"))
     }
 
     pub(crate) async fn read(
@@ -465,6 +554,18 @@ impl LiveRoutes {
         }
         self.runs.apply_move(request).await
     }
+}
+
+async fn readable_report(
+    candidate: ArtifactId,
+    run: TaskId,
+    artifacts: &ArtifactClient,
+) -> Option<crate::api::RunInspection> {
+    let report = crate::runs::inspect_report(candidate, artifacts)
+        .await
+        .ok()?;
+    (report.document["backend"] == "nexus" && report.document["taskId"] == run.to_string())
+        .then_some(report)
 }
 
 fn retained_report(task: &TaskSnapshot) -> Option<ArtifactId> {

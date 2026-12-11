@@ -2401,6 +2401,19 @@ point only once the matching world publishes them. A direct Task link reads `sim
 same Sim deployment. This read-only resource identifies the native Task
 state, current observations and any presently readable retained report.
 It uses the native Task snapshot and never returns the Task request.
+
+If evidence publication reaches its deadline after the world has stopped,
+the Task fails with `simulation_retention_pending` and the native run UUID.
+The Task status stays failed. The owner can explicitly retry report publication
+with `retry_run_retention` under the usual run and read grants. The retry uses the
+same deployment, stopped invocation, admitted input digests, owner labels
+and frozen members. It works for older failed Tasks with the same verified
+stopped evidence. It performs the ordinary Artifact transaction with current
+caller authority and the original upload identities. It never starts a
+simulation or changes the Task outcome. The status resource reads an existing
+receipt and reauthorizes the report before returning a link. An eligible
+failed run without a receipt offers Retry report publication in the App.
+Opening or polling that view does not publish any evidence.
 The Hub App bridge still reserves `tasks/get`, `tasks/update` and
 `tasks/cancel` for Tasks started by the current page. The page keeps that Task handle
 separate from the native run UUID in authorized Sim observation metadata.
