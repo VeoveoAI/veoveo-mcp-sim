@@ -36,13 +36,52 @@ shader crate. The same Factory toolchain includes `wasm32-unknown-unknown` and
 server and browser viewer from the checkout. The compiled viewer belongs to that
 revision's writable build directory. The server can register before acquiring a
 physics adapter.
-It requests an adapter when a Task starts a world. A delivery run names an ordinary HTTP(S)
+Only a background Task requests an adapter in the service's sandbox when it
+starts a world. A delivery run names an ordinary HTTP(S)
 `scenarioUrl`. Rust reads the bounded Rhai scenario and resolves its relative
 vehicle URL against the scenario response's final URL. The run needs no
 particular repository or package layout. A Hub URL can traverse Lore's
 repository links as the caller. Sim sends the caller's Hub credential only
 to the configured Hub origin and never follows redirects from that origin.
 Other URLs are read without credentials. OpenShell owns network reachability.
+
+### Execution location
+
+The same `sim__run` Task admits a background or browser run. Background is the
+default for unattended callers. An executing browser stays open for the run.
+Its WebAssembly uses Bevy's WebGPU device and queue for the same Nexus world
+initialization, Wasmi vehicle controllers, bounded URDF assemblies and fixed
+physics step used by background execution. It negotiates at least 19,904 bytes
+of compute workgroup storage before requesting that device. The shared kernel
+submits one ordered step at a time and awaits the measured body and link poses
+and joint state. The native FixedUpdate host waits for the same readbacks.
+The browser's physics cadence is independent of canvas paint.
+
+Sim remains the authority for caller and source admission, Rhai decisions,
+route control, native Axionomy transactions and Artifact retention. The
+executing page opens on the Sim App origin. Its one authenticated connection
+attaches to the waiting Task after Sim verifies the run grant, Task owner,
+deployment, task type and execution mode. Sim rechecks the admitted source
+before sending the exact vehicle modules and physical configuration. The
+browser receives no source credentials. Sim sends the next effective controls
+and checks the returned measurement's tick, admitted vehicles and links, and
+finite physical values. It computes speeds from consecutive positions and
+derives physical arrival, settling and economic effects from the measurements
+and its own rules. A browser measurement is
+caller-supplied evidence. The browser has no authority to post a native receipt.
+Execution mode and the device compatibility ID appear in live status, the
+recording and retained report, and in the viewer.
+
+An executing tab that disconnects, loses its device or exceeds its deadline
+ends the Task with the corresponding failure or cancellation. Observers use
+the existing independent live observation channel. A missing or busy device
+does not change the selected location. A point fork verifies the prior physical
+prefix with the original admitted modules and a compatible execution device
+before starting independent child steps. Device incompatibility leaves a fresh
+rerun available from tick zero.
+
+### Scenario input and Rhai
+
 Admission records the SHA-256 of each exact input. Task execution uses its own
 renewable caller authority and verifies the same bytes before starting physics.
 Reports carry source digests; they do not carry signed URLs or credentials.

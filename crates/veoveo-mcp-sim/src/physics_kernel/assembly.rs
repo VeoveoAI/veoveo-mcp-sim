@@ -26,9 +26,9 @@ use std::{
     path::Path,
 };
 
-pub(super) const SECTION: &str = "ai.veoveo.vehicle.urdf";
+pub(crate) const SECTION: &str = "ai.veoveo.vehicle.urdf";
 const MAX_URDF_BYTES: usize = 16 * 1024;
-pub(super) const MAX_LINKS: usize = 12;
+pub(crate) const MAX_LINKS: usize = 12;
 
 // The floor extends five metres beyond the ends of the allowed route coordinates.
 // Budget the sum of link offsets even when the cart and trailer articulate.
@@ -37,7 +37,7 @@ const MAX_HALF_EXTENT_M: f64 = 2.0;
 const MIN_HALF_EXTENT_M: f64 = 0.01;
 const MAX_ASSEMBLY_MASS_KG: f64 = 100.0;
 
-pub(super) struct GroundAssembly {
+pub(crate) struct GroundAssembly {
     pub robot: UrdfRobot,
     description: AssemblyDescription,
     pub mass_kg: f32,
@@ -164,14 +164,14 @@ impl GroundAssembly {
     }
 }
 
-pub(super) struct SpawnedAssembly {
+pub(crate) struct SpawnedAssembly {
     pub root: RigidBodyHandle,
     cargo: RigidBodyHandle,
     parts: Vec<(PartLayout, RigidBodyHandle, SharedShape, Pose)>,
     child_by_joint: BTreeMap<String, RigidBodyHandle>,
 }
 
-pub(super) struct SolvedAssembly {
+pub(crate) struct SolvedAssembly {
     pub layout: Vec<PartLayout>,
     parts: Vec<(usize, SharedShape, Pose)>,
     pub poses: Vec<PartTransform>,
@@ -313,7 +313,7 @@ impl SolvedAssembly {
     }
 }
 
-pub(super) fn parse(bytes: &[u8], bindings: &AssemblyBindings) -> Result<GroundAssembly> {
+pub(crate) fn parse(bytes: &[u8], bindings: &AssemblyBindings) -> Result<GroundAssembly> {
     ensure!(
         (1..=MAX_URDF_BYTES).contains(&bytes.len()),
         "vehicle URDF exceeds its input limit"
@@ -397,7 +397,7 @@ pub(super) fn parse(bytes: &[u8], bindings: &AssemblyBindings) -> Result<GroundA
     })
 }
 
-pub(super) fn transform(pose: &Pose) -> PartTransform {
+pub(crate) fn transform(pose: &Pose) -> PartTransform {
     PartTransform {
         translation_m: pose.translation.to_array(),
         rotation_xyzw: pose.rotation.to_array(),

@@ -1,5 +1,4 @@
 //! Caller-authorized Nexus scenarios and per-vehicle WebAssembly.
-mod assembly;
 pub(crate) mod compare;
 pub(crate) mod economy;
 pub(crate) mod family;
@@ -12,13 +11,13 @@ mod physics;
 pub(crate) mod script;
 mod task;
 pub(crate) use task::{Admitted, AdmittedNexus, run};
-mod vehicle;
 
 use crate::api::{
     Digest, RunCall,
     live::GeographicAnchor,
     vehicle::{PropertyValue, ScenarioVehicle, ScenarioVehicles, VehicleModel},
 };
+use crate::physics_kernel::vehicle;
 use crate::relationships::{ParentRun, ParentUnavailable};
 use anyhow::{Context as _, Result, ensure};
 use rhai::{
@@ -102,40 +101,22 @@ impl Scenario {
     }
 }
 
-fn in_arena(value: f32) -> bool {
-    (-100.0..=100.0).contains(&value)
-}
+use crate::physics_kernel::in_arena;
 
 impl Rover {
+    fn physical_config(&self) -> crate::physics_kernel::VehicleConfig {
+        crate::physics_kernel::VehicleConfig {
+            entity: self.entity.clone(),
+            start_xz_m: self.start_xz_m,
+            destination_xz_m: self.destination_xz_m,
+            cruise_mps: self.cruise_mps,
+            arrival_radius_m: self.arrival_radius_m,
+            settle_ticks: self.settle_ticks,
+        }
+    }
+
     fn validate(&self) -> Result<()> {
-        ensure!(
-            (1..=64).contains(&self.entity.len())
-                && self
-                    .entity
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'),
-            "entity must be a short lowercase identifier"
-        );
-        ensure!(
-            self.start_xz_m
-                .into_iter()
-                .chain(self.destination_xz_m)
-                .all(in_arena),
-            "route coordinates must be within 100 metres of the origin"
-        );
-        ensure!(
-            (0.5..=8.0).contains(&self.cruise_mps),
-            "cruise speed is outside the supported envelope"
-        );
-        ensure!(
-            (0.10..=2.0).contains(&self.arrival_radius_m),
-            "arrival radius is outside the supported envelope"
-        );
-        ensure!(
-            (1..=120).contains(&self.settle_ticks),
-            "settling interval must be in 1..=120 ticks"
-        );
-        Ok(())
+        self.physical_config().validate()
     }
 }
 

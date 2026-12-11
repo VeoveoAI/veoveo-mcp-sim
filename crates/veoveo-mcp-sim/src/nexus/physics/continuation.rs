@@ -51,8 +51,18 @@ fn step_at(
 }
 
 fn boundary_readback(world: &Simulation) -> [u8; 32] {
-    let velocities = pollster::block_on(world.state.read_rigid_body_velocities(&world.backend));
-    let links = pollster::block_on(world.state.read_multibody_links(&world.backend));
+    let velocities = pollster::block_on(
+        world
+            .physics
+            .state
+            .read_rigid_body_velocities(&world.physics.backend),
+    );
+    let links = pollster::block_on(
+        world
+            .physics
+            .state
+            .read_multibody_links(&world.physics.backend),
+    );
     assert!(!velocities.is_empty() && !links.is_empty());
     let mut hash = Sha256::new();
     for velocity in velocities {
@@ -76,7 +86,7 @@ fn boundary_readback(world: &Simulation) -> [u8; 32] {
             hash.update(value.to_bits().to_be_bytes());
         }
     }
-    for vehicle in &world.vehicles {
+    for vehicle in &world.physics.vehicles {
         hash.update(vehicle.settled.to_be_bytes());
         hash.update(vehicle.delivered_tick.unwrap_or(0).to_be_bytes());
         for value in vehicle.rover.destination_xz_m {

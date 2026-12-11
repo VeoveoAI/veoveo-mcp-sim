@@ -10,12 +10,12 @@ use anyhow::{Result, bail, ensure};
 use wasmi::{Linker, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
 
 const FUEL: u64 = 100_000;
-pub(super) const MAX_MODULE_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_MODULE_BYTES: usize = 512 * 1024;
 
 type Drive = TypedFunc<(i32, f32, f32, f32, f32), f32>;
 type Steer = TypedFunc<(i32, f32, f32, f32), f32>;
 
-pub(super) struct Vehicle {
+pub(crate) struct Vehicle {
     store: Store<StoreLimits>,
     controller: Controller,
     pub ground: Option<GroundAssembly>,
@@ -36,7 +36,7 @@ enum Controller {
     },
 }
 
-pub(super) struct Targets {
+pub(crate) struct Targets {
     pub traction_n: f32,
     pub torque_nm: f32,
 }
@@ -44,6 +44,21 @@ pub(super) struct Targets {
 impl Vehicle {
     pub fn admit(compiled: Compiled, requested: &[PropertyValue]) -> Result<Self> {
         let effective = effective(&compiled.info.descriptor, requested)?;
+        Self::from_effective(compiled, &effective)
+    }
+
+    pub fn from_effective(compiled: Compiled, effective: &[PropertyValue]) -> Result<Self> {
+        let properties = &compiled.info.descriptor.properties;
+        ensure!(
+            properties.len() == effective.len()
+                && properties.iter().zip(effective).all(|(property, value)| {
+                    property.key == value.key
+                        && (property.min..=property.max).contains(&value.value)
+                        && (property.access == PropertyAccess::Tunable
+                            || property.default.to_bits() == value.value.to_bits())
+                }),
+            "effective vehicle properties differ from the module's descriptor"
+        );
         let module = compiled.module;
         let engine = module.engine();
         let limits = StoreLimitsBuilder::new()
@@ -76,7 +91,7 @@ impl Vehicle {
             } else {
                 None
             };
-            for (property, effective) in compiled.info.descriptor.properties.iter().zip(effective) {
+            for (property, effective) in properties.iter().zip(effective) {
                 let slot = property.slot as i32;
                 store.set_fuel(FUEL)?;
                 if property.access == PropertyAccess::Tunable {
@@ -234,7 +249,7 @@ impl Vehicle {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Motion {
+pub(crate) struct Motion {
     pub tick: i32,
     pub dt_s: f32,
     pub distance_m: f32,

@@ -31,7 +31,7 @@ use veoveo_types::{ResourceAddress, TaskId};
 
 const WINDOW: usize = 120;
 const INBOX: usize = 16;
-pub(super) const TICKS_PER_SECOND: u32 = 60;
+pub(super) use crate::physics_kernel::TICKS_PER_SECOND;
 
 #[derive(Default)]
 pub(crate) struct LiveRuns {

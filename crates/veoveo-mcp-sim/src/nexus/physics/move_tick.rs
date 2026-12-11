@@ -78,6 +78,7 @@ impl Simulation {
         }
         let engine = self.ledger.engine().map_err(|_| unavailable())?;
         let rovers = self
+            .physics
             .vehicles
             .iter()
             .map(|vehicle| super::super::ledger::account(&vehicle.rover.entity))
@@ -96,7 +97,7 @@ impl Simulation {
         let effect = match effect {
             Some(route) => {
                 if self.caller_reroutes == REROUTES_PER_SOURCE
-                    || !self.vehicles.iter().any(|vehicle| {
+                    || !self.physics.vehicles.iter().any(|vehicle| {
                         vehicle.rover.entity == route.entity && vehicle.delivered_tick.is_none()
                     })
                 {
