@@ -812,7 +812,9 @@ Only Tasks started by that open App are polled or cancelled there. Historical
 report Task IDs are provenance, not App-owned operational handles.
 
 The selected Nexus-capable serving instance shows a scenario URL entry when
-the App request is also granted `sim.runs.run`. The App validates the same
+the App request is also granted `sim.runs.run`. That entry is available from
+Projects and Recent runs, including for a caller without a marked project or
+a retained report. The App validates the same
 ordinary HTTP(S) URL shape as the scenario reader and passes only `scenarioUrl`
 to the existing Task. The Hub App frame allows scripts and disables native
 form submission. The Run button and Enter in the labeled URL input invoke the
@@ -841,7 +843,10 @@ Discovery reads Artifact's native caller-authorized JSON-media-type collection
 (newest Artifact IDs first) with its own opaque continuation cursor, then selects
 Sim-produced reports. It keeps no reversed or locally invented pagination order. This is a bounded page of
 candidate retained reports, not a second registry or a claim that Tasks are an
-archive. A page can contain no reports and still have a continuation. Newly retained report metadata names its readable scenario, participant and
+archive. A page can contain no reports and still have a continuation.
+Recent runs shows whether the loaded pages contain no reports, whether a read
+needs to be retried, and whether the caller can load earlier pages. A refresh
+supersedes outstanding list results. Newly retained report metadata names its readable scenario, participant and
 outcome, derived from the actual report rather than the mounted library inventory.
 Old reports are enriched through bounded, freshly authorized report reads (at
 most four concurrently, a 20-second enrichment window per page). Unavailable old

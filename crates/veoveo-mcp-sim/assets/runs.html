@@ -1547,18 +1547,36 @@ function recordingEvidence(report,authorizedAssets,playback=null){
 }
 /* recording-evidence:end */
 
+let listingGeneration=0;
 async function listing(append=false,choose=false){
+ if(append&&!cursor)return;
+ const generation=++listingGeneration;
+ const current=()=>!closed&&generation===listingGeneration;
+ const canChoose=()=>choose&&!selected&&!pushedReport&&!requestedSource&&!requestedProjects;
  $('error').textContent='';$('more').disabled=true;
  try{
-  const page=await tool('list_runs',{cursor:append?cursor:null});if(!append){$('reports').replaceChildren();rows.clear();comparisonSelections.clear();updateComparisonButton()}
+  const page=await tool('list_runs',{cursor:append?cursor:null});
+  if(!current())return;
+  if(!append){$('reports').replaceChildren();rows.clear();comparisonSelections.clear();updateComparisonButton()}
   for(const item of page.reports){rows.set(item.report,item);const b=node('button',undefined,'run-item');b.dataset.report=item.report;b.setAttribute('aria-pressed',String(selected?.report===item.report));
    b.append(node('strong',rowTitle(item,null)));const meta=node('small');meta.append(node('i',undefined,'status-dot '+(item.outcome||'')),document.createTextNode(`${item.outcome||'retained report'} · ${when(item.createdAt)}`));b.append(meta);if(item.recordingAvailable)b.append(node('small','Recording available'));b.onclick=()=>selectListedReport(item);const choice=node('input');choice.type='checkbox';choice.setAttribute('aria-label','Select '+[item.participant,human(item.scenario)].filter(Boolean).join(' · ')+' from '+when(item.createdAt)+' for comparison');choice.checked=comparisonSelections.has(item.report);choice.onchange=()=>{if(choice.checked){if(comparisonSelections.size>=2){choice.checked=false;return}comparisonSelections.add(item.report)}else comparisonSelections.delete(item.report);updateComparisonButton()};const watch=node('button',item.recordingAvailable?'Watch recording':'Open review','run-watch');watch.setAttribute('aria-label',(item.recordingAvailable?'Watch recording of ':'Open review of ')+rowTitle(item,null));watch.onclick=()=>{const trial=listedTrial(item);selectReport(item.report,trial,null,{input:{report:item.report,trial},trial,point:null,reviewIntent:true})};const wrapper=node('div',undefined,'comparison-select');wrapper.append(choice,b,watch);$('reports').append(wrapper);
   }
   markSelection();cursor=page.nextCursor;$('more').hidden=!cursor;$('page-status').textContent=!page.reports.length?(cursor?'Continue to earlier records.':'No further reports.'):'';
-  if(choose&&!selected&&!pushedReport&&!requestedSource&&!requestedProjects){const first=preferredReport(page.reports);if(first)await open(first.report);else if(!cursor)empty()}
- }catch(e){error(e)}finally{$('more').disabled=false;projects?.refreshRelated()}
+  if(canChoose()){
+   const first=preferredReport(page.reports);
+   if(first)await open(first.report);
+   else if(!rows.size){
+    if(cursor)recentMessage('No runs on the loaded pages','Use Load earlier runs to check older records.');
+    else recentMessage('No retained runs yet',nexusCanRun?'Enter a scenario URL above to start a run.':'Your completed, failed and cancelled simulation reports will appear here.');
+   }
+  }
+ }catch(e){
+  if(!current())return;
+  error(e);
+  if(canChoose()&&!rows.size)recentMessage('Recent runs are unavailable','Refresh runs to retry.');
+ }finally{if(current()){$('more').disabled=false;projects?.refreshRelated()}}
 }
-function empty(){const root=$('inspection');root.replaceChildren(node('h1','No retained runs yet'));root.append(node('p','Your completed, failed and cancelled simulation reports will appear here.','muted'))}
+function recentMessage(title,message){$('inspection').replaceChildren(node('h1',title),node('p',message,'muted'))}
 function reportReadState(id,entry,generation,failed=false){
  if(generation!==openGeneration||closed)return;
  const root=$('inspection'),box=node('div',undefined,'empty');
