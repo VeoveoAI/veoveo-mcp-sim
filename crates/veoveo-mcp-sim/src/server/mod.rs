@@ -126,6 +126,7 @@ async fn serve(
         viewer,
         live.clone(),
     );
+    let browser_execution = crate::nexus::browser::routes(live.clone());
     let hosted = HostedServer::for_domain::<SimMcp>()
         .deployment(deployment, args.allow_loopback_hosts)?
         .allowed_hosts(args.allowed_hosts.iter().cloned())
@@ -137,7 +138,7 @@ async fn serve(
         .calls(calls)
         .app_origin(registration.app_origin().cloned())
         .authenticated_routes(playback)
-        .authenticated_routes(crate::nexus::browser::routes(live))
+        .authenticated_routes(browser_execution)
         .readiness(move || {
             let instance = ready_instance.clone();
             async move { !instance.is_lost() }
