@@ -98,6 +98,8 @@ async fn serve(
     .await?;
     let instance = runtime.instance().clone();
     let calls = ServerCalls::discover(registration, metadata, key, http.clone()).await?;
+    #[cfg(feature = "nexus")]
+    let legacy_worker = facts.is_some();
     let work = Arc::new(Work {
         hub: args.hub_issuer.clone().context("Hub issuer is required")?,
         http: http.clone(),
@@ -138,7 +140,7 @@ async fn serve(
             .map(|origin| origin.as_str().to_owned()),
     );
     #[cfg(feature = "nexus")]
-    let domain = domain.with_live(live.clone(), work.facts.is_some());
+    let domain = domain.with_live(live.clone(), legacy_worker);
     let playback = crate::playback::routes(
         args.hub_issuer.clone().context("Hub issuer is required")?,
         http.clone(),
