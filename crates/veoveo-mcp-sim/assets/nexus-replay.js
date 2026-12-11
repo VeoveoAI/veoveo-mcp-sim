@@ -66,7 +66,7 @@ async function viewer() {
   return wasm;
 }
 
-function replayPanel(wasm, live = false) {
+function replayPanel(wasm, live = false, observer = false) {
   const message = document.getElementById('load-state');
   const canvas = document.getElementById('view');
   const play = document.getElementById('play');
@@ -103,9 +103,10 @@ function replayPanel(wasm, live = false) {
       seek.min = status.firstTick;
       seek.max = status.lastTick;
       seek.value = status.tick;
-      clock.value = `Tick ${status.tick} / ${status.lastTick}`;
-      play.textContent = live ? (status.playing ? 'Hold' : 'Follow live') : (status.playing ? 'Pause' : 'Play');
-      play.disabled = status.firstTick === status.lastTick;
+      clock.value = `Tick ${status.tick} / ${status.lastTick}`
+        + (status.droppedTick == null ? '' : ` · Tick ${status.droppedTick} dropped from the window`);
+      play.textContent = live ? (status.stopped ? 'Stopped' : status.playing ? 'Hold' : 'Follow live') : (status.playing ? 'Pause' : 'Play');
+      play.disabled = status.firstTick === status.lastTick || live && status.stopped;
       for (const vehicle of status.vehicles) {
         const row = rows.get(vehicle.entity);
         if (!row.jump && vehicle.deliveryTick != null) {
@@ -118,7 +119,7 @@ function replayPanel(wasm, live = false) {
         const { value, jump } = row;
         const delivered = vehicle.deliveryTick != null && vehicle.deliveryTick <= status.tick;
         value.textContent = delivered ? `Delivered at ${vehicle.deliveryTick}`
-          : status.stopped && status.tick === status.lastTick ? 'No delivery' : 'En route';
+          : status.stopped && status.tick === status.lastTick ? (observer ? 'No delivery observed' : 'No delivery') : 'En route';
         if (jump) jump.setAttribute('aria-current', String(vehicle.deliveryTick === status.tick));
       }
     }
@@ -166,6 +167,90 @@ async function openReplay() {
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const delay = ms => new Promise(resolve => window.setTimeout(resolve, ms));
+
+export function liveRequest(page) {
+  const url = new URL(page);
+  const run = url.pathname.match(/^\/live\/([^/]+)\/3d$/)?.[1];
+  if (!uuid.test(run ?? '') || url.search || url.hash) throw new Error('Invalid live view address.');
+  return { run, observations: new URL(url.pathname + '/observations', url.origin) };
+}
+
+export function liveAdmissionRefused(response) {
+  return response.type === 'opaqueredirect' || response.status >= 300 && response.status < 400
+    || [401, 403, 404].includes(response.status);
+}
+
+async function openObserver() {
+  const message = document.getElementById('load-state');
+  const status = document.getElementById('observer-status');
+  const canvas = document.getElementById('view');
+  document.getElementById('observer').hidden = false;
+  document.getElementById('replay-title').textContent = 'Watch live in 3D';
+  message.textContent = 'Waiting for live observations…';
+  if (!navigator.gpu) {
+    message.textContent = 'Live 3D requires WebGPU.';
+    return;
+  }
+  const lifetime = new AbortController();
+  window.addEventListener('pagehide', () => lifetime.abort(), { once: true });
+  window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+  let panel;
+  let wasm;
+  const refused = () => {
+    wasm?.observer_refuse();
+    panel?.stop();
+    for (const id of ['view', 'camera', 'camera-help', 'vehicles', 'transport']) {
+      document.getElementById(id).hidden = true;
+    }
+    document.getElementById('vehicles').replaceChildren();
+    document.getElementById('deliveries').replaceChildren();
+    document.getElementById('tick').value = '';
+    status.textContent = '';
+    message.hidden = false;
+    message.textContent = 'These live observations are unavailable to the current caller.';
+  };
+  try {
+    const { run, observations } = liveRequest(location.href);
+    canvas.setAttribute('aria-label', 'Live 3D simulation');
+    wasm = await viewer();
+    if (lifetime.signal.aborted) return;
+    wasm.start_observer(run);
+    panel = replayPanel(wasm, true, true);
+    while (!lifetime.signal.aborted) {
+      let input;
+      try {
+        const response = await fetch(observations, {
+          credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
+          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]),
+        });
+        if (lifetime.signal.aborted) return;
+        if (liveAdmissionRefused(response)) return refused();
+        if (!response.ok) throw new Error('Live observation interrupted');
+        input = await response.text();
+      } catch {
+        if (lifetime.signal.aborted) return;
+        status.textContent = 'Disconnected. Rejoining this run…';
+        await delay(1_000);
+        continue;
+      }
+      if (lifetime.signal.aborted) return;
+      const value = JSON.parse(input);
+      wasm.observer_update(input);
+      if (value.state === 'stopped') {
+        status.textContent = 'This run stopped. Open its Task to see the retained report.';
+        message.hidden = true;
+        return;
+      }
+      status.textContent = value.state === 'advancing' ? 'Live observations · read only'
+        : panel.ready() ? 'Waiting for another observation…' : 'Waiting for the run to begin…';
+      await delay(250);
+    }
+  } catch {
+    if (lifetime.signal.aborted) return;
+    if (panel) return refused();
+    message.textContent = 'The Bevy WebGPU live viewer could not start.';
+  }
+}
 
 async function openExecution(run) {
   const message = document.getElementById('load-state');
@@ -290,5 +375,6 @@ async function openExecution(run) {
 if (typeof document !== 'undefined') {
   const run = location.pathname.match(/^\/execute\/([^/]+)$/)?.[1];
   if (uuid.test(run ?? '')) void openExecution(run);
+  else if (location.pathname.startsWith('/live/')) void openObserver();
   else void openReplay();
 }

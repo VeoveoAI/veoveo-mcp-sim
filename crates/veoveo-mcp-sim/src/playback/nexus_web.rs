@@ -143,6 +143,8 @@ pub(super) fn routes() -> Router<Service> {
         .route("/review/{report}/3d", get(page))
         .route("/review/{report}/3d/recording", get(recording))
         .route("/review/replay/{build}/{file}", get(asset))
+        .route("/live/{run}/3d", get(live_page))
+        .route("/live/{run}/3d/observations", get(live_observations))
         .route("/execute/{run}", get(execute))
         .route("/execute/{run}/status", get(execution_status))
 }
@@ -261,6 +263,49 @@ async fn recording(
     }
 }
 
+async fn live_page(
+    State(service): State<Service>,
+    Path(id): Path<String>,
+    Extension(identity): Extension<HubInternalIdentity>,
+) -> Response {
+    let (Ok(run), Some(build)) = (TaskId::parse(&id), service.replay.as_deref()) else {
+        return refused();
+    };
+    if service.live.observer_task(&identity, run).await.is_err() {
+        return refused();
+    }
+    viewer_page(PAGE.replace("__BUILD__", &build.id).replace(
+        "__TASK_URL__",
+        &safe_attribute(task_url(service.hub, run).as_str()),
+    ))
+}
+
+async fn live_observations(
+    State(service): State<Service>,
+    Path(id): Path<String>,
+    Extension(identity): Extension<HubInternalIdentity>,
+) -> Response {
+    let Ok(run) = TaskId::parse(&id) else {
+        return refused();
+    };
+    let Ok(task) = service.live.observer_task(&identity, run).await else {
+        return refused();
+    };
+    private_bytes(
+        "application/json",
+        axum::Json(service.live.observations(&task)),
+    )
+}
+
+fn task_url(mut hub: url::Url, run: TaskId) -> url::Url {
+    hub.set_path("/apps/sim/runs");
+    hub.set_query(None);
+    hub.query_pairs_mut()
+        .append_pair("view", "runs")
+        .append_pair("task", &run.to_string());
+    hub
+}
+
 async fn execute(
     State(service): State<Service>,
     Path(id): Path<String>,
@@ -272,13 +317,7 @@ async fn execute(
     if service.live.browser_task(&identity, run).await.is_err() {
         return refused();
     }
-    let mut task_url = service.hub.clone();
-    task_url.set_path("/apps/sim/runs");
-    task_url.set_query(None);
-    task_url
-        .query_pairs_mut()
-        .append_pair("view", "runs")
-        .append_pair("task", &run.to_string());
+    let task_url = task_url(service.hub.clone(), run);
     let mut app = service.hub.clone();
     app.set_path("/apps/sim/runs");
     app.set_query(None);
@@ -286,6 +325,10 @@ async fn execute(
         .replace("__BUILD__", &build.id)
         .replace("__TASK_URL__", &safe_attribute(task_url.as_str()))
         .replace("__APP_URL__", &safe_attribute(app.as_str()));
+    viewer_page(page)
+}
+
+fn viewer_page(page: String) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),

@@ -1048,7 +1048,7 @@ output {
 <button id="nexus-new-run" type="button" hidden>Start an independent run</button>
 </section>
 <p id="error" class="error" role="alert"></p>
-<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="task-parent" type="button" class="link" hidden>Return to parent</button><button id="cancel">Cancel</button></div><p id="task-status"></p><p id="task-native" class="source-note" hidden></p><button id="live-moves" type="button" hidden>Live moves</button><section id="live-moves-panel" hidden></section><button id="earth-live" type="button" class="link" hidden>Follow in Earth</button><p id="retention-status" class="muted" aria-live="polite"></p><button id="task-report" type="button" hidden></button><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
+<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="task-parent" type="button" class="link" hidden>Return to parent</button><button id="cancel">Cancel</button></div><p id="task-status"></p><p id="task-native" class="source-note" hidden></p><button id="live-moves" type="button" hidden>Live moves</button><section id="live-moves-panel" hidden></section><button id="nexus-live" type="button" class="primary" hidden>Watch live in 3D</button><button id="earth-live" type="button" class="link" hidden>Follow in Earth</button><p id="retention-status" class="muted" aria-live="polite"></p><button id="task-report" type="button" hidden></button><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
 <div class="layout" id="run-view">
 <aside class="sidebar"><h2>Recent runs</h2><div id="reports" class="run-list" aria-live="polite"></div><div class="list-footer"><p id="page-status" class="muted"></p><button id="more" hidden>Load earlier runs</button><details><summary>Open a report directly</summary><div class="advanced-open"><input id="report-id" aria-label="Report Artifact ID" placeholder="Artifact ID" spellcheck="false"><button id="open">Open</button></div></details></div></aside>
 <article id="inspection" aria-live="polite"><div class="empty"><div class="eyebrow">Simulation</div><h1>Reading your recent runs</h1><p>A run brings together its selected robot, environment, recorded observations and native decisions.</p></div></article>
@@ -1126,6 +1126,21 @@ function nexusLiveLink(task){
  if(!['working','input_required'].includes(task.status))return null;
  const run=nexusRunId(task._meta?.['ai.veoveo/sim-live']?.uri);
  return run?earthApp('run',run):null;
+}
+function nexusObserverLink(meta){
+ const run=nexusRunId(meta?.uri);
+ if(!run||run!==meta.run||!nexusAppOrigin)return null;
+ try{
+  const origin=new URL(nexusAppOrigin);
+  if(origin.protocol!=='https:'||origin.origin!==nexusAppOrigin)return null;
+  return new URL('/live/'+run+'/3d',origin).href;
+ }catch{return null}
+}
+function nexusForkPlacement(tick,location,parent){
+ const target=location==='browser'?'browser':'background';
+ if(!Number.isInteger(tick)||tick<=0||target===(parent??'background'))return '';
+ return (parent==='browser'?'Choose In this browser':'Choose On the server in background')
+  +' for this stepped fork. Run again starts from tick zero at either location.';
 }
 function nexusFacts(value){
  const mission=value?.document?.physical?.mission;
@@ -1898,7 +1913,9 @@ function renderNexus(value){
  const history=historyFor(value),events=node('nav',undefined,'actions'),tick=node('p',undefined,'source-note');
  events.setAttribute('aria-label','Delivery points');tick.setAttribute('aria-live','polite');
  history.nexusLinks=events;history.nexusTick=tick;
- root.append(node('h2','Timeline'),events,tick);
+ const forkPlacement=node('p',undefined,'source-note');forkPlacement.hidden=true;forkPlacement.setAttribute('role','status');
+ history.nexusPlacement=forkPlacement;history.nexusParentExecution=value.document.execution;
+ root.append(node('h2','Timeline'),events,forkPlacement,tick);
  if(!fullReview)root.append(nexusRecordingActions(value));
  root.append(history.status,history.element);
  if(value.document.physical?.mission?.nativeEconomy){
@@ -2161,6 +2178,7 @@ function updateNexusTick(history){
  if(!label)return;
  if(history.nexusFork)history.nexusFork.hidden=true;
  if(history.nexusMoveButton)history.nexusMoveButton.hidden=true;
+ if(history.nexusPlacement)history.nexusPlacement.hidden=true;
  if(history.nexusPending){closeForkMoves(history);label.textContent='';return;}
  const point=history.nexusSelectedPoint??history.data?.point;
  if(history.nexusMoveSelection?.point!==point)closeForkMoves(history);
@@ -2170,6 +2188,14 @@ function updateNexusTick(history){
   fact.tick===tick&&Number(fact.point.split(':')[1])>Number(point.split(':')[1]))){
   history.nexusFork.hidden=tick>=history.nexusLastTick;
   if(history.nexusMoveButton)history.nexusMoveButton.hidden=history.nexusFork.hidden;
+ }
+ if(history.nexusFork&&!history.nexusFork.hidden){
+  const warning=nexusForkPlacement(tick,$('nexus-execution').value,history.nexusParentExecution);
+  history.nexusFork.disabled=!!warning;
+  if(history.nexusMoveButton)history.nexusMoveButton.disabled=!!warning;
+  if(warning)closeForkMoves(history);
+  history.nexusPlacement.textContent=warning;
+  history.nexusPlacement.hidden=!warning;
  }
  const delivery=history.data?.nexusDeliveries?.find(fact=>fact.point===point);
  label.textContent=delivery?`${delivery.entity} delivered at tick ${delivery.tick}.`
@@ -2196,7 +2222,7 @@ function updateNexusTimeline(value,history){
    const fork=node('button','Fork at this point','link');
    history.nexusFork=fork;history.nexusLastTick=lastTick;
    fork.onclick=()=>{
-    if(activeHistory!==history||selected?.report!==value.report||fork.hidden||startingTask||currentTask)return;
+    if(activeHistory!==history||selected?.report!==value.report||fork.hidden||fork.disabled||startingTask||currentTask)return;
     const point=history.nexusSelectedPoint;
     setNexusParent(value.report,point);$('nexus-url').value='';
     return runAgain({parentReport:value.report,forkPoint:point});
@@ -2225,7 +2251,7 @@ function closeForkMoves(history){
  if(history.nexusMovePanel)history.nexusMovePanel.hidden=true;
 }
 async function inspectForkMoves(value,history,set){
- if(activeHistory!==history||history.nexusMoveButton?.hidden||startingTask||currentTask)return;
+ if(activeHistory!==history||history.nexusMoveButton?.hidden||history.nexusMoveButton?.disabled||startingTask||currentTask)return;
  const point=history.nexusSelectedPoint,panel=history.nexusMovePanel;
  closeForkMoves(history);panel.hidden=false;
  const status=node('p','Reading the native candidate set…');
@@ -2322,7 +2348,7 @@ function closeLiveMoves(){
 function clearNexusTask(){
  clearTimeout(pollTimer);currentTask=null;closeLiveMoves();$('task').hidden=true;
  $('task-detail').textContent='';$('task-native').hidden=true;$('live-moves').hidden=true;
- $('earth-live').hidden=true;$('task-parent').hidden=true;$('cancel').hidden=true;taskReport(null);retentionStatus('');updateNexusLaunch();
+ $('nexus-live').hidden=true;$('nexus-live').onclick=null;$('earth-live').hidden=true;$('task-parent').hidden=true;$('cancel').hidden=true;taskReport(null);retentionStatus('');updateNexusLaunch();
 }
 function selectNexusTask(id){
  requestedNexusTask=id;requestedProjects=false;pushedReport=null;requestedSource=null;pushedScenario=null;
@@ -2425,6 +2451,8 @@ function taskView(t){
   if(url){task.executionOpened=true;openLink(url)}
  }
  const live=meta?nexusLiveLink(t):null,button=$('earth-live');button.hidden=!live;button.onclick=live?()=>openLink(live):null;
+ const observe=nexusObserverLink(meta),watch=$('nexus-live');watch.hidden=!observe;
+ watch.onclick=observe?()=>{if(currentTask===task&&nexusObserverLink(task.liveMeta)===observe)openLink(observe)}:null;
  const measured=nativePointId(meta?.point)&&Number.isSafeInteger(meta?.lastTick)&&meta.lastTick>=0;
  const native=$('task-native');native.hidden=!measured&&!meta?.execution;
  const placement=meta?.execution==='browser'?'Browser execution · caller-supplied measurements':meta?.execution==='background'?'Background execution':'';
@@ -2440,9 +2468,8 @@ async function runAgain(args){
  const execution=$('nexus-execution').value==='browser'?'browser':'background';
  const history=activeHistory?.report===args.parentReport?activeHistory:null;
  const tick=nexusTick(history);
- if(args.forkPoint&&Number.isInteger(tick)&&tick>0&&execution!==(selected?.document?.execution??'background')){
-  $('error').textContent='Choose the parent’s run location for this stepped fork, or use Run again to start from tick zero.';return;
- }
+ const warning=args.forkPoint&&nexusForkPlacement(tick,execution,selected?.document?.execution);
+ if(warning){$('error').textContent=warning;return;}
  const generation=openGeneration;
  startingTask=true;updateNexusLaunch();$('error').textContent='';
  try{
@@ -2821,6 +2848,7 @@ const placementGuidance=()=>{
  $('nexus-execution-guidance').textContent=executionChoice.value==='browser'
   ?'This run uses your WebGPU device. Keep its execution tab open.'
   :'The server runs the solver. You can close the page while the Task runs.';
+ if(activeHistory?.nexusTick)updateNexusTick(activeHistory);
 };
 executionChoice.addEventListener('change',placementGuidance);placementGuidance();
 $('nexus-launch').hidden=!nexusCanRun||!!fullReview;

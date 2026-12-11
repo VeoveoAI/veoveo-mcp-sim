@@ -9,6 +9,8 @@ use veoveo_types::{ResourceProfile, ResourceProfileSpec, ResourceRouteError, Res
 
 pub const LIVE_RESOURCE_META: &str = "ai.veoveo/sim-live";
 pub const NEXUS_FRAME: &str = "local-x-east-y-up-z-south";
+pub const TICKS_PER_SECOND: u32 = 60;
+pub const LIVE_WINDOW_FRAMES: usize = 120;
 pub(crate) const REROUTES_PER_SOURCE: usize = 128;
 
 #[veoveo_types::resource_address(routes(LiveAddresses), schema = derived, wire, parse = borrowed, display)]

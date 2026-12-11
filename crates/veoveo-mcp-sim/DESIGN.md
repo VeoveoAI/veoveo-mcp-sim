@@ -85,7 +85,9 @@ verifies the prior physical prefix with the original admitted modules and a
 compatible executable and device at the parent's location. A fork of the
 initial native point may use either location if the pinned inputs and exact
 initial frame match, since the new world has taken no steps. Incompatibility
-leaves a separate rerun available from tick zero.
+leaves a separate rerun available from tick zero. The Timeline marks a stepped
+point's required location beside its fork actions before submission. Same-location
+device compatibility requires the actual device at execution.
 
 ### Scenario input and Rhai
 
@@ -203,8 +205,16 @@ terrain. It uses the recorded chassis or articulated collider geometry,
 measured orientations, applied routes and delivery ticks.
 
 The browser viewer and the optional `nexus-replay` desktop program share the
-Bevy scene, pose clock, route geometry and camera in local metres. The desktop
-opens the caller's downloaded recording or follows the active run using the person's
+Bevy scene, pose clock, route geometry and camera in local metres. **Watch live
+in 3D** opens the native Task's read-only viewer on the Sim App origin with
+one action. The page and each bounded observation read require `sim.runs.read`
+and the same Task owner, deployment and run type as
+`sim://runs/{run}/observations`. It follows either execution location without
+attaching to the executor, opening its socket or loading modules. A temporary
+disconnect can rejoin the same run. A denied read clears the vehicle, route and
+tick data. A stopped run points to the ordinary Task view for its retained report.
+
+The desktop opens the caller's downloaded recording or follows the active run using the person's
 stored Hub SDK CLI sign-in. It looks in `VEOVEO_CLI_GRANT_DIRECTORY` when set
 and otherwise uses the CLI's standard XDG or home-based grant directory.
 For live follow it resolves the supplied canonical

@@ -67,6 +67,22 @@ test('browser execution opens only the admitted Task on this Sim App origin', ()
   ]) assert.equal(app.nexusExecutorLink({ ...meta, ...changed }), null);
 });
 
+test('a read-authorized observer stays separate from both execution locations and detects stepped-fork placement', () => {
+  const origin = 'https://sim.apps.example';
+  const app = vm.createContext({ URL, URLSearchParams, nexusAppOrigin: origin });
+  vm.runInContext(logic, app);
+  for (const execution of ['browser', 'background']) {
+    const meta = { run: recording, uri: `sim://runs/${recording}/observations`, execution };
+    assert.equal(app.nexusObserverLink(meta), `${origin}/live/${recording}/3d`);
+    assert.equal(app.nexusObserverLink({ ...meta, run: report }), null);
+    assert.equal(app.nexusObserverLink({ ...meta, uri: meta.uri + '#other' }), null);
+  }
+  assert.equal(app.nexusForkPlacement(0, 'browser', 'background'), '');
+  assert.equal(app.nexusForkPlacement(309, 'browser', 'browser'), '');
+  assert.match(app.nexusForkPlacement(309, 'background', 'browser'), /Choose In this browser.*Run again/);
+  assert.match(app.nexusForkPlacement(309, 'browser', undefined), /Choose On the server in background/);
+});
+
 test('report without authorized pose recording still displays measured delivery ticks', () => {
   const root = dashboard();
   const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: () => root,

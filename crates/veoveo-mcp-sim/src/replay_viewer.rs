@@ -87,6 +87,7 @@ pub struct PlaybackStatus {
     last_tick: u32,
     playing: bool,
     stopped: bool,
+    dropped_tick: Option<u32>,
     vehicles: Vec<VehicleStatus>,
 }
 
@@ -182,6 +183,13 @@ impl Display {
             last_tick,
             playing,
             stopped,
+            dropped_tick: match &self.source {
+                Source::Recording(_) => None,
+                Source::Live(live) => self
+                    .live_cursor
+                    .select(&live.observation)
+                    .and_then(|sample| sample.dropped_tick),
+            },
             vehicles: self
                 .layouts()
                 .into_iter()

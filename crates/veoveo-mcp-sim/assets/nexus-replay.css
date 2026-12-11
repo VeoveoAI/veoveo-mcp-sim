@@ -53,14 +53,14 @@ main {
   padding: clamp(.7rem,2.2vw,1.7rem);
   gap: 1rem;
 }
-main:has(#execution:not([hidden])) {
+main:has(#execution:not([hidden]),#observer:not([hidden])) {
   grid-template-rows: auto auto minmax(20rem,1fr) auto;
 }
-#execution p {
+#execution p,#observer p {
   margin: .22rem 0;
   color: var(--quiet);
 }
-#execution a {
+#execution a,#observer a {
   display: inline-block;
   margin: .35rem .8rem .1rem 0;
   color: var(--accent);

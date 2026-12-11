@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use veoveo_mcp_sim::{
     api::{
         Digest,
-        live::{NEXUS_FRAME, ObservationState, ObservedRoute, RunObservations},
+        live::{LIVE_WINDOW_FRAMES, NEXUS_FRAME, ObservationState, ObservedRoute, RunObservations},
         vehicle::PropertyValue,
     },
     physics_kernel::{
@@ -26,7 +26,6 @@ use veoveo_mcp_sim::{
 use veoveo_types::TaskId;
 use wasm_bindgen::{JsError, prelude::wasm_bindgen};
 
-const OBSERVATION_WINDOW: usize = 120;
 const MAX_CONFIGURATION_BYTES: usize = 3 * 1024 * 1024;
 
 #[derive(Default)]
@@ -234,7 +233,7 @@ pub async fn executor_step(tick: u32, input: String) -> Result<String, JsError> 
         if let Some(view) = &mut executor.view {
             update_controls(view, tick, &step.controls);
             view.frames.push(frame);
-            if view.frames.len() > OBSERVATION_WINDOW {
+            if view.frames.len() > LIVE_WINDOW_FRAMES {
                 view.frames.remove(0);
             }
             view.first_tick = view.frames.first().map(|frame| frame.tick);

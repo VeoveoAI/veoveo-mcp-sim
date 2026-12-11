@@ -29,7 +29,7 @@ use nexus3d::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const TICKS_PER_SECOND: u32 = 60;
+pub use crate::api::live::TICKS_PER_SECOND;
 const DT_S: f32 = 1.0 / TICKS_PER_SECOND as f32;
 pub(crate) const MAX_SETTLED_SPEED_MPS: f32 = 0.18;
 const GROUND_TOP_M: f32 = 0.0;

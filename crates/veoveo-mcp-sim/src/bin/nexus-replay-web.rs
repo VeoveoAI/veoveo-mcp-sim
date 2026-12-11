@@ -7,6 +7,10 @@ fn main() {}
 mod execution;
 
 #[cfg(target_arch = "wasm32")]
+#[path = "nexus-replay-web/observe.rs"]
+mod observe;
+
+#[cfg(target_arch = "wasm32")]
 mod browser {
     use bevy::prelude::*;
     use std::{cell::RefCell, collections::VecDeque};

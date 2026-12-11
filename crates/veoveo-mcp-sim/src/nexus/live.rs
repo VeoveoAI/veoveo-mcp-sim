@@ -30,9 +30,8 @@ use veoveo_mcp_artifact::{
 use veoveo_task::{TaskOwner, TaskRuntime, TaskSnapshot, TaskStatus};
 use veoveo_types::{ResourceAddress, TaskId};
 
-const WINDOW: usize = 120;
 const INBOX: usize = 16;
-pub(super) use crate::physics_kernel::TICKS_PER_SECOND;
+pub(super) use crate::api::live::TICKS_PER_SECOND;
 
 #[derive(Default)]
 pub(crate) struct LiveRuns {
@@ -67,7 +66,7 @@ pub(crate) struct NativeObservation {
 
 impl Window {
     fn push(&mut self, frame: ObservationFrame) {
-        if self.frames.len() == WINDOW {
+        if self.frames.len() == LIVE_WINDOW_FRAMES {
             self.frames.pop_front();
         }
         self.frames.push_back(frame);
@@ -182,6 +181,38 @@ impl LiveRuns {
                 tracing::warn!(%task, "simulation task observation ended without terminal notification");
             }
         });
+    }
+
+    fn observations(&self, run: TaskId, stopped: bool) -> RunObservations {
+        let mut view = RunObservations {
+            run,
+            frame: NEXUS_FRAME.to_owned(),
+            state: if stopped {
+                ObservationState::Stopped
+            } else {
+                ObservationState::Waiting
+            },
+            ticks_per_second: TICKS_PER_SECOND,
+            geographic_anchor: None,
+            vehicles: Vec::new(),
+            first_tick: None,
+            last_tick: None,
+            frames: Vec::new(),
+            routes: Vec::new(),
+        };
+        if !stopped && let Some(active) = self.active(run) {
+            let current = active.window.lock().expect("live observation window");
+            if let Some(latest) = current.frames.back() {
+                view.state = ObservationState::Advancing;
+                view.first_tick = current.frames.front().map(|frame| frame.tick);
+                view.last_tick = Some(latest.tick);
+                view.geographic_anchor = current.anchor.clone();
+                view.vehicles = current.vehicles.clone();
+                view.frames = current.frames.iter().cloned().collect();
+                view.routes = current.routes.clone();
+            }
+        }
+        view
     }
 
     fn active(&self, run: TaskId) -> Option<ActiveRun> {
@@ -357,6 +388,17 @@ impl LiveRoutes {
             return Err(refused("the browser executor is unavailable"));
         }
         Ok(task)
+    }
+
+    pub(crate) async fn observer_task(
+        &self,
+        identity: &veoveo_hub_sdk::HubInternalIdentity,
+        run: TaskId,
+    ) -> Result<TaskSnapshot, ErrorData> {
+        if !identity.grants(&SimPermission::RunsRead.name()) {
+            return Err(refused("the live observations are unavailable"));
+        }
+        owned_run(&self.runtime, &task_owner(identity)?, run).await
     }
 
     pub(super) fn claim_browser(&self, run: TaskId) -> Option<oneshot::Sender<WebSocket>> {
@@ -542,38 +584,12 @@ impl LiveRoutes {
         run: TaskId,
         context: &RequestContext<RoleServer>,
     ) -> Result<RunObservations, ErrorData> {
-        let task = self.authorize_run(run, context).await?;
-        let mut view = RunObservations {
-            run,
-            frame: NEXUS_FRAME.to_owned(),
-            state: if task.is_terminal() {
-                ObservationState::Stopped
-            } else {
-                ObservationState::Waiting
-            },
-            ticks_per_second: TICKS_PER_SECOND,
-            geographic_anchor: None,
-            vehicles: Vec::new(),
-            first_tick: None,
-            last_tick: None,
-            frames: Vec::new(),
-            routes: Vec::new(),
-        };
-        if !task.is_terminal()
-            && let Some(active) = self.runs.active(run)
-        {
-            let current = active.window.lock().expect("live observation window");
-            if let Some(latest) = current.frames.back() {
-                view.state = ObservationState::Advancing;
-                view.first_tick = current.frames.front().map(|frame| frame.tick);
-                view.last_tick = Some(latest.tick);
-                view.geographic_anchor = current.anchor.clone();
-                view.vehicles = current.vehicles.clone();
-                view.frames = current.frames.iter().cloned().collect();
-                view.routes = current.routes.clone();
-            }
-        }
-        Ok(view)
+        let task = self.observer_task(&hub_identity(context)?, run).await?;
+        Ok(self.observations(&task))
+    }
+
+    pub(crate) fn observations(&self, task: &TaskSnapshot) -> RunObservations {
+        self.runs.observations(task.task_id, task.is_terminal())
     }
 
     pub(crate) async fn reroute(
@@ -738,6 +754,38 @@ mod tests {
         assert!(runs.claim_browser(browser).is_none());
         drop(lease);
         assert!(claim.is_closed());
+    }
+
+    #[test]
+    fn observing_either_location_leaves_the_waiting_executor_unclaimed() {
+        let runs = Arc::new(LiveRuns::default());
+        let background = TaskId::new();
+        let browser = TaskId::new();
+        let lease = runs.start(background).unwrap();
+        let _browser = runs.start_at(browser, RunExecution::Browser).unwrap();
+        lease.publish(
+            None,
+            Vec::new(),
+            ObservationFrame {
+                tick: 12,
+                poses: Vec::new(),
+                part_poses: Vec::new(),
+            },
+            &[],
+            None,
+        );
+        let active = runs.observations(background, false);
+        assert_eq!(active.run, background);
+        assert_eq!(active.last_tick, Some(12));
+        let waiting = runs.observations(browser, false);
+        assert_eq!(waiting.run, browser);
+        assert_eq!(waiting.state, ObservationState::Waiting);
+        assert!(waiting.frames.is_empty());
+        assert!(runs.browser_waiting(browser));
+        let stopped = runs.observations(background, true);
+        assert_eq!(stopped.state, ObservationState::Stopped);
+        assert!(stopped.frames.is_empty());
+        assert!(runs.claim_browser(browser).is_some());
     }
 
     #[tokio::test]
