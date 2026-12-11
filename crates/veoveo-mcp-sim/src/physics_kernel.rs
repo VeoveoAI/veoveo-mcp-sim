@@ -2,6 +2,7 @@
 mod assembly;
 #[cfg(all(feature = "browser-physics", target_arch = "wasm32"))]
 pub mod browser;
+pub mod measurements;
 pub(crate) mod model;
 pub(crate) mod vehicle;
 
@@ -34,6 +35,18 @@ const MAX_SETTLED_SPEED_MPS: f32 = 0.18;
 const GROUND_TOP_M: f32 = 0.0;
 const GRAVITY_MPS2: f32 = 9.81;
 pub const WORKGROUP_STORAGE_BYTES: u32 = 19_904;
+
+fn chassis_grounded(pose: Pose, half_height: f32) -> bool {
+    pose.translation.y - half_height < GROUND_TOP_M + 0.08 && (pose.rotation * Vec3::Y).y >= 0.95
+}
+
+fn assembly_grounded(pose: Pose, touches_floor: bool) -> bool {
+    touches_floor && (pose.rotation * Vec3::Z).y >= 0.90
+}
+
+fn assembly_touches_floor(lowest_collider: f32) -> bool {
+    (-0.04..=0.08).contains(&lowest_collider)
+}
 
 /// Physical settings resolved by Sim. Source locators and caller authority stay on the server.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -470,10 +483,9 @@ impl Vehicle {
 
     pub(crate) fn grounded(&self) -> bool {
         if let Some(assembly) = &self.assembly {
-            return assembly.grounded && (self.pose.rotation * Vec3::Z).y >= 0.90;
+            return assembly_grounded(self.pose, assembly.grounded);
         }
-        self.pose.translation.y - self.model.half_extents[1] < GROUND_TOP_M + 0.08
-            && (self.pose.rotation * Vec3::Y).y >= 0.95
+        chassis_grounded(self.pose, self.model.half_extents[1])
     }
 
     fn effort(&mut self, tick: u32) -> Result<(Vec3, Vec3)> {

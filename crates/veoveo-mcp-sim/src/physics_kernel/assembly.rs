@@ -308,7 +308,7 @@ impl SolvedAssembly {
             let geom_pose = *pose * *local_pose;
             bottom = bottom.min(shape.compute_aabb(&geom_pose).mins.y);
         }
-        self.grounded = (-0.04..=0.08).contains(&bottom);
+        self.grounded = super::assembly_touches_floor(bottom);
         Ok(())
     }
 }
