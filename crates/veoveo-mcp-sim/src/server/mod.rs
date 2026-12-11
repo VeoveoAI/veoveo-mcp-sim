@@ -138,7 +138,7 @@ async fn serve(
             .map(|origin| origin.as_str().to_owned()),
     );
     #[cfg(feature = "nexus")]
-    let domain = domain.with_live(live.clone());
+    let domain = domain.with_live(live.clone(), work.facts.is_some());
     let playback = crate::playback::routes(
         args.hub_issuer.clone().context("Hub issuer is required")?,
         http.clone(),

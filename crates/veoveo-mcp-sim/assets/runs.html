@@ -1037,7 +1037,7 @@ output {
 <body>
 <main class="shell">
 <header class="app-nav"><span class="brand">Simulation</span><button id="view-runs" aria-pressed="true">Recent runs</button><button id="view-projects" aria-pressed="false">Projects</button><span class="spacer"></span><button id="refresh">Refresh runs</button><button id="library">Artifacts</button></header>
-<form id="nexus-launch" hidden data-nexus-origin="">
+<form id="nexus-launch" hidden data-nexus-origin="" data-nexus-run="false" data-legacy-worker="false">
 <label>Scenario URL<input id="nexus-url" type="url" required maxlength="8192" spellcheck="false" autocomplete="off"></label>
 <button id="nexus-start" type="submit" class="primary">Run Nexus scenario</button>
 <span id="nexus-rerun-context" hidden>Rerun the selected report with a fresh URL for the same inputs.</span>
@@ -1061,6 +1061,8 @@ output {
 const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.getElementById('sim-review-data').textContent):null;
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
 const nexusOrigin=$('nexus-launch').dataset.nexusOrigin;
+const nexusCanRun=$('nexus-launch').dataset.nexusRun==='true';
+const legacyWorker=$('nexus-launch').dataset.legacyWorker==='true';
 let startingTask=false;
 let nexusParentReport=null,nexusForkPoint=null,nexusForkMove=null;
 /* nexus-navigation:start */
@@ -1115,7 +1117,7 @@ function nexusFacts(value){
 }
 /* nexus-navigation:end */
 function prefillNexus(input,focus=false){
- const url=nexusOrigin&&scenarioUrl(input);
+ const url=nexusCanRun&&scenarioUrl(input);
  if(!url)return;
  setNexusParent(null);
  $('nexus-url').value=url;
@@ -1130,9 +1132,8 @@ function setNexusParent(report,point=null,move=null){
  $('nexus-new-run').hidden=!report;
  $('nexus-start').textContent=point?'Fork with this URL':report?'Rerun with this URL':'Run Nexus scenario';
 }
-function pinnedNexusAction(container,source){
- const url=pinnedScenarioUrl(nexusOrigin,source);
- if(!url)return;
+function pinnedNexusAction(container,url){
+ if(!url||!nexusCanRun)return;
  const button=node('button','Use this pinned scenario with Nexus');
  button.type='button';
  button.onclick=()=>prefillNexus(url,true);
@@ -1329,8 +1330,9 @@ function runDefinitionSource(value){
 }
 function openSourceEntry(){
  if(!requestedSource)return;
- projects?.accept(requestedSource,pushedScenario);
- if(sourceEntryRead&&!pushedScenario){sourceEntryRead=false;sourceLinkStarted=requestedSource;projects?.inspect(requestedSource.scenario)}
+ const inspectLink=sourceEntryRead&&!pushedScenario;
+ if(inspectLink){sourceEntryRead=false;sourceLinkStarted=requestedSource}
+ projects?.accept(requestedSource,pushedScenario,inspectLink);
 }
 function selectSource(source,data=null,fromLink=false){
  requestedProjects=false;derivedState=null;requestedDerivedReport=null;modelRunsState=null;requestedModelRuns=null;
@@ -1362,7 +1364,7 @@ function selectToolInput(args){
  if(!source||Object.keys(args).some(key=>!fields.includes(key)))return;
  selectSource(source,sameSource(pushedScenario?.source,source)?pushedScenario:null,fromLink);
 }
-function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const selection=runResultSelection(result,nativeInput);if(selection){selection.reviewIntent=!selection.history&&!selection.assets&&selection.input?.view!=='runs'&&selection.input?.derived!=='1'&&!selection.input?.model;selectReport(selection.report,selection.trial,selection.point,selection);nativeInput=null;return}const data=resultScenario(result);if(data&&acceptScenarioResult&&(!requestedSource||sameSource(requestedSource,data.source))&&!pushedReport)selectSource(data.source,data);else if(result?.isError&&requestedSource&&!pushedScenario&&initialized)projects?.failed()}
+function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const selection=runResultSelection(result,nativeInput);if(selection){selection.reviewIntent=!selection.history&&!selection.assets&&selection.input?.view!=='runs'&&selection.input?.derived!=='1'&&!selection.input?.model;selectReport(selection.report,selection.trial,selection.point,selection);nativeInput=null;return}const data=resultScenario(result);if(data&&acceptScenarioResult&&(!requestedSource||sameSource(requestedSource,data.source))&&!pushedReport)selectSource(data.source,data);else if(result?.isError&&requestedSource&&!pushedScenario&&initialized&&!(nexusOrigin&&sameSource(sourceLinkStarted,requestedSource)))projects?.failed()}
 /* app-entry:end */
 function human(value){return String(value||'Simulation').replace(/^scenarios\//,'').replace(/\.(?:rhai|json)$/,'').replaceAll('-',' ').replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}
 function when(value){const date=new Date(value);if(!Number.isFinite(date.getTime()))return '';return new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(date)}
@@ -2121,7 +2123,7 @@ function updateNexusTimeline(value,history){
  nav.replaceChildren();
  history.nexusFork=null;
  history.nexusMoveButton=null;
- if(history.data&&nexusOrigin&&!fullReview&&uuidPattern.test(value.report)){
+ if(history.data&&nexusCanRun&&!fullReview&&uuidPattern.test(value.report)){
   const rerun=node('button','Run again','link');
   rerun.onclick=()=>{
    if(activeHistory!==history||selected?.report!==value.report||startingTask||currentTask)return;
@@ -2515,14 +2517,14 @@ function projectBrowser() {
   for(const path of data.scenarios) {
    const button = node('button', human(path), 'run-item');
    button.dataset.scenario = path; button.setAttribute('aria-pressed','false');
-   button.onclick = () => {acceptScenarioResult=false;inspect(path)}; definitions.append(button);
+   button.onclick = () => {acceptScenarioResult=false;chooseDefinition(path)}; definitions.append(button);
   }
   if(!data.scenarios.length) {
    message('This revision has no current simulation entry points in scenarios/. Choose another branch or browse its files.');
    const files=projectFilesUrl(state.pin);if(files)review.append(link('Browse pinned project files ↗',files));
    related({source:state.pin},review);return;
   }
-  await inspect(data.scenarios[0]);
+  await chooseDefinition(data.scenarios[0]);
  }
  async function selectBranch(branch) {
   const query = ++state.query;
@@ -2576,7 +2578,7 @@ function projectBrowser() {
  }
  function renderDefinition(data) {
   const first = Object.values(data.selections)[0], project = state.repositories.find(item => item.repository === data.source.repository);
-  state.inspection=data;review.replaceChildren();pinnedNexusAction(review,data.source);
+  state.inspection=data;review.replaceChildren();pinnedNexusAction(review,pinnedScenarioUrl(nexusOrigin,data.source));
   const header = node('div',undefined,'hero'), title = node('div');
   title.append(node('div',project?.name || 'Selected project','eyebrow'),node('h1',first.missionName));
   const teams=data.control==='virtual_tag'?['red','blue']:Object.keys(data.selections);
@@ -2586,8 +2588,10 @@ function projectBrowser() {
   const compatible=data.launchContractCompatible===true;
   review.append(node('p',compatible?'Definition matches the current launch format.':'This pinned definition is readable, but it does not match the current launch format. Its source and recorded evidence remain available.','source-note'));
   if(data.control === 'train_velocity') {
-   const start = node('button','Start native training','primary'); start.disabled = !!currentTask||!compatible;
-   start.onclick = () => { if(!compatible)return;mode(false);runAgain(scenarioRequest(data.source)); };review.append(start);
+   if(!nexusOrigin||legacyWorker&&nexusCanRun){
+    const start = node('button','Start native training','primary'); start.disabled = !!currentTask||!compatible;
+    start.onclick = () => { if(start.disabled)return;mode(false);runAgain(scenarioRequest(data.source)); };review.append(start);
+   }
   } else review.append(node('p',data.control === 'virtual_tag' ? 'A run requires two controller Artifacts and their independently readable locomotion evidence.' : 'A run requires an authorized controller Artifact and its SHA-256. Related runs below retain their own launch bindings.','muted'));
   const visuals = node('div',undefined,'visuals');
   for(const team of teams){const selection=data.selections[team],model=selection?robotContext(selection,true,team):node('section',undefined,'robot-context');if(team!=='robot')model.prepend(node('h3',human(team)+' participant'));if(!selection)model.append(node('p','Robot source details are unavailable for this request. Refresh this pinned definition to check current access.','source-note'));visuals.append(model)}
@@ -2606,12 +2610,63 @@ function projectBrowser() {
   review.append(retry); related(data,review);
   review.append(detail('Exact selected source',{...data.source,control:data.control,branch:state.branch}));
  }
- async function inspect(path) {
+ function chooseSource(path){
   modelRunsState=null;requestedModelRuns=null;
-  if(!state.pin) return;
-  const query = ++state.query, source = {...state.pin,scenario:path};
-  state.scenario = path; state.inspection=null; message('Verifying the selected robot, environment and native mission source…');pinnedNexusAction(review,source);
+  if(!state.pin)return null;
+  ++state.query;
+  state.scenario=path;state.inspection=null;
   for(const button of definitions.children) button.setAttribute('aria-pressed',String(button.dataset.scenario === path));
+  return {...state.pin,scenario:path};
+ }
+ function showVehicles(details,data){
+  if(!/^[a-f0-9]{64}$/.test(data?.scenarioSha256)||!Array.isArray(data.vehicles))throw Error('Invalid scenario vehicle listing');
+  const vehicles=node('ul');
+  for(const vehicle of data.vehicles){
+   const descriptor=vehicle?.model?.descriptor;
+   if(typeof vehicle?.entity!=='string'||typeof descriptor?.name!=='string'||!Array.isArray(vehicle.effectiveProperties))throw Error('Invalid vehicle description');
+   const item=node('li');item.append(node('h3',vehicle.entity+' · '+descriptor.name));
+   if(vehicle.effectiveProperties.length){
+    const properties=node('dl');
+    for(const property of vehicle.effectiveProperties){
+     if(typeof property?.key!=='string'||!Number.isFinite(property.value))throw Error('Invalid effective property');
+     const definition=descriptor.properties?.find(entry=>entry.key===property.key);
+     const unit=definition?.unit;
+     properties.append(node('dt',definition?.name??property.key),node('dd',String(property.value)+(unit?' '+unit:'')));
+    }
+    item.append(properties);
+   }
+   vehicles.append(item);
+  }
+  details.replaceChildren(node('h2','Scenario vehicles'),vehicles);
+ }
+ function chooseDefinition(path,inspectLink=false){
+  if(!nexusOrigin)return inspect(path);
+  const source=chooseSource(path);if(!source)return;
+  const url=pinnedScenarioUrl(nexusOrigin,source);
+  review.replaceChildren(node('h1',human(path)),node('p',source.scenario+' · Pinned revision '+source.revision,'source-note'));
+  if(legacyWorker){const legacy=node('button','Inspect Isaac definition');legacy.onclick=()=>inspect(path);review.append(legacy)}
+  if(!url){review.append(node('p','A pinned Nexus scenario URL is unavailable for this selection.','source-note'));return}
+  pinnedNexusAction(review,url);
+  const action=node('button','Inspect vehicles'),details=node('section');
+  action.onclick=async()=>{
+   const query=++state.query;action.disabled=true;state.inspection=null;
+   details.replaceChildren(node('p','Reading the pinned scenario’s vehicles…','muted'));
+   try{
+    const data=await tool('list_scenario_vehicles',{scenarioUrl:url});
+    if(query!==state.query)return;
+    showVehicles(details,data);state.inspection={source};related(state.inspection,details);
+   }catch{
+    if(query!==state.query)return;
+    details.replaceChildren(node('p','The pinned Nexus scenario or its vehicle packages could not be inspected.','source-note'));
+   }finally{if(query===state.query)action.disabled=false}
+  };
+  review.append(action,details);
+  if(inspectLink)return action.onclick();
+ }
+ async function inspect(path) {
+  const source=chooseSource(path);if(!source)return;
+  const query=state.query,url=pinnedScenarioUrl(nexusOrigin,source);
+  message('Verifying the selected robot, environment and native mission source…');pinnedNexusAction(review,url);
   try {
    const response = await tool('inspect_scenario',source);
    if(query !== state.query) return;
@@ -2621,23 +2676,24 @@ function projectBrowser() {
    renderDefinition(data);
   } catch(failure) {
    if(query !== state.query) return;
-   message(failure.message);pinnedNexusAction(review,source); const retry = node('button','Retry pinned definition'); retry.onclick = () => inspect(path); review.append(retry);
+   message(failure.message);pinnedNexusAction(review,url); const retry = node('button','Retry pinned definition'); retry.onclick = () => inspect(path); review.append(retry);
   }
  }
- function accept(source,data){
+ function accept(source,data,inspectLink){
   ++state.query;state.repository=source.repository;state.branch=null;state.pin={repository:source.repository,revision:source.revision};state.scenario=source.scenario;state.focusedRun=selected?.report;state.inspection=null;
   const first=data?Object.values(data.selections)[0]:null;
   state.repositories=[{repository:source.repository,name:first?.projectName||'Selected project'}];state.branches=[];
   options(projectSelect,[{value:source.repository,label:state.repositories[0].name}],source.repository);
   options(branchSelect,[{value:'@'+source.revision,label:'Revision '+source.revision.slice(0,12)}]);branchSelect.disabled=true;
-  definitions.replaceChildren();const choice=node('button',human(source.scenario),'run-item');choice.dataset.scenario=source.scenario;choice.setAttribute('aria-pressed','true');choice.onclick=()=>inspect(source.scenario);definitions.append(choice);
+  definitions.replaceChildren();const choice=node('button',human(source.scenario),'run-item');choice.dataset.scenario=source.scenario;choice.setAttribute('aria-pressed','true');choice.onclick=()=>{acceptScenarioResult=false;return chooseDefinition(source.scenario)};definitions.append(choice);
   mode(true);
   if(data)renderDefinition(data);
-  else {message('Waiting for the selected pinned definition’s inspection result…');pinnedNexusAction(review,source);const retry=node('button','Inspect this pinned definition');retry.onclick=()=>inspect(source.scenario);review.append(retry)}
+  else if(nexusOrigin||inspectLink)return chooseDefinition(source.scenario,inspectLink);
+  else {message('Waiting for the selected pinned definition’s inspection result…');const retry=node('button','Inspect this pinned definition');retry.onclick=()=>inspect(source.scenario);review.append(retry)}
  }
  function failed(){
   if(state.inspection)return;
-  message('The selected pinned definition could not be opened for this request.');pinnedNexusAction(review,{...state.pin,scenario:state.scenario});
+  message('The selected pinned definition could not be opened for this request.');pinnedNexusAction(review,pinnedScenarioUrl(nexusOrigin,{...state.pin,scenario:state.scenario}));
   const retry=node('button','Retry pinned definition');retry.onclick=()=>inspect(state.scenario);review.append(retry);
  }
  projectSelect.onchange = () => {acceptScenarioResult=false;branches(projectSelect.value)};
@@ -2649,11 +2705,11 @@ function projectBrowser() {
 /* project-browser:end */
 
 const projects = fullReview ? null : projectBrowser();
-$('nexus-launch').hidden=!nexusOrigin||!!fullReview;
+$('nexus-launch').hidden=!nexusCanRun||!!fullReview;
 $('nexus-new-run').onclick=()=>setNexusParent(null);
 $('nexus-launch').onsubmit=event=>{
  event.preventDefault();
- if(!nexusOrigin||fullReview)return;
+ if(!nexusCanRun||fullReview)return;
  const url=scenarioUrl($('nexus-url').value);
  if(!url){error('Enter an HTTP(S) scenario URL without credentials or a fragment.');return;}
  const input={scenarioUrl:url};

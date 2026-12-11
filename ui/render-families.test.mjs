@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusTimeline = null, nexusReportId = null, nexusRecording = null, refuseFirstRerun = false, liveFamily = null } = {}) {
+function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusCanRun = Boolean(nexusOrigin), legacyWorker = false, scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, refuseFirstRerun = false, liveFamily = null } = {}) {
   const heldTimelineReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
@@ -174,7 +174,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   if(modelIdentity){assets.selection.robot={...assets.selection.robot,...modelIdentity};if(assets.participants)for(const role of ['red','blue'])assets.participants[role].robot={...assets.participants[role].robot,...modelIdentity};}
   const body = new Element('body'), ids = new Map();
   for (const id of ['nexus-launch','nexus-url','nexus-start','nexus-rerun-context','nexus-new-run','earth-live','refresh','library','error','task','cancel','task-status','task-parent','task-native','live-moves','live-moves-panel','retention-status','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
-  ids.get('nexus-launch').dataset.nexusOrigin=nexusOrigin;
+  Object.assign(ids.get('nexus-launch').dataset,{nexusOrigin,nexusRun:String(nexusCanRun),legacyWorker:String(legacyWorker)});
   const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection'].includes(n.id)));
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
   const document = { body,getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
@@ -231,6 +231,13 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
       value=scenarioData??{source:args,launchContractCompatible:!oldDefinition,control:projectPairs?'virtual_tag':family==='training'?'train_velocity':'body_velocity',selections:projectPairs?{red:assets.selection,blue:{...assets.selection,robot:{...assets.selection.robot,name:'Source Blue robot'}}}:{robot:assets.selection},notices:[],library,ancestry:{mount:'upstream-mission',name:'Original source project',path:'missions/locomotion',viewUri:'/pinned/source/mission'}};
       if(holdScenarioRead){const captured=value;heldScenarioReads.push(()=>respond({structuredContent:captured,content:[]}));return;}
       respond({structuredContent:value,content:[]});return;
+    }
+    if(name==='list_scenario_vehicles'){
+      const args=message.params.arguments;projectCalls.push({name,args});
+      const data=typeof scenarioVehicles==='function'?scenarioVehicles(args.scenarioUrl):scenarioVehicles;
+      const reply=data?{structuredContent:data,content:[]}:{isError:true,content:[{text:'private provider refusal'}]};
+      if(holdScenarioRead){heldScenarioReads.push(()=>respond(reply));return;}
+      respond(reply);return;
     }
     if(name==='compare_nexus_fork'){
      if(message.params.arguments.tick!==undefined){respond({isError:true,content:[{text:'the retained comparison is unavailable or not readable'}]});return;}
@@ -1951,18 +1958,31 @@ test('a direct report or native Product result uses a fresh authorized report UR
  }
 });
 
-test('the actual marked-project App prefills the exact pinned Nexus URL and starts through the existing Task', async () => {
+const checkedProjectVehicles={scenarioSha256:'cd'.repeat(32),vehicles:[{
+ entity:'warehouse-rover',model:{descriptor:{name:'Pinned ground rover',properties:[{key:'traction',name:'Traction',unit:'N'}]}},
+ effectiveProperties:[{key:'traction',value:48}]
+}]};
+
+test('the marked-project App inspects vehicles or prefills the exact pinned URL only on demand', async () => {
  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',projectsFixture:true,
-   deniedDefinition:true,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}}]});
+   scenarioVehicles:checkedProjectVehicles,deniedDefinition:true,
+   beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}}]});
  await settle();
- const action=app.ids.get('project-inspection').querySelectorAll('button')
-   .find(button=>button.textContent==='Use this pinned scenario with Nexus');
- assert.ok(action);
- app.ids.get('nexus-url').focus=()=>{};
- action.onclick();
+ const panel=app.ids.get('project-inspection');
+ const button=label=>panel.querySelectorAll('button').find(item=>item.textContent===label);
  const url='https://hub.example/lore/repositories/'+'ab'.repeat(16)+'/files/@'+'cd'.repeat(32)+'/scenarios/locomotion.rhai';
+ assert.equal(app.calls.includes('list_scenario_vehicles'),false);
+ assert.equal(app.calls.includes('inspect_scenario'),false);
+ assert.equal(button('Inspect Isaac definition'),undefined);
+ await button('Inspect vehicles').onclick();await settle();
+ assert.deepEqual(JSON.parse(JSON.stringify(app.projectCalls.at(-1))),{name:'list_scenario_vehicles',args:{scenarioUrl:url}});
+ assert.match(panel.textContent,/warehouse-rover · Pinned ground rover/);
+ assert.match(panel.textContent,/Traction48 N/);
+ app.ids.get('nexus-url').focus=()=>{};
+ button('Use this pinned scenario with Nexus').onclick();
  assert.equal(app.ids.get('nexus-url').value,url);
  assert.equal(app.calls.includes('run'),false);
+ assert.equal(app.calls.filter(name=>name==='list_scenario_vehicles').length,1);
  const form=app.ids.get('nexus-launch');
  assert.equal(form.hidden,false);
  form.onsubmit({preventDefault(){}});
@@ -1970,6 +1990,83 @@ test('the actual marked-project App prefills the exact pinned Nexus URL and star
  const launch=app.nativeCalls.find(call=>call.method==='tools/call'&&call.params.name==='run');
  assert.deepEqual(JSON.parse(JSON.stringify(launch.params.arguments)),{scenarioUrl:url});
  assert.equal(app.ids.get('run-view').hidden,false);
+});
+
+test('read-only pinned Projects entry inspects once and cannot prefill or start a run', async () => {
+ const source={repository:'ab'.repeat(16),revision:'ef'.repeat(32),scenario:'scenarios/warehouse.rhai'};
+ const input={view:'projects',...source};
+ const notice={method:'ui/notifications/tool-input',params:{arguments:input}};
+ const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',nexusCanRun:false,
+   scenarioVehicles:checkedProjectVehicles,beforeInitialize:[notice]});
+ await settle();
+ app.sendNotification(notice.method,notice.params);await settle();
+ const vehicleReads=app.projectCalls.filter(call=>call.name==='list_scenario_vehicles');
+ assert.equal(vehicleReads.length,1);
+ assert.equal(vehicleReads[0].args.scenarioUrl,`https://hub.example/lore/repositories/${source.repository}/files/@${source.revision}/${source.scenario}`);
+ assert.equal(app.calls.includes('inspect_scenario'),false);
+ const panel=app.ids.get('project-inspection');
+ assert.match(panel.textContent,/warehouse-rover/);
+ assert.doesNotMatch(panel.textContent,/Use this pinned scenario with Nexus/);
+ app.sendNotification('ui/notifications/tool-input',{arguments:{scenarioUrl:'https://team.example/delivery.rhai'}});
+ assert.equal(app.ids.get('nexus-url').value,undefined);
+ assert.equal(app.ids.get('nexus-launch').hidden,true);
+ app.ids.get('nexus-launch').onsubmit({preventDefault(){}});
+ assert.equal(app.calls.includes('run'),false);
+});
+
+test('read-only Nexus review still opens the native Timeline without rerun or fork actions', async () => {
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const root='run-'+'a'.repeat(32)+':0',point='run-'+'a'.repeat(32)+':1';
+ const nexusTimeline={point,recordedPoint:point,ancestors:[root,point],continuationId:'ab'.repeat(32),
+  nexusDeliveries:[{entity:'first',tick:20,point}],document:{frames:[{}]}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusRecording:recording,
+   nexusOrigin:'https://hub.example',nexusCanRun:false});
+ await settle();
+ const panel=app.ids.get('inspection');
+ assert.match(panel.textContent,/Timeline/);
+ assert.equal(app.selectedHistories.at(-1).point,point);
+ for(const label of ['Run again','Fork at this point','Choose a move']){
+  assert.equal(panel.querySelectorAll('button').some(button=>button.textContent===label),false,label);
+ }
+ assert.equal(app.ids.get('nexus-launch').hidden,true);
+ assert.equal(app.calls.includes('run'),false);
+});
+
+test('a selected Nexus project clears a late vehicle result and shows a fresh refusal without provider details', async () => {
+ const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',projectsFixture:true,
+   holdScenarioRead:true,scenarioVehicles:url=>url.includes('/@'+'cd'.repeat(32))?checkedProjectVehicles:null});
+ await settle();
+ const panel=app.ids.get('project-inspection');
+ const inspect=()=>panel.querySelectorAll('button').find(button=>button.textContent==='Inspect vehicles').onclick();
+ const old=inspect();await settle();
+ app.ids.get('project-branch').value='variation';
+ app.ids.get('project-branch').onchange();await settle();
+ const fresh=inspect();await settle();
+ app.releaseScenarioReads();await Promise.all([old,fresh]);await settle();
+ assert.match(panel.textContent,/could not be inspected/);
+ assert.doesNotMatch(panel.textContent,/warehouse-rover|private provider refusal/);
+ assert.equal(app.projectCalls.filter(call=>call.name==='list_scenario_vehicles').length,2);
+ assert.equal(app.calls.includes('inspect_scenario'),false);
+ assert.equal(app.calls.includes('run'),false);
+});
+
+test('a mixed backend offers explicit Isaac review and still consumes typed legacy results', async () => {
+ const app=fixture('training',{ownOrigin:false,nexusOrigin:'https://hub.example',legacyWorker:true,projectsFixture:true});
+ await settle();
+ const panel=app.ids.get('project-inspection');
+ assert.equal(app.calls.includes('inspect_scenario'),false);
+ const legacy=panel.querySelectorAll('button').find(button=>button.textContent==='Inspect Isaac definition');
+ assert.ok(legacy);await legacy.onclick();await settle();
+ assert.equal(app.calls.filter(name=>name==='inspect_scenario').length,1);
+ assert.match(panel.textContent,/Native A1 learning/);
+
+ const data=inspectedDefinition({name:'Native inspection result retained'});
+ const initiated=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',legacyWorker:true,
+   beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}}]});
+ await settle();
+ assert.match(initiated.ids.get('project-inspection').textContent,/Native inspection result retained/);
+ assert.equal(initiated.calls.includes('inspect_scenario'),false);
+ assert.equal(initiated.calls.includes('list_scenario_vehicles'),false);
 });
 
 test('a host scenario URL fills the launcher without starting a Task or revealing it on the legacy App', async () => {

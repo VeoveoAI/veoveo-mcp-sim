@@ -53,6 +53,8 @@ pub struct SimMcp {
     app_origin: Option<String>,
     #[cfg(feature = "nexus")]
     live: Option<crate::nexus::live::LiveRoutes>,
+    #[cfg(feature = "nexus")]
+    legacy_worker: bool,
 }
 impl SimMcp {
     pub fn new(hub: url::Url, http: reqwest::Client) -> Self {
@@ -62,6 +64,8 @@ impl SimMcp {
             app_origin: None,
             #[cfg(feature = "nexus")]
             live: None,
+            #[cfg(feature = "nexus")]
+            legacy_worker: false,
         }
     }
     pub fn with_app_origin(mut self, origin: Option<String>) -> Self {
@@ -69,8 +73,13 @@ impl SimMcp {
         self
     }
     #[cfg(feature = "nexus")]
-    pub(crate) fn with_live(mut self, live: crate::nexus::live::LiveRoutes) -> Self {
+    pub(crate) fn with_live(
+        mut self,
+        live: crate::nexus::live::LiveRoutes,
+        legacy_worker: bool,
+    ) -> Self {
         self.live = Some(live);
+        self.legacy_worker = legacy_worker;
         self
     }
     #[cfg(feature = "nexus")]
@@ -283,6 +292,8 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 InspectTimelineRequest::TOOL,
                 InspectAssetsRequest::TOOL,
                 RunCall::TOOL,
+                #[cfg(feature = "nexus")]
+                crate::api::vehicle::ScenarioVehiclesRequest::TOOL,
                 #[cfg(feature = "nexus")]
                 crate::nexus::economy::InspectMoves::TOOL,
                 #[cfg(feature = "nexus")]
@@ -540,15 +551,24 @@ mod tests {
             let caller =
                 hosted_sim().granting(permissions.into_iter().map(|permission| permission.name()));
             let listed = caller.rpc("tools/list", json!({})).await;
-            let run = listed["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|tool| tool["name"] == "run");
+            let tools = listed["result"]["tools"].as_array().unwrap();
+            let run = tools.iter().find(|tool| tool["name"] == "run");
             assert_eq!(run.is_some(), sees_run);
             assert_eq!(
                 run.and_then(|tool| tool["_meta"]["ai.veoveo/rhai"]["resourceUri"].as_str()),
                 (sees_run && reads_context).then_some(resource)
+            );
+            let vehicles = tools
+                .iter()
+                .find(|tool| tool["name"] == "list_scenario_vehicles");
+            assert_eq!(
+                vehicles.map(|tool| &tool["_meta"]["ui"]),
+                reads_context
+                    .then(|| json!({
+                        "resourceUri": super::app::URI,
+                        "visibility": ["model", "app"]
+                    }))
+                    .as_ref(),
             );
             let read = caller
                 .rpc("resources/read", json!({ "uri": resource }))

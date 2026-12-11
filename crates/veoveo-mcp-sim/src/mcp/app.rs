@@ -33,13 +33,22 @@ pub(crate) fn source_document() -> String {
             ),
         )
 }
-fn document(nexus_origin: Option<&str>) -> std::io::Result<AppHtml> {
+struct NexusApp {
+    origin: String,
+    can_run: bool,
+    legacy_worker: bool,
+}
+
+fn document(nexus: Option<&NexusApp>) -> std::io::Result<AppHtml> {
     let mut html = source_document();
-    if let Some(origin) = nexus_origin {
+    if let Some(nexus) = nexus {
         // Url::origin serialization contains only the HTTP(S) scheme/authority.
         html = html.replacen(
-            r#"data-nexus-origin="""#,
-            &format!(r#"data-nexus-origin="{origin}""#),
+            r#"data-nexus-origin="" data-nexus-run="false" data-legacy-worker="false""#,
+            &format!(
+                r#"data-nexus-origin="{}" data-nexus-run="{}" data-legacy-worker="{}""#,
+                nexus.origin, nexus.can_run, nexus.legacy_worker
+            ),
             1,
         );
     }
@@ -47,19 +56,23 @@ fn document(nexus_origin: Option<&str>) -> std::io::Result<AppHtml> {
 }
 
 #[cfg(feature = "nexus")]
-fn nexus_origin(
+fn nexus_app(
     domain: &SimMcp,
     context: &rmcp::service::RequestContext<rmcp::RoleServer>,
-) -> Option<String> {
+) -> Option<NexusApp> {
     domain.live().ok()?;
     let identity = veoveo_hub_sdk::hosting::hub_identity(context).ok()?;
     identity
-        .grants(&crate::api::SimPermission::RunsRun.name())
-        .then(|| domain.hub.origin().ascii_serialization())
+        .grants(&crate::api::SimPermission::RunsRead.name())
+        .then(|| NexusApp {
+            origin: domain.hub.origin().ascii_serialization(),
+            can_run: identity.grants(&crate::api::SimPermission::RunsRun.name()),
+            legacy_worker: domain.legacy_worker,
+        })
 }
 
 #[cfg(not(feature = "nexus"))]
-fn nexus_origin(_: &SimMcp, _: &rmcp::service::RequestContext<rmcp::RoleServer>) -> Option<String> {
+fn nexus_app(_: &SimMcp, _: &rmcp::service::RequestContext<rmcp::RoleServer>) -> Option<NexusApp> {
     None
 }
 
@@ -69,8 +82,8 @@ pub fn register(routes: RoutesBuilder<SimMcp>) -> RoutesBuilder<SimMcp> {
         .description("Browse caller-readable project definitions and branches, inspect retained runs and native evidence, and run pinned simulations.")
         .policy(RoutePolicy::permission(crate::api::SimPermission::RunsRead).expect("simulation permission"))
         .reader(|domain: SimMcp, context| async move {
-            let origin = nexus_origin(&domain, &context);
-            document(origin.as_deref()).map_err(|_| rmcp::ErrorData::internal_error("Simulation App is unavailable", None))
+            let nexus = nexus_app(&domain, &context);
+            document(nexus.as_ref()).map_err(|_| rmcp::ErrorData::internal_error("Simulation App is unavailable", None))
         }))
 }
 
@@ -84,12 +97,17 @@ mod tests {
                 .as_str()
                 .contains(r#"data-nexus-origin="""#)
         );
-        let admitted = super::document(Some("https://hub.example")).unwrap();
-        assert!(
-            admitted
-                .as_str()
-                .contains(r#"data-nexus-origin="https://hub.example""#)
-        );
+        for (can_run, legacy_worker) in [(false, false), (true, true)] {
+            let admitted = super::document(Some(&super::NexusApp {
+                origin: "https://hub.example".to_owned(),
+                can_run,
+                legacy_worker,
+            }))
+            .unwrap();
+            assert!(admitted.as_str().contains(&format!(
+                r#"data-nexus-origin="https://hub.example" data-nexus-run="{can_run}" data-legacy-worker="{legacy_worker}""#
+            )));
+        }
         assert!(super::source_document().contains(r#"data-nexus-origin="""#));
     }
 

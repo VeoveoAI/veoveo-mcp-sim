@@ -564,7 +564,20 @@ and the current caller's grants. Changing branches selects a new revision.
 An existing report continues to open its recorded inputs.
 
 For the selected project, the App lists the definitions in its `scenarios/`
-directory. The scenario defines which robot or participants and which stage
+directory. When the selected service supports Nexus, choosing a definition
+shows the selected file and pinned revision. **Inspect vehicles** makes an
+intentional `list_scenario_vehicles` call with its immutable Hub file URL
+through the App bridge. The returned
+entities, model descriptors and effective properties describe the authored
+setup. Selection and URL prefill never evaluate the scenario or start a Task.
+Inspection uses simulation read permission. Prefill and launch require the
+separate run permission. Changing the selected source retires its pending
+inspection and clears previously displayed details. Refused or malformed
+results leave the exact pin and a fresh inspection action available.
+
+Legacy review remains the default on legacy deployments. A service that has
+both runtimes offers an explicit Isaac definition review. The legacy scenario
+defines which robot or participants and which stage
 appear. A training definition using a registered Flat environment shows that
 environment when established by its native binding. The ontology view follows
 the selected mission package to its definitions, laws and strategy. The review
@@ -605,7 +618,8 @@ Project discovery and inspection add no inventory database or authoring tools.
 A pinned definition can also be opened through the existing App route with
 `view=projects`, `repository`, exact `revision` and `scenario` query values. Hub's
 ordinary Apps host forwards this explicit view input. The App makes one normal
-caller-authorized `inspect_scenario` call for that pin, independently of the
+caller-authorized inspection for that pin, using Nexus vehicle inspection on
+a Nexus deployment and `inspect_scenario` otherwise, independently of the
 sender's access. Ordinary run inputs without the explicit Projects marker do
 not trigger this source read. Native inspection tool results reuse their typed
 returned data instead. Duplicate view input for an in-flight link does not start
