@@ -197,4 +197,3 @@ fn boundary_tick(projected: &crate::api::RunTimeline, recording: &Replay) -> Res
     );
     Ok(tick)
 }
-

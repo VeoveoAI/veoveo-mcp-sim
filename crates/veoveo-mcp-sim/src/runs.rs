@@ -907,10 +907,12 @@ pub(crate) async fn read_nexus_recording(
     report: &RunInspection,
     artifacts: &ArtifactClient,
 ) -> anyhow::Result<Vec<u8>> {
-    use anyhow::{Context as _, ensure};
     use crate::api::{Digest, replay::MAX_RECORDING_BYTES};
+    use anyhow::{Context as _, ensure};
 
-    let artifact = report.pose_recording.context("the recording is unavailable")?;
+    let artifact = report
+        .pose_recording
+        .context("the recording is unavailable")?;
     let expected = &report.document["outputs"]["recording"];
     let length = expected["size"]
         .as_u64()

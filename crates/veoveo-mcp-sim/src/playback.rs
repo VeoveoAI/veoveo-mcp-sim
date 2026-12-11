@@ -1,6 +1,5 @@
 //! Native app-origin read-only review and current-caller compressed media ranges.
 mod nexus_web;
-pub(crate) use nexus_web::canonical_nexus_uri;
 use crate::{
     admission::{Reader, digest},
     api::RunInspection,
@@ -14,6 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+pub(crate) use nexus_web::canonical_nexus_uri;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
