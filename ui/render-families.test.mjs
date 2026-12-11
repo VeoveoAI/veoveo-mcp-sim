@@ -2510,3 +2510,31 @@ test('a normal mission failure still opens its report when the run status resour
  assert.equal(app.calls.filter(name=>name==='inspect_run').length,before+1);
  app.sendNotification('ui/resource-teardown',{});
 });
+
+
+test('the recovered report action stays usable after a fresh read-only Task reopen',async()=>{
+ const run='019a5b30-0000-7000-8000-000000000007',other='019a5b30-0000-7000-8000-000000000008';
+ const report='019a5b30-0000-7000-8000-000000000001',point='run-'+'a'.repeat(32)+':0';
+ const app=fixture('motion',{ownOrigin:false,nexusReportId:report,nexusOrigin:'https://hub.example',
+  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}},
+  liveFamily:{statuses:{[run]:{run,state:'failed',report}}},beforeInitialize:[
+   {method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}
+  ]});
+ await settle();
+ const action=app.ids.get('task-report');
+ const reportReads=()=>app.readRequests.filter(call=>call.name==='inspect_run'&&call.args.report===report).length;
+ assert.equal(action.textContent,'Open retained report');
+ assert.equal(action.hidden,false);
+ assert.equal(reportReads(),1);
+ await action.onclick();
+ assert.equal(reportReads(),2);
+ assert.equal(app.ids.get('task-status').textContent,'Failed');
+ const stale=action.onclick;
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',task:other}});
+ await settle();
+ await stale();
+ assert.equal(action.hidden,true);
+ assert.equal(reportReads(),2);
+ assert.equal(app.calls.includes('retry_run_retention'),false);
+ app.sendNotification('ui/resource-teardown',{});
+});

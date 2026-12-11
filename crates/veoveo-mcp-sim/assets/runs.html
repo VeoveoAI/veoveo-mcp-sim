@@ -2311,7 +2311,7 @@ async function openNexusTask(id){
    currentTask={id,run:id,nexus:true,reopened:true};updateNexusLaunch();taskView(value);schedule(value.pollIntervalMs);
   }else{
    taskView(value);
-   if(value.report)await open(value.report);
+   if(value.report)await openTaskReport(value.report,value);
   }
  }catch{
   if(generation===openGeneration&&requestedNexusTask===id){
@@ -2409,18 +2409,18 @@ async function poll(){
   currentTask=null;$('cancel').hidden=true;$('task-parent').hidden=true;updateNexusLaunch();render();
   await listing();
   if(closed||generation!==openGeneration||currentTask)return;
-  let report=task.reopened?value.report:resultReport(value.result);
+  let report=task.reopened?value.report:resultReport(value.result),reportTask=task.reopened?value:null;
   if(task.nexus&&!task.reopened&&value.status==='failed'){
    const failure=value.error?.data;
    const run=task.run??(failure?.taskCode==='simulation_retention_pending'&&uuidPattern.test(failure.details?.run)?failure.details.run:null);
    if(run){
     const status=await readReopenedTask(run).catch(()=>null);
     if(closed||generation!==openGeneration||currentTask)return;
-    if(status?.state==='failed'){taskView(status);report=status.report;}
+    if(status?.state==='failed'){taskView(status);report=status.report;reportTask=status;}
    }
    if(!report&&failure?.taskCode==='mission_failed')report=artifactReportId(failure.details?.report);
   }
-  if(report)await open(report);
+  if(report)await (reportTask?openTaskReport(report,reportTask):open(report));
  }catch(e){
   if(currentTask===task&&task.nexus){clearNexusTask();error('The selected simulation Task is unavailable.');}
   else if(currentTask===task)error(e);
@@ -2437,8 +2437,15 @@ function taskReport(t){
  const run=t?.canRetryRetention===true&&uuidPattern.test(t.taskId)?t.taskId:null;
  button.hidden=!report&&!run;button.disabled=false;
  button.textContent=report?'Open retained report':'Retry report publication';
- button.onclick=report?()=>{if(!closed&&generation===openGeneration)open(report)}:run?()=>retryReportPublication(run,button,generation):null;
+ button.onclick=report?()=>{if(!closed&&generation===openGeneration)return openTaskReport(report,t)}:run?()=>retryReportPublication(run,button,generation):null;
  if(run)retentionStatus('The simulation stopped. You can retry report publication.');
+}
+async function openTaskReport(report,status){
+ const opened=open(report),generation=openGeneration;
+ await opened;
+ if(closed||currentTask||generation!==openGeneration)return false;
+ taskView(status);
+ return true;
 }
 async function retryReportPublication(run,button,generation){
  const action=button.onclick;
@@ -2452,11 +2459,7 @@ async function retryReportPublication(run,button,generation){
  const status=await readReopenedTask(run).catch(()=>null);
  if(!active())return;
  if(status?.state==='failed'&&status.report&&(!reply||artifactReportId(reply.resultUri)===status.report&&reply.metadata?.report===status.report)){
-  const opened=open(status.report),reportGeneration=openGeneration;
-  await opened;
-  if(closed||reportGeneration!==openGeneration)return;
-  taskView(status);
-  retentionStatus('The stopped simulation’s report is retained.');
+  if(await openTaskReport(status.report,status))retentionStatus('The stopped simulation’s report is retained.');
  }else{
   retentionStatus('The report is unavailable. You can check this run again or retry publication.');
   button.disabled=false;
