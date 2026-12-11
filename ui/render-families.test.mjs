@@ -240,7 +240,8 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
       respond(reply);return;
     }
     if(name==='compare_nexus_fork'){
-     if(message.params.arguments.tick!==undefined){respond({isError:true,content:[{text:'the retained comparison is unavailable or not readable'}]});return;}
+     const tick=message.params.arguments.tick;
+     if(tick!==undefined&&tick!==nexusTimeline.comparison.tick){respond({isError:true,content:[{text:'the retained comparison is unavailable or not readable'}]});return;}
      respond({structuredContent:nexusTimeline.comparison,content:[]});return;
     }
     if(name==='list_active_children'){respond({structuredContent:liveFamily.active,content:[]});return;}
@@ -1963,7 +1964,9 @@ const checkedProjectVehicles={scenarioSha256:'cd'.repeat(32),vehicles:[{
  effectiveProperties:[{key:'traction',value:48}]
 }]};
 
-test('the marked-project App inspects vehicles or prefills the exact pinned URL only on demand', async () => {
+test('the form-free marked-project App inspects and runs the exact pinned URL only on demand', async () => {
+ assert.match(html,/<section id="nexus-launch"[^>]*>/);
+ assert.match(html,/<button id="nexus-start" type="button"[^>]*>/);
  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',projectsFixture:true,
    scenarioVehicles:checkedProjectVehicles,deniedDefinition:true,
    beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}}]});
@@ -1983,13 +1986,34 @@ test('the marked-project App inspects vehicles or prefills the exact pinned URL 
  assert.equal(app.ids.get('nexus-url').value,url);
  assert.equal(app.calls.includes('run'),false);
  assert.equal(app.calls.filter(name=>name==='list_scenario_vehicles').length,1);
- const form=app.ids.get('nexus-launch');
- assert.equal(form.hidden,false);
- form.onsubmit({preventDefault(){}});
+ assert.equal(app.ids.get('nexus-launch').hidden,false);
+ await app.ids.get('nexus-start').onclick();
  await settle();
  const launch=app.nativeCalls.find(call=>call.method==='tools/call'&&call.params.name==='run');
  assert.deepEqual(JSON.parse(JSON.stringify(launch.params.arguments)),{scenarioUrl:url});
  assert.equal(app.ids.get('run-view').hidden,false);
+});
+
+test('the hosted URL entry accepts Enter only for an ordinary validated scenario', async () => {
+ const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example'});
+ await settle();
+ const field=app.ids.get('nexus-url'),button=app.ids.get('nexus-start');
+ let prevented=0;
+ const enter=(overrides={})=>field.onkeydown({key:'Enter',preventDefault(){prevented++;},...overrides});
+ for(const value of ['', 'file:///tmp/scenario.rhai', 'https://user:example@host.test/demo.rhai',
+  'https://host.test/demo.rhai#fragment', 'https://']){
+  field.value=value;
+  await button.onclick();
+  assert.match(app.ids.get('error').textContent,/Enter an HTTP\(S\) scenario URL/);
+ }
+ field.value='https://host.test/pinned.rhai';
+ await enter({key:'Tab'});await enter({repeat:true});await enter({isComposing:true});
+ assert.equal(prevented,0);
+ assert.equal(app.calls.includes('run'),false);
+ await enter();
+ assert.equal(prevented,1);
+ const launch=app.nativeCalls.find(call=>call.method==='tools/call'&&call.params.name==='run');
+ assert.deepEqual(JSON.parse(JSON.stringify(launch.params.arguments)),{scenarioUrl:field.value});
 });
 
 test('read-only pinned Projects entry inspects once and cannot prefill or start a run', async () => {
@@ -2010,7 +2034,8 @@ test('read-only pinned Projects entry inspects once and cannot prefill or start 
  app.sendNotification('ui/notifications/tool-input',{arguments:{scenarioUrl:'https://team.example/delivery.rhai'}});
  assert.equal(app.ids.get('nexus-url').value,undefined);
  assert.equal(app.ids.get('nexus-launch').hidden,true);
- app.ids.get('nexus-launch').onsubmit({preventDefault(){}});
+ await app.ids.get('nexus-start').onclick();
+ await app.ids.get('nexus-url').onkeydown({key:'Enter',preventDefault(){}});
  assert.equal(app.calls.includes('run'),false);
 });
 
@@ -2172,7 +2197,7 @@ test('Run again uses only the current report and accepts a fresh explicit URL af
  assert.match(app.ids.get('error').textContent,/fresh scenario URL/);
  const url='https://scenarios.example/expected.rhai';
  app.ids.get('nexus-url').value=url;
- app.ids.get('nexus-launch').onsubmit({preventDefault(){}});
+ await app.ids.get('nexus-url').onkeydown({key:'Enter',preventDefault(){}});
  await settle();
  assert.deepEqual(launched(),[{parentReport:report},{scenarioUrl:url,parentReport:report}]);
  assert.equal(app.ids.get('nexus-rerun-context').hidden,true);
@@ -2201,7 +2226,7 @@ test('Fork starts the ordinary Task at a checked native boundary and preserves i
  assert.deepEqual(launched(),[{parentReport:report,forkPoint:boundary}]);
  const scenarioUrl='https://scenarios.example/same-source.rhai';
  app.ids.get('nexus-url').value=scenarioUrl;
- app.ids.get('nexus-launch').onsubmit({preventDefault(){}});
+ await app.ids.get('nexus-start').onclick();
  await settle();
  assert.deepEqual(launched(),[{parentReport:report,forkPoint:boundary},{scenarioUrl,parentReport:report,forkPoint:boundary}]);
 });
@@ -2263,10 +2288,23 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
   assert.deepEqual(Object.fromEntries(target.searchParams),{recording:id,tick:'18'});
  }
  assert.ok(find('Native move at tick 1'));
- const request=panel.querySelectorAll('form')[0];
- request.querySelector('input').value='1';
- request.onsubmit({preventDefault(){}});
- await settle();
+ assert.equal(panel.querySelector('form'),null);
+ const button=find('Compare tick');
+ assert.equal(button.type,'button');
+ const compareRequests=()=>app.readRequests.filter(call=>call.name==='compare_nexus_fork');
+ const seek=()=>find('Compare tick').parentElement.querySelector('input');
+ for(const invalid of ['', '19', '-1', '1.5']){
+  seek().value=invalid;await button.onclick();
+  assert.match(panel.textContent,/Enter a whole tick from 0 to 18/);
+ }
+ assert.equal(compareRequests().length,1);
+ seek().value='18';
+ await button.onclick();
+ assert.equal(compareRequests().at(-1).args.tick,18);
+ assert.match(panel.textContent,/Shared tick 18 of 18/);
+ seek().value='0';
+ await seek().onkeydown({key:'Enter',preventDefault(){}});
+ assert.equal(compareRequests().at(-1).args.tick,0);
  assert.equal(find('Replay parent at tick 18 ↗'),undefined);
  assert.match(panel.textContent,/the retained comparison is unavailable or not readable/);
  assert.match(panel.textContent,/Timeline/);

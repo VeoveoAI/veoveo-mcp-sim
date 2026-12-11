@@ -1037,12 +1037,12 @@ output {
 <body>
 <main class="shell">
 <header class="app-nav"><span class="brand">Simulation</span><button id="view-runs" aria-pressed="true">Recent runs</button><button id="view-projects" aria-pressed="false">Projects</button><span class="spacer"></span><button id="refresh">Refresh runs</button><button id="library">Artifacts</button></header>
-<form id="nexus-launch" hidden data-nexus-origin="" data-nexus-run="false" data-legacy-worker="false">
+<section id="nexus-launch" aria-label="Launch a Nexus scenario" hidden data-nexus-origin="" data-nexus-run="false" data-legacy-worker="false">
 <label>Scenario URL<input id="nexus-url" type="url" required maxlength="8192" spellcheck="false" autocomplete="off"></label>
-<button id="nexus-start" type="submit" class="primary">Run Nexus scenario</button>
+<button id="nexus-start" type="button" class="primary">Run Nexus scenario</button>
 <span id="nexus-rerun-context" hidden>Rerun the selected report with a fresh URL for the same inputs.</span>
 <button id="nexus-new-run" type="button" hidden>Start an independent run</button>
-</form>
+</section>
 <p id="error" class="error" role="alert"></p>
 <section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="task-parent" type="button" class="link" hidden>Return to parent</button><button id="cancel">Cancel</button></div><p id="task-status"></p><p id="task-native" class="source-note" hidden></p><button id="live-moves" type="button" hidden>Live moves</button><section id="live-moves-panel" hidden></section><button id="earth-live" type="button" class="link" hidden>Follow in Earth</button><p id="retention-status" class="muted" aria-live="polite"></p><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
 <div class="layout" id="run-view">
@@ -1207,6 +1207,15 @@ function resultReport(result){
 }
 /* review-transport:end */
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n}
+function bindInputAction(input,button,action){
+ const activate=()=>{if(!button.disabled)return action();};
+ button.onclick=activate;
+ input.onkeydown=event=>{
+  if(event.key!=='Enter'||event.isComposing||event.repeat)return;
+  event.preventDefault();
+  return activate();
+ };
+}
 function error(e){$('error').textContent=e?.message||String(e)}
 function openLink(url){request('ui/open-link',{url}).catch(error)}
 function link(text,url){const b=node('button',text,'link');b.onclick=()=>openLink(url);return b}
@@ -1903,15 +1912,19 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick){
      ||!Number.isSafeInteger(side.lastTick)||side.lastTick<shared||!Array.isArray(side.deliveries)))
    throw Error('The comparison does not match these retained runs.');
   panel.replaceChildren(node('h2','Parent and child'),node('p',`Shared tick ${sample} of ${shared} · fork at tick ${origin.tick}`));
-  const form=node('form'),label=node('label','Shared tick '),seek=node('input'),load=node('button','Compare tick');
-  seek.type='number';seek.min=0;seek.max=shared;seek.step=1;seek.required=true;seek.value=sample;
-  form.onsubmit=event=>{
-   event.preventDefault();
+  const controls=node('div'),label=node('label','Shared tick '),seek=node('input'),load=node('button','Compare tick');
+  const invalid=node('p',undefined,'error');invalid.setAttribute('role','alert');
+  invalid.hidden=true;load.type='button';
+  seek.type='number';seek.min=0;seek.max=shared;seek.step=1;seek.required=true;seek.value=String(sample);
+  bindInputAction(seek,load,()=>{
    const requested=Number(seek.value);
-   if(seek.value!==''&&Number.isSafeInteger(requested)&&requested>=0&&requested<=shared)
-    loadNexusComparison(value,parent,origin,button,panel,requested);
-  };
-  label.append(seek);form.append(label,load);panel.append(form);
+   if(!seek.value.trim()||!Number.isSafeInteger(requested)||requested<0||requested>shared){
+    invalid.textContent=`Enter a whole tick from 0 to ${shared}.`;invalid.hidden=false;return;
+   }
+   load.disabled=true;
+   return loadNexusComparison(value,parent,origin,button,panel,requested);
+  });
+  label.append(seek);controls.append(label,load,invalid);panel.append(controls);
   const pair=node('div',undefined,'comparison-grid');
   for(const [name,side] of sides){
    const section=node('section');section.append(node('h3',name),node('p',`Final tick ${side.lastTick}`));
@@ -2707,8 +2720,7 @@ function projectBrowser() {
 const projects = fullReview ? null : projectBrowser();
 $('nexus-launch').hidden=!nexusCanRun||!!fullReview;
 $('nexus-new-run').onclick=()=>setNexusParent(null);
-$('nexus-launch').onsubmit=event=>{
- event.preventDefault();
+bindInputAction($('nexus-url'),$('nexus-start'),()=>{
  if(!nexusCanRun||fullReview)return;
  const url=scenarioUrl($('nexus-url').value);
  if(!url){error('Enter an HTTP(S) scenario URL without credentials or a fragment.');return;}
@@ -2716,8 +2728,8 @@ $('nexus-launch').onsubmit=event=>{
  if(nexusParentReport)input.parentReport=nexusParentReport;
  if(nexusForkPoint)input.forkPoint=nexusForkPoint;
  if(nexusForkMove)input.forkMove=nexusForkMove;
- requestedProjects=false;projects.mode(false);runAgain(input);
-};
+ requestedProjects=false;projects.mode(false);return runAgain(input);
+});
 if(fullReview){canonicalReviewTrial();$('view-projects').hidden=true;$('view-runs').hidden=true;}
 $('cancel').onclick=()=>cancelAndRetain(currentTask);
 $('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(false,!selected);$('more').onclick=()=>listing(true,!selected);$('open').onclick=()=>selectReport($('report-id').value.trim());$('report-id').onkeydown=e=>{if(e.key==='Enter')selectReport($('report-id').value.trim())};$('library').onclick=()=>openLink('/apps/artifact/library');

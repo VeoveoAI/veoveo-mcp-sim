@@ -811,15 +811,17 @@ Task-based `run` is linked to the same App for an explicit Run again action.
 Only Tasks started by that open App are polled or cancelled there. Historical
 report Task IDs are provenance, not App-owned operational handles.
 
-The selected Nexus-capable serving instance shows a scenario URL form when
+The selected Nexus-capable serving instance shows a scenario URL entry when
 the App request is also granted `sim.runs.run`. The App validates the same
 ordinary HTTP(S) URL shape as the scenario reader and passes only `scenarioUrl`
-to the existing Task. The Task still rechecks the caller and authorizes every
-source; opening or filling the form does not read or execute the script. A
-marked Lore project's selected pinned path offers an explicit “Use with
-Nexus” action that fills the same form with the ordinary immutable Hub file
-URL. The action does not infer backend from the file extension or require a
-legacy inspection or controller. Host `scenarioUrl` input may fill the form
+to the existing Task. The Hub App frame allows scripts and disables native
+form submission. The Run button and Enter in the labeled URL input invoke the
+same App action through the SDK bridge. The Task still rechecks the caller and
+authorizes every source. Opening or filling the URL field does not read or
+execute the script. A marked Lore project's selected pinned path offers an
+explicit “Use with Nexus” action that fills the same field with the ordinary
+immutable Hub file URL. The action does not infer backend from the file extension or require a
+legacy inspection or controller. Host `scenarioUrl` input may fill the field
 but never starts a Task. The existing project browsing and legacy actions
 keep their own admission.
 
@@ -2282,7 +2284,7 @@ same deployment. Sim compares that Task's admitted input digests to the
 selected report before using its URL. The URL stays in the existing Task
 request and is never returned to the App. A caller who holds only the
 report, whose Task has expired, or whose original source has moved or
-become unreadable can submit a fresh `scenarioUrl` in the same form.
+become unreadable can enter a fresh `scenarioUrl` in the same field.
 Sim independently re-reads the report as the caller, binds the exact
 report Artifact and digest, and checks the original scenario digest before
 executing setup. The admitted model and setup-data digests must all match
@@ -2368,8 +2370,10 @@ both pose recordings as the current caller. It verifies the recorded fork
 position and matching physical prefix before comparing sampled trajectories.
 The retained parent binding must agree with the platform's native Artifact
 provenance edge on the child report.
-The shared tick stops at the earlier recording's end. Each side also shows
-its own final and delivery ticks. For articulated vehicles the trajectory
+The shared tick stops at the earlier recording's end. The Compare tick button
+and Enter in the labeled tick input request the same comparison through the
+App bridge, after validating a whole tick within the shared window. Each side
+also shows its own final and delivery ticks. For articulated vehicles the trajectory
 uses the actual delivery link; other vehicles use their measured root poses.
 The comparison opens the existing Earth viewer held at the same shared tick
 for each geographic recording, or offers the ordinary authorized pose file
