@@ -132,7 +132,7 @@ nominal tick rate independently of viewer playback and camera controls.
 
 Two Nexus jobs can advance independently under the default per-process limit.
 Each has its own physics state, guests, observations, inbox, native Task
-cancellation and Axionomy history. The legacy worker has a separate gate.
+cancellation and Axionomy history.
 
 ### Pose recording and replay
 
@@ -818,8 +818,8 @@ execute the script. A marked Lore project's selected pinned path offers an
 explicit “Use with Nexus” action that fills the same field with the ordinary
 immutable Hub file URL. The action does not infer backend from the file extension or require a
 legacy inspection or controller. Host `scenarioUrl` input may fill the field
-but never starts a Task. The existing project browsing and legacy actions
-keep their own admission.
+but never starts a Task. Project browsing and historical inspection retain
+their caller-authorized read paths.
 
 The current App-owned Nexus Task links to Earth using the run UUID in its
 authorized live observation resource. A retained Nexus report shows its
