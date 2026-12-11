@@ -15,7 +15,7 @@ use serde::Serialize;
 pub(super) enum Solver {
     Background(Box<PhysicalWorld>),
     Browser {
-        session: Session,
+        session: Box<Session>,
         verifier: Verifier,
     },
 }
@@ -49,7 +49,14 @@ impl Solver {
             vehicles: modules,
         })?;
         let evidence = verifier.accept(session.measured(0)?, 0)?;
-        Ok((Self::Browser { session, verifier }, layout, evidence))
+        Ok((
+            Self::Browser {
+                session: Box::new(session),
+                verifier,
+            },
+            layout,
+            evidence,
+        ))
     }
 
     pub(super) fn submit(&mut self, tick: u32, controls: &[Control]) -> Result<()> {
@@ -91,7 +98,7 @@ impl Solver {
     pub(super) fn into_browser(self, controls: &[Control]) -> Option<Session> {
         if let Self::Browser { mut session, .. } = self {
             let _ = session.send(&ServerMessage::Retaining { controls });
-            Some(session)
+            Some(*session)
         } else {
             None
         }

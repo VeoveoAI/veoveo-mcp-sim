@@ -88,7 +88,7 @@ impl GroundAssembly {
             .append_transform(&Pose::from_translation(position));
     }
 
-    pub(crate) fn spawn_evidence(
+    pub(super) fn spawn_evidence(
         mut self,
         position: Vector,
         heading: f32,
