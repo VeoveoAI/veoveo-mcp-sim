@@ -1,6 +1,6 @@
-# Simulation mission component
+# Simulation server
 
-The `bevy-nexus` branch runs finite simulations as caller-authorized `sim__run`
+Sim runs finite Bevy and Nexus simulations as caller-authorized `sim__run`
 Tasks. A Rhai scenario names independently built Rust vehicle modules by URL.
 Bevy owns the fixed simulation schedule, Nexus solves vehicle motion and Axionomy
 records an exchange at each measured delivery. Artifact retains the poses, exact
@@ -24,10 +24,11 @@ VEOVEO_SIM_MISSION_SOURCE=../bioma-sim-inspection/missions/visit-stations cargo 
 Observation fixtures are synthetic: passing them proves native package compilation,
 economic transitions, validation and fencing, not locomotion, USD contact behavior,
 process confinement, caller authorization or a deployed Veoveo mission. The `server`
-feature exposes the native hosted `sim__run` Task. The `contract` feature exposes
-typed calls without the server or engine; the default `engine` feature holds local
-native semantics. The private
-worker protocol is the typed contract in
+feature exposes the native hosted `sim__run` Task. A deployment with the separate
+Isaac Lab worker installed can still serve legacy project and controller missions
+by starting the server without `--nexus-only`. The `contract` feature exposes
+typed calls without the server or engine. The default `engine` feature holds local
+native semantics. The legacy worker protocol is the typed contract in
 [`contract.rs`](crates/veoveo-mcp-sim/src/contract.rs). Captured steps are exact counts;
 the acceptance gates and timing belong to the bound physical task/controller.
 

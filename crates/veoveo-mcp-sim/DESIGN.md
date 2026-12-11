@@ -1,7 +1,7 @@
-# Simulation mission adapter
+# Simulation server
 
-The `veoveo-mcp-sim` component runs one finite, caller-admitted mission. Its first
-semantic contract is Go2 visiting A, B and dock in that order. Native Axionomy
+The `veoveo-mcp-sim` component runs finite, caller-admitted simulations. The legacy
+Isaac Lab inspection mission visits A, B and dock in that order. Native Axionomy
 source compilation, Rhai proposals, economic application and live-ref CAS own
 mission state. The adapter keeps no second authoritative mission state machine.
 
@@ -19,14 +19,16 @@ External Bioma package fixtures use an explicit test feature.
 
 ## Bevy and Nexus delivery runs
 
-The selectable `bevy-nexus` branch serves the same `sim` service and
+Bevy and Nexus implement delivery runs in the `sim` service through the
 `sim__run` Task entry point. Factory startup builds the checkout with
-`--locked --features scoped-skills` and runs the server with `--nexus-only`. It uses a
-Linux NVIDIA Vulkan adapter through WebGPU. The branch image installs Rust
-1.100.0, `cargo-gpu` 0.10.0 and the Rust-GPU compiler for its pinned Nexus
+`--locked --features scoped-skills` and runs the server with `--nexus-only`.
+The Linux Factory uses an NVIDIA Vulkan adapter through WebGPU. Its image installs
+Rust 1.100.0, `cargo-gpu` 0.10.0 and the Rust-GPU compiler for its pinned Nexus
 shader crate. The server can start without the physics adapter. It requests
-an adapter when a Task starts a world. A legacy request on this branch
-receives an unsupported-backend error. A delivery run names an ordinary HTTP(S)
+an adapter when a Task starts a world. The `--nexus-only` launch mode returns
+an unsupported-backend error for legacy requests. A deployment that starts
+without that flag and installs the separate Isaac Lab worker can serve the
+legacy mission path. A delivery run names an ordinary HTTP(S)
 `scenarioUrl`. Rust reads the bounded Rhai scenario and resolves its relative
 vehicle URL against the scenario response's final URL. The run needs no
 particular repository or package layout. A Hub URL can traverse Lore's
