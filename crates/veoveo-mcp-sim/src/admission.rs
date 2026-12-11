@@ -1,4 +1,5 @@
 //! Exact caller-bound source materialization, using the Hub's native Lore read API.
+pub use crate::source_path::safe_relative;
 use crate::{
     api::{Digest, RepositoryId, Revision, RunRequest},
     contract::*,
@@ -3119,22 +3120,6 @@ pub fn digest(bytes: &[u8]) -> Digest {
     hex::encode(Sha256::digest(bytes))
         .try_into()
         .expect("SHA-256 emits canonical hex")
-}
-
-pub fn safe_relative(text: &str) -> Result<&Path> {
-    let path = Path::new(text);
-    ensure!(
-        !text.is_empty()
-            && !text.contains(['\\', '\0', '\n', '\r'])
-            && text
-                .split('/')
-                .all(|part| !part.is_empty() && part != "." && part != "..")
-            && path
-                .components()
-                .all(|component| matches!(component, Component::Normal(_))),
-        "source path is not a canonical safe relative path"
-    );
-    Ok(path)
 }
 
 pub async fn verify_files(

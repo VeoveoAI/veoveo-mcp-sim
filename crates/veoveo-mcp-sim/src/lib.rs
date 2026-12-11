@@ -59,6 +59,8 @@ mod retention;
 pub mod runs;
 #[cfg(feature = "server")]
 pub mod server;
+#[cfg(feature = "nexus-kernel")]
+mod source_path;
 #[cfg(feature = "server")]
 pub mod work;
 

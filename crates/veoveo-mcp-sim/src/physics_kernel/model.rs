@@ -217,7 +217,7 @@ fn check_metadata(descriptor: &ModelDescriptor, module: &Module) -> Result<()> {
                             && url.path().ends_with("/SKILL.md")
                     }),
                 ModelSkillReference::Relative { path } => {
-                    crate::admission::safe_relative(path).is_ok()
+                    crate::source_path::safe_relative(path).is_ok()
                         && path
                             .strip_suffix("/SKILL.md")
                             .and_then(|parent| parent.rsplit('/').next())

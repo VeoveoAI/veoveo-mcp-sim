@@ -201,10 +201,10 @@ impl Verifier {
 }
 
 fn pose(sample: PartTransform) -> Pose {
-    Pose {
-        translation: sample.translation_m.into(),
-        rotation: nexus3d::rbd::math::Rotation::from_array(sample.rotation_xyzw),
-    }
+    Pose::from_parts(
+        Vec3::from_array(sample.translation_m),
+        nexus3d::rbd::math::Rotation::from_array(sample.rotation_xyzw),
+    )
 }
 
 fn measured(
