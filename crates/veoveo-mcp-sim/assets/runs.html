@@ -1088,6 +1088,15 @@ function earthApp(kind,id,tick){
 function nexusRecordingLink(value,target='earth',tick){
  const id=value?.poseRecording;
  if(value?.document?.backend!=='nexus'||typeof id!=='string'||!uuidPattern.test(id))return null;
+ if(target==='3d'){
+  if(!uuidPattern.test(value.report)||typeof value.reviewUri!=='string')return null;
+  try{
+   const url=new URL(value.reviewUri);
+   if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.pathname!=='/review/'+value.report+'/3d')return null;
+   if(tick!==undefined){if(!Number.isInteger(tick)||tick<0||tick>4294967295)return null;url.searchParams.set('tick',tick)}
+   return url.href;
+  }catch{return null}
+ }
  return target==='artifact'?'/view/artifact/'+id+'/':earthApp('recording',id,tick);
 }
 function nexusTick(history){
@@ -1887,18 +1896,21 @@ function renderNexus(value){
   root.append(node('p','A pose recording is not available to this account.','muted'));return;
  }
  const actions=node('div',undefined,'actions');
- for(const [label,target] of [['Replay in Earth','earth'],['Open pose recording','artifact']]){
-  const button=node('button',label,target==='earth'?'primary':undefined);
+ for(const [label,target] of [['Replay in 3D','3d'],['Replay in Earth','earth'],['Open pose recording','artifact']]){
+  if(!nexusRecordingLink(value,target))continue;
+  const button=node('button',label,target==='3d'?'primary':undefined);
   button.onclick=async()=>{
    const generation=openGeneration;
    const history=activeHistory?.report===value.report?activeHistory:null;
+   if(target==='3d'&&history?.nexusPending)return;
    const query=history?.query,point=history?.nexusSelectedPoint;
    const tick=nexusTick(history);
    button.disabled=true;
    try{
     const fresh=await tool('inspect_run',{report:value.report});
     if(generation!==openGeneration||selected?.report!==value.report)return;
-    if(target==='earth'&&history&&(activeHistory!==history||history.query!==query||history.nexusSelectedPoint!==point))return;
+    const liveHistory=activeHistory?.report===value.report?activeHistory:null;
+    if(target!=='artifact'&&(liveHistory!==history||history?.query!==query||history?.nexusSelectedPoint!==point))return;
     if(fresh.report!==value.report)throw Error('The report read belongs to another selection.');
     const url=nexusRecordingLink(fresh,target,tick);
     if(!url){selected=fresh;render();return;}
@@ -1908,7 +1920,7 @@ function renderNexus(value){
   };
   actions.append(button);
  }
- root.append(actions,node('p','Earth replays geographic runs. For a local metre-space run, open the pose recording and download it for the Sim desktop viewer.','muted'));
+ root.append(actions);
 }
 async function loadNexusComparison(value,parent,origin,button,panel,tick){
  const generation=openGeneration;

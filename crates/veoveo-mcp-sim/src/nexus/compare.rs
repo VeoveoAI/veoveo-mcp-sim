@@ -108,8 +108,8 @@ pub(crate) async fn compare(
     let source = |report: &RunInspection| report.pose_recording.ok_or_else(unavailable);
     let (parent_recording, child_recording) = (source(&original)?, source(&child)?);
     let (original_bytes, child_bytes) = tokio::try_join!(
-        fork::read_recording(&original, parent_recording, artifacts),
-        fork::read_recording(&child, child_recording, artifacts),
+        crate::runs::read_nexus_recording(&original, artifacts),
+        crate::runs::read_nexus_recording(&child, artifacts),
     )
     .map_err(|_| unavailable())?;
     let (native_parent, native_child) = tokio::join!(

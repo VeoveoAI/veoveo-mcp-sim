@@ -1,10 +1,9 @@
 //! Revalidate a retained native point and its physical prefix as the caller.
 use super::{InputDigests, economy::AppliedMove, ledger::Delivery, physics::AuthoredReroute};
 use crate::{
-    admission::digest,
     api::{
         Digest, RunInspection,
-        replay::{MAX_RECORDING_BYTES, MAX_ROUTE_ANCESTORS, Replay, route_run},
+        replay::{MAX_ROUTE_ANCESTORS, Replay, route_run},
     },
     history::{nexus::project_nexus, producer_revision, snapshot_bytes, snapshot_member},
 };
@@ -12,8 +11,7 @@ use anyhow::{Context, Result, ensure};
 use axionomy_store::Point;
 use axionomy_studio_api::PointId;
 use serde::Deserialize;
-use std::{collections::BTreeSet, time::Duration};
-use tokio::io::AsyncReadExt as _;
+use std::collections::BTreeSet;
 use veoveo_mcp_artifact::client::ArtifactClient;
 use veoveo_types::TaskId;
 
@@ -66,16 +64,13 @@ pub(super) async fn read(
         .map_err(|_| anyhow::anyhow!("the parent snapshot binding is unavailable"))?;
     let producer = producer_revision(&report.document)
         .map_err(|_| anyhow::anyhow!("the parent snapshot producer is unavailable"))?;
-    let id = report
-        .pose_recording
-        .context("the parent recording is unavailable")?;
     let (snapshot, bytes) = tokio::try_join!(
         async {
             snapshot_bytes(snapshot_id, &hash, artifacts)
                 .await
                 .map_err(|_| anyhow::anyhow!("the retained parent snapshot is unavailable"))
         },
-        read_recording(report, id, artifacts),
+        crate::runs::read_nexus_recording(report, artifacts),
     )?;
     let report = report.clone();
     tokio::task::spawn_blocking(move || -> Result<_> {
@@ -203,40 +198,3 @@ fn boundary_tick(projected: &crate::api::RunTimeline, recording: &Replay) -> Res
     Ok(tick)
 }
 
-pub(super) async fn read_recording(
-    report: &RunInspection,
-    artifact: veoveo_mcp_artifact::contract::ArtifactId,
-    artifacts: &ArtifactClient,
-) -> Result<Vec<u8>> {
-    let expected = &report.document["outputs"]["recording"];
-    let length = expected["size"]
-        .as_u64()
-        .filter(|size| (1..=MAX_RECORDING_BYTES as u64).contains(size))
-        .context("invalid retained recording size")?;
-    let hash: Digest = serde_json::from_value(expected["sha256"].clone())?;
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let download = artifacts
-            .download(artifact)
-            .await
-            .map_err(|_| anyhow::anyhow!("the parent recording is unavailable"))?;
-        ensure!(
-            download.length.is_none_or(|reported| reported == length),
-            "the retained recording length disagrees"
-        );
-        let mut bytes = Vec::new();
-        download
-            .body
-            .into_reader()
-            .take(length + 1)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|_| anyhow::anyhow!("the retained recording bytes are unavailable"))?;
-        ensure!(
-            bytes.len() as u64 == length && digest(&bytes) == hash,
-            "the retained recording bytes disagree"
-        );
-        Ok(bytes)
-    })
-    .await
-    .context("reading the retained recording timed out")?
-}

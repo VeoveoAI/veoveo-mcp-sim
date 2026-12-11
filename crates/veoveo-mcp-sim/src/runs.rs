@@ -903,6 +903,47 @@ fn inspect_nexus_report(document: &Value, task: &str) -> Result<Option<ArtifactI
         .map_err(|_| invalid())
 }
 
+pub(crate) async fn read_nexus_recording(
+    report: &RunInspection,
+    artifacts: &ArtifactClient,
+) -> anyhow::Result<Vec<u8>> {
+    use anyhow::{Context as _, ensure};
+    use crate::api::{Digest, replay::MAX_RECORDING_BYTES};
+
+    let artifact = report.pose_recording.context("the recording is unavailable")?;
+    let expected = &report.document["outputs"]["recording"];
+    let length = expected["size"]
+        .as_u64()
+        .filter(|size| (1..=MAX_RECORDING_BYTES as u64).contains(size))
+        .context("invalid retained recording size")?;
+    let hash: Digest = serde_json::from_value(expected["sha256"].clone())?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let download = artifacts
+            .download(artifact)
+            .await
+            .map_err(|_| anyhow::anyhow!("the recording is unavailable"))?;
+        ensure!(
+            download.length.is_none_or(|reported| reported == length),
+            "the retained recording length disagrees"
+        );
+        let mut bytes = Vec::new();
+        download
+            .body
+            .into_reader()
+            .take(length + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| anyhow::anyhow!("the retained recording bytes are unavailable"))?;
+        ensure!(
+            bytes.len() as u64 == length && crate::admission::digest(&bytes) == hash,
+            "the retained recording bytes disagree"
+        );
+        Ok(bytes)
+    })
+    .await
+    .context("reading the retained recording timed out")?
+}
+
 /// Defaults in a saved report are established by its own admitted identity, never
 /// by the current release's authored default or by a current branch tip.
 pub(crate) fn recorded_scenario_path(document: &Value) -> Option<&str> {

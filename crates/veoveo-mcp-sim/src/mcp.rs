@@ -127,7 +127,9 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move {
                 let mut report = crate::runs::inspect(request, context).await?;
-                if report.replay_arguments.is_some() {
+                if report.pose_recording.is_some() {
+                    report.review_uri = crate::playback::canonical_nexus_uri(domain.app_origin.as_deref(), report.report);
+                } else if report.replay_arguments.is_some() {
                     report.review_uri = crate::playback::canonical_uri(domain.app_origin.as_deref(), report.report);
                 }
                 Ok::<_, veoveo_hub_sdk::hosting::ToolError>(report)

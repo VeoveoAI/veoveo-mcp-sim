@@ -63,7 +63,7 @@ test('report without authorized pose recording still displays measured delivery 
   app.renderNexus(hidden);
   assert.equal(app.nexusRecordingLink(hidden, 'artifact'), null);
   assert.equal(root.children.flatMap(item => item.children).some(item =>
-    ['Replay in Earth', 'Open pose recording'].includes(item.text)), false);
+    ['Replay in 3D', 'Replay in Earth', 'Open pose recording'].includes(item.text)), false);
   const deliveries = root.children.find(item => item.tag === 'ul');
   assert.deepEqual(deliveries.children.map(item => item.text), ['rover delivered at tick 299', 'cart delivered at tick 551']);
 });
@@ -94,6 +94,41 @@ test('replay checks inspect_run again and only opens its same selected current p
   assert.deepEqual(JSON.parse(JSON.stringify(calls.slice(-2))), [
     ['inspect_run', { report }], ['ui/open-link', { url: `/view/artifact/${recording}/` }],
   ]);
+});
+
+test('primary 3D replay uses the current bound App-origin link and actual native tick including zero', async () => {
+  const root = dashboard(), opened = [], reads = [];
+  const reviewUri = `https://sim.apps.example/review/${report}/3d`;
+  const point = `run-${'ab'.repeat(16)}:1`, initial = `run-${'ab'.repeat(16)}:0`;
+  const visible = { ...run, poseRecording: recording, reviewUri };
+  const history = { report, query: 1, nexusSelectedPoint: initial,
+    data: { ancestors: [initial, point], nexusDeliveries: [{ point, tick: 309 }] } };
+  let finish, current = visible;
+  const app = vm.createContext({ URL, URLSearchParams, ...timeline, activeHistory: history, fullReview: false,
+    $: () => root, human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}`,
+    node: (tag, text, style) => ({ ...node(tag, text), style }), selected: visible, openGeneration: 1,
+    render: () => app.renderNexus(app.selected), request: async (_, args) => opened.push(args.url),
+    tool: (...args) => { reads.push(args); return new Promise(resolve => { finish = () => resolve(current); }); },
+  });
+  vm.runInContext(logic + renderer, app);
+  const action = () => root.children.flatMap(item => item.children).find(child => child.text === 'Replay in 3D');
+  app.renderNexus(visible);
+  assert.equal(action().style, 'primary');
+  let click = action().onclick(); finish(); await click;
+  assert.deepEqual(opened, [`${reviewUri}?tick=0`]);
+  history.nexusSelectedPoint = point;
+  click = action().onclick(); finish(); await click;
+  assert.equal(opened.at(-1), `${reviewUri}?tick=309`);
+  click = action().onclick(); history.nexusSelectedPoint = initial; finish(); await click;
+  assert.equal(opened.length, 2);
+  history.nexusPending = true;
+  await action().onclick();
+  assert.equal(reads.length, 3);
+  history.nexusPending = false; current = { ...visible, reviewUri: `${reviewUri}?alternate=1` };
+  click = action().onclick(); finish(); await click;
+  assert.equal(opened.length, 2);
+  assert.equal(app.nexusRecordingLink({ ...visible, reviewUri: reviewUri.replace(report, recording) }, '3d', 309), null);
+  assert.equal(app.nexusRecordingLink({ ...visible, reviewUri: reviewUri.replace('https://', 'http://') }, '3d', 309), null);
 });
 
 test('same-title retained reruns and forks have distinct actions, and only a current fork can select its parent point', async () => {

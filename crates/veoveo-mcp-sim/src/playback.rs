@@ -1,4 +1,6 @@
 //! Native app-origin read-only review and current-caller compressed media ranges.
+mod nexus_web;
+pub(crate) use nexus_web::canonical_nexus_uri;
 use crate::{
     admission::{Reader, digest},
     api::RunInspection,
@@ -36,6 +38,7 @@ pub(crate) fn routes(hub: url::Url, http: reqwest::Client) -> Router {
         .route("/review/{report}", get(review))
         .route("/review/{report}/video", get(video))
         .route("/review/{report}/assets", get(selected_assets))
+        .merge(nexus_web::routes())
         .with_state(Service { hub, http })
 }
 #[derive(Default, Deserialize)]

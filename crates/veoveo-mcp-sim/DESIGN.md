@@ -147,7 +147,10 @@ A completed Nexus Task exposes its `poseRecording` Artifact ID in the
 existing result and its members. `inspect_run` validates the containing
 report as the caller and supplies the recording ID when its independent
 Artifact read is admitted. A Nexus inspection describes the retained run
-and has no pinned executable replay URL. The viewer replays the poses.
+and exposes its authenticated browser review when the recording is readable.
+The viewer replays poses in local metres without running physics or loading
+terrain. It uses the recorded chassis or articulated collider geometry,
+measured orientations, applied routes and delivery ticks.
 
 The optional `nexus-replay` Bevy desktop program opens the caller's downloaded
 recording in local metres. It can also follow the active run using the person's
@@ -823,15 +826,31 @@ their caller-authorized read paths.
 
 The current App-owned Nexus Task links to Earth using the run UUID in its
 authorized live observation resource. A retained Nexus report shows its
-actual mission outcome, final tick and delivery entity/tick facts. A replay
-action rechecks the selected report through `inspect_run` and takes the
-recording ID only from the current caller-authorized `poseRecording`.
-The Earth action uses normal cross-App navigation. The pose recording action
-opens the authenticated Hub Artifact item root, where Artifact resolves its
-own stored filename and checks the caller again. This makes a local metre-space
-recording accessible for the desktop viewer. These links carry no storage
-signatures. The legacy player and Timeline retain their existing report
-contract.
+actual mission outcome, final tick and delivery entity/tick facts. **Replay in
+3D** rechecks the selected report through `inspect_run` and opens its exact
+server-issued `/review/{report}/3d` link on Sim's authenticated App origin.
+The viewer opens held at the measured tick of the selected native point,
+including tick zero. An unmapped point has no physical tick. If there is no
+mapped selection, the viewer opens at the initial state. Pending or changed
+selection cannot apply an older navigation response.
+
+The browser page and its same-origin recording request require the current
+caller's Sim App access and independent report and recording admissions.
+The recording request checks its byte length, digest, original run, clock and
+typed Replay format before returning the original bounded JSON bytes with
+`private, no-store`. A selected tick is admitted only inside the measured
+range. The viewer does not read the native snapshot, require a map provider or
+receive a signed storage URL. Its WebGL2 canvas supports perspective orbit,
+zoom, reset, play, hold, exact seek and delivery selection. It renders the
+recording's local axes with a metric grid and distinguishes the vehicles and
+their destinations. A client without WebGL2 sees an explicit unavailable
+state. The same native TimelineTree and its independently authorized snapshot
+remain available if recording access is refused.
+
+**Replay in Earth** is a separate geographic action using normal cross-App
+navigation. The pose recording action opens the authenticated Hub Artifact
+item root, where Artifact resolves its stored filename and checks the caller
+again. The legacy player and Timeline retain their existing report contract.
 
 Discovery reads Artifact's native caller-authorized JSON-media-type collection
 (newest Artifact IDs first) with its own opaque continuation cursor, then selects
