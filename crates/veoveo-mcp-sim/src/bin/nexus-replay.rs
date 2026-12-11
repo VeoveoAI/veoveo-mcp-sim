@@ -53,7 +53,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .insert_resource(Display::live(initial))
             .add_systems(PreUpdate, read_observations);
     };
-    app.add_plugins(ReplayScene { canvas_hud: true }).run();
+    app.add_plugins(ReplayScene {
+        canvas_hud: true,
+        deferred_display: false,
+    })
+    .run();
     Ok(())
 }
 

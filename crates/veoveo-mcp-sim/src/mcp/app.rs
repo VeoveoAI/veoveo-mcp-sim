@@ -36,6 +36,7 @@ pub(crate) fn source_document() -> String {
 struct NexusApp {
     origin: String,
     can_run: bool,
+    app_origin: Option<String>,
 }
 
 fn document(nexus: Option<&NexusApp>) -> std::io::Result<AppHtml> {
@@ -50,6 +51,13 @@ fn document(nexus: Option<&NexusApp>) -> std::io::Result<AppHtml> {
             ),
             1,
         );
+        if let Some(origin) = &nexus.app_origin {
+            html = html.replacen(
+                r#"data-nexus-app-origin="""#,
+                &format!(r#"data-nexus-app-origin="{origin}""#),
+                1,
+            );
+        }
     }
     AppHtml::new(html)
 }
@@ -64,6 +72,11 @@ fn nexus_app(
         .then(|| NexusApp {
             origin: domain.hub.origin().ascii_serialization(),
             can_run: identity.grants(&crate::api::SimPermission::RunsRun.name()),
+            app_origin: domain
+                .app_origin
+                .as_deref()
+                .and_then(|origin| url::Url::parse(origin).ok())
+                .map(|url| url.origin().ascii_serialization()),
         })
 }
 
@@ -92,6 +105,7 @@ mod tests {
             let admitted = super::document(Some(&super::NexusApp {
                 origin: "https://hub.example".to_owned(),
                 can_run,
+                app_origin: None,
             }))
             .unwrap();
             assert!(admitted.as_str().contains(&format!(

@@ -536,9 +536,15 @@ mod tests {
                         .keys()
                         .map(String::as_str)
                         .collect::<std::collections::BTreeSet<_>>(),
-                    ["scenarioUrl", "parentReport", "forkPoint", "forkMove"]
-                        .into_iter()
-                        .collect()
+                    [
+                        "scenarioUrl",
+                        "parentReport",
+                        "forkPoint",
+                        "forkMove",
+                        "execution"
+                    ]
+                    .into_iter()
+                    .collect()
                 );
             }
 

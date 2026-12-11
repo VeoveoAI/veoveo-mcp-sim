@@ -67,14 +67,7 @@ impl GroundAssembly {
         }
     }
 
-    pub fn spawn(
-        mut self,
-        state: &mut NexusState,
-        bindings: &AssemblyBindings,
-        group_index: u32,
-        position: Vector,
-        heading: f32,
-    ) -> Result<SpawnedAssembly> {
+    fn place(&mut self, position: Vector, heading: f32) {
         // Package +X forward, +Y left, +Z up. Apply one proper rigid
         // rotation to every body; local joint and collider frames stay authored.
         let basis = Matrix::from_cols(-Vector::Z, -Vector::X, Vector::Y);
@@ -93,6 +86,59 @@ impl GroundAssembly {
         let position = position + Vector::Y * (0.025 - bottom);
         self.robot
             .append_transform(&Pose::from_translation(position));
+    }
+
+    pub(crate) fn spawn_evidence(
+        mut self,
+        position: Vector,
+        heading: f32,
+    ) -> super::measurements::Spawn {
+        self.place(position, heading);
+        let part_index = |name: &str| {
+            self.description
+                .parts
+                .iter()
+                .position(|part| part.link == name)
+                .expect("admitted assembly link")
+        };
+        let mut parts = vec![None; self.description.parts.len()];
+        for link in &self.robot.links {
+            let name = &self.link_names[link.urdf_link_index];
+            parts[part_index(name)] = Some(transform(link.body.position()));
+        }
+        let parts = parts
+            .into_iter()
+            .map(|pose| pose.expect("admitted spawn pose"))
+            .collect::<Vec<_>>();
+        let root_part = part_index(&self.description.root_link);
+        let joints = self
+            .robot
+            .joints
+            .iter()
+            .map(|joint| super::measurements::JointAnchor {
+                parent: part_index(&self.link_names[joint.link1]),
+                child: part_index(&self.link_names[joint.link2]),
+                from: joint.joint.local_frame1.translation,
+                to: joint.joint.local_frame2.translation,
+            })
+            .collect();
+        super::measurements::Spawn {
+            root: parts[root_part],
+            root_part: Some(root_part),
+            parts,
+            joints,
+        }
+    }
+
+    pub fn spawn(
+        mut self,
+        state: &mut NexusState,
+        bindings: &AssemblyBindings,
+        group_index: u32,
+        position: Vector,
+        heading: f32,
+    ) -> Result<SpawnedAssembly> {
+        self.place(position, heading);
         let group = Group::from_bits_retain(1 << group_index);
         let mut handles = BTreeMap::new();
         let mut shapes = BTreeMap::new();

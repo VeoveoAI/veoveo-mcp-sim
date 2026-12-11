@@ -1,8 +1,8 @@
 //! Runs the Nexus backend under the same durable Task and Artifact entry points.
-use super::{InputDigests, fork, physics, verify};
+use super::{InputDigests, browser, fork, physics, verify};
 use crate::{
     admission::digest,
-    api::RunCall,
+    api::{RunCall, RunExecution},
     relationships::{self, ParentRun},
     retention::{self, Access, ArtifactUpload},
     work::{ExecutionUnavailable, Work},
@@ -66,8 +66,17 @@ fn stopped_report_matches(
         && retention::stopped(report)
         && report["invocationId"] == json!(task.as_uuid())
         && report["inputDigests"] == serde_json::to_value(&nexus.input)?
+        && execution(report)? == nexus.request.execution
         && report["parentReport"] == serde_json::to_value(&nexus.parent_report)?
         && report["forkOrigin"] == serde_json::to_value(&nexus.fork)?)
+}
+
+pub(super) fn execution(report: &serde_json::Value) -> Result<RunExecution> {
+    report
+        .get("execution")
+        .map_or(Ok(RunExecution::Background), |placement| {
+            Ok(serde_json::from_value(placement.clone())?)
+        })
 }
 
 pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition> {
@@ -84,6 +93,34 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         "the admitted native fork point differs"
     );
     let task = ctx.task_id();
+    let execution = nexus.request.execution;
+    let mut browser_lease = None;
+    let mut browser_connection = None;
+    if execution == RunExecution::Browser {
+        let kernel = work
+            .browser_kernel
+            .clone()
+            .context("browser execution is unavailable on this service")?;
+        let mut lease = work.live.start_at(task, execution)?;
+        let wait = lease
+            .browser
+            .take()
+            .context("missing browser attachment slot")?;
+        let socket = tokio::select! {
+            result = tokio::time::timeout(browser::ATTACH_TIMEOUT, wait) => match result {
+                Ok(Ok(socket)) => socket,
+                _ => return Ok(TaskTransition::Failed(TaskFailure::new(
+                    "browser_attachment_timeout", "The executing browser did not connect in time",
+                ))),
+            },
+            () = ctx.cancelled() => {
+                ctx.checkpoint().await?;
+                return Ok(TaskTransition::Cancelled);
+            }
+        };
+        browser_lease = Some(lease);
+        browser_connection = Some((socket, kernel));
+    }
     let caller = ctx.client()?;
     let client = ArtifactClient::new(caller.clone(), work.http.clone());
     let verified = tokio::select! {
@@ -97,12 +134,16 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         }
     };
 
-    let permit = loop {
-        ctx.checkpoint().await?;
-        tokio::select! {
-            permit = work.nexus_gpu.clone().acquire_owned() => break permit.map_err(|_| ExecutionUnavailable)?,
-            () = tokio::time::sleep(Duration::from_millis(250)) => {},
-        }
+    let permit = if execution == RunExecution::Background {
+        Some(loop {
+            ctx.checkpoint().await?;
+            tokio::select! {
+                permit = work.nexus_gpu.clone().acquire_owned() => break permit.map_err(|_| ExecutionUnavailable)?,
+                () = tokio::time::sleep(Duration::from_millis(250)) => {},
+            }
+        })
+    } else {
+        None
     };
     relationships::reauthorize(nexus.parent_report.as_ref(), &client).await?;
     let parent_evidence = if let Some(binding) = &nexus.fork {
@@ -123,6 +164,10 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         anyhow::ensure!(
             report.sha256 == parent.sha256,
             relationships::ParentUnavailable
+        );
+        anyhow::ensure!(
+            binding.tick == 0 || self::execution(&report.document)? == execution,
+            "a stepped fork needs the parent's execution location; use Run again to choose another location"
         );
         let evidence = fork::read(&report, binding.parent_task, &binding.point, &client).await?;
         anyhow::ensure!(
@@ -168,15 +213,28 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         let live = work.live.clone();
         let starting_move = nexus.request.fork_move.clone();
         tokio::task::spawn_blocking(move || {
-            let lease = live.start(task)?;
-            physics::run_with_parent(
+            let lease = match browser_lease {
+                Some(lease) => lease,
+                None => live.start(task)?,
+            };
+            let browser = browser_connection
+                .map(|(socket, kernel)| {
+                    let mut session = browser::Session::new(task, socket, stop.clone());
+                    let compatibility = session.compatibility(&kernel)?;
+                    Ok::<_, anyhow::Error>((session, compatibility))
+                })
+                .transpose()?;
+            physics::run_at(
                 verified,
                 task,
                 &store_path,
                 &stop,
                 Some(lease),
-                parent_evidence,
-                starting_move,
+                physics::Start {
+                    parent: parent_evidence,
+                    starting_move,
+                    browser,
+                },
             )
         })
         .await
@@ -190,8 +248,10 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     let mut outcome = "infrastructure_failed";
     let mut infrastructure_error = None;
     let mut continuation_id = None;
+    let mut executing_page = None;
     match result {
-        Ok(recording) => {
+        Ok((recording, browser)) => {
+            executing_page = browser;
             continuation_id = recording.continuation_id.clone();
             let bytes = serde_json::to_vec(&recording)?;
             anyhow::ensure!(
@@ -220,7 +280,13 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         }
         Err(error) => {
             tracing::warn!(%error, "Nexus simulation failed");
-            infrastructure_error = Some("Nexus physical execution failed");
+            infrastructure_error = Some(if error.is::<physics::BackgroundGpuUnavailable>() {
+                "Background WebGPU device unavailable"
+            } else if execution == RunExecution::Browser {
+                "Browser physical execution failed"
+            } else {
+                "Nexus physical execution failed"
+            });
         }
     }
     let mut report = json!({
@@ -228,6 +294,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         "taskId":task,
         "invocationId":task.as_uuid(),
         "backend":"nexus",
+        "execution":execution,
         "executables":{"axionomyRevision":crate::facts::AXIONOMY_REVISION},
         "nexusStopped":true,
         "executionGateClosed":false,
@@ -285,6 +352,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         }
         Err(error) => return Err(error),
     };
+    drop(executing_page);
     if retained.incomplete || outcome != "completed" {
         let mut failure = TaskFailure::new(
             "mission_failed",

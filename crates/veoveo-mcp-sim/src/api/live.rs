@@ -71,6 +71,10 @@ pub struct RunStatus {
     pub moves: bool,
     pub can_apply: bool,
     pub report: Option<ArtifactId>,
+    #[serde(default)]
+    pub execution: super::RunExecution,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility_id: Option<super::Digest>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_retry_retention: bool,
 }

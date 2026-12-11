@@ -2,6 +2,10 @@
 
 fn main() {}
 
+#[cfg(all(target_arch = "wasm32", feature = "browser-physics"))]
+#[path = "nexus-replay-web/execute.rs"]
+mod execution;
+
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use bevy::prelude::*;
@@ -36,29 +40,48 @@ mod browser {
     #[wasm_bindgen]
     pub fn start_replay(bytes: &[u8], tick: u32) -> Result<(), JsError> {
         let display = Display::recording(Replay::read(bytes)?, tick)?;
+        begin_canvas()?;
+        App::new()
+            .add_plugins(DefaultPlugins.set(canvas_window()))
+            .insert_resource(display)
+            .add_plugins(ReplayScene {
+                canvas_hud: false,
+                deferred_display: false,
+            })
+            .add_systems(Update, canvas_systems())
+            .run();
+        Ok(())
+    }
+
+    pub(super) fn begin_canvas() -> Result<(), JsError> {
         if CANVAS.with_borrow_mut(|canvas| std::mem::replace(&mut canvas.started, true)) {
             return Err(JsError::new("A replay is already running"));
         }
-        App::new()
-            .add_plugins(DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    canvas: Some("#view".into()),
-                    fit_canvas_to_parent: true,
-                    ..default()
-                }),
-                ..default()
-            }))
-            .insert_resource(display)
-            .add_plugins(ReplayScene { canvas_hud: false })
-            .add_systems(
-                Update,
-                (
-                    apply_controls.before(ReplayFrame),
-                    read_status.after(ReplayFrame),
-                ),
-            )
-            .run();
         Ok(())
+    }
+
+    pub(super) fn canvas_window() -> WindowPlugin {
+        WindowPlugin {
+            primary_window: Some(Window {
+                canvas: Some("#view".into()),
+                fit_canvas_to_parent: true,
+                ..default()
+            }),
+            ..default()
+        }
+    }
+
+    pub(super) fn canvas_systems()
+    -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
+        (
+            apply_controls
+                .before(ReplayFrame)
+                .run_if(resource_exists::<Display>),
+            read_status
+                .after(ReplayFrame)
+                .run_if(resource_exists::<Display>),
+        )
+            .into_configs()
     }
 
     #[wasm_bindgen]

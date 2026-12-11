@@ -32,6 +32,13 @@ the person. Any preflight inspection uses the caller's existing read grants.
 {"scenarioUrl":"https://example.com/scenarios/delivery.rhai"}
 ```
 
+Choose **This browser** or **Background server** in the signed Sim App when
+starting, rerunning or forking a run. Keep the executor page open for browser
+runs. Background runs keep going if you close the page. Tools that omit
+`execution` use the background server. A fork after the initial point must
+use a compatible execution location and GPU profile. Use **Run again** to
+start from tick zero on another device.
+
 Use the returned Hub Task handle as `taskId` for `tasks/get` and `tasks/cancel`.
 Keep it separate from the native run UUID in the observation URI and its
 `run` field. Sim domain tools and Earth live viewing use the native UUID.

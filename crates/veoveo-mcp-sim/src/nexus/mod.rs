@@ -1,4 +1,5 @@
 //! Caller-authorized Nexus scenarios and per-vehicle WebAssembly.
+pub(crate) mod browser;
 pub(crate) mod compare;
 pub(crate) mod economy;
 pub(crate) mod family;
@@ -235,6 +236,7 @@ struct Loaded {
     rovers: Vec<vehicle::Vehicle>,
     digests: InputDigests,
     economics: Option<economy::Authored>,
+    browser_inputs: Vec<browser::VehicleModule>,
 }
 
 struct Prepared {
@@ -243,6 +245,7 @@ struct Prepared {
     models: Vec<model::Compiled>,
     digests: InputDigests,
     economics: Option<economy::Authored>,
+    browser_inputs: Vec<browser::VehicleModule>,
 }
 
 #[derive(Clone)]
@@ -349,7 +352,7 @@ async fn setup(
             },
             move |relative| {
                 models.read(relative.as_str(), vehicle::MAX_MODULE_BYTES, |source| {
-                    Ok(model::compile(source)?.info)
+                    Ok(model::compile(&source)?.info)
                 })
             },
         );
@@ -389,11 +392,13 @@ async fn setup(
     .await?
 }
 
-async fn compiled(reader: &fetch::Reader, url: url::Url) -> Result<model::Compiled> {
+async fn compiled(reader: &fetch::Reader, url: url::Url) -> Result<(model::Compiled, Vec<u8>)> {
     let source = reader.get(url, vehicle::MAX_MODULE_BYTES).await?;
-    tokio::task::spawn_blocking(move || model::compile(source))
-        .await?
-        .map_err(|_| anyhow::anyhow!("vehicle module failed descriptor and WebAssembly validation"))
+    tokio::task::spawn_blocking(move || {
+        Ok::<_, anyhow::Error>((model::compile(&source)?, source.bytes))
+    })
+    .await?
+    .map_err(|_| anyhow::anyhow!("vehicle module failed descriptor and WebAssembly validation"))
 }
 
 async fn load(
@@ -434,15 +439,24 @@ async fn load(
         None
     };
     let mut models = Vec::with_capacity(scenario.vehicles.len());
+    let mut browser_inputs = Vec::new();
     let mut vehicle_digests = Vec::with_capacity(scenario.vehicles.len());
     for input in &scenario.vehicles {
         let url = urls
             .base
             .join(&input.vehicle_url)
             .map_err(|_| anyhow::anyhow!("invalid vehicle URL"))?;
-        let model = compiled(&urls.reader, url).await?;
+        let (model, module) = compiled(&urls.reader, url).await?;
         vehicle_digests.push(model.info.sha256.clone());
-        model::effective(&model.info.descriptor, &input.properties)?;
+        let properties = model::effective(&model.info.descriptor, &input.properties)?;
+        if request.execution == crate::api::RunExecution::Browser {
+            browser_inputs.push(browser::VehicleModule::new(
+                input.physical_config(),
+                module,
+                model.info.sha256.clone(),
+                properties,
+            ));
+        }
         models.push(model);
     }
     let part_count = models
@@ -469,6 +483,7 @@ async fn load(
         models,
         digests,
         economics,
+        browser_inputs,
     })
 }
 
@@ -479,7 +494,7 @@ pub(crate) async fn inspect_model(
 ) -> Result<VehicleModel> {
     let url = url::Url::parse(model_url).map_err(|_| anyhow::anyhow!("invalid vehicle URL"))?;
     let reader = fetch::Reader::new(hub, caller)?;
-    Ok(compiled(&reader, url).await?.info)
+    Ok(compiled(&reader, url).await?.0.info)
 }
 
 pub(crate) async fn list_models(
@@ -499,7 +514,7 @@ pub(crate) async fn list_models(
             .base
             .join(&input.vehicle_url)
             .map_err(|_| anyhow::anyhow!("invalid vehicle URL"))?;
-        let model = compiled(&urls.reader, url).await?.info;
+        let model = compiled(&urls.reader, url).await?.0.info;
         let effective_properties = model::effective(&model.descriptor, &input.properties)?;
         vehicles.push(ScenarioVehicle {
             entity: input.entity,
@@ -565,7 +580,15 @@ where
                 }
             }
             let fork = match request.fork_point.as_deref() {
-                Some(point) => Some(fork::read(&report, run, point, &artifacts).await?),
+                Some(point) => {
+                    let evidence = fork::read(&report, run, point, &artifacts).await?;
+                    ensure!(
+                        evidence.binding.tick == 0
+                            || task::execution(&report.document)? == request.execution,
+                        "a stepped fork needs the parent's execution location; use Run again to choose another location"
+                    );
+                    Some(evidence)
+                }
                 None => None,
             };
             Some((
@@ -663,6 +686,7 @@ where
             hub,
             caller,
             &RunCall {
+                execution: crate::api::RunExecution::Background,
                 scenario_url: Some(scenario_url),
                 parent_report: Some(input.report),
                 fork_point: Some(point),
@@ -709,6 +733,7 @@ pub(crate) fn same_fork_move(original: &serde_json::Value, retry: &serde_json::V
     };
     original.request.fork_move.is_some()
         && original.request.fork_move == retry.request.fork_move
+        && original.request.execution == retry.request.execution
         && original.request.parent_report == retry.request.parent_report
         && original.request.fork_point == retry.request.fork_point
         && original.parent_report == retry.parent_report
@@ -728,6 +753,7 @@ async fn verify(
         models,
         digests,
         economics,
+        browser_inputs,
     } = load(hub, caller, input, Some(admitted)).await?;
     tokio::task::spawn_blocking(move || {
         let rovers = models
@@ -744,6 +770,7 @@ async fn verify(
             rovers,
             digests,
             economics,
+            browser_inputs,
         })
     })
     .await?
@@ -854,6 +881,7 @@ mod rerun_tests {
         let stored = Admitted {
             nexus: AdmittedNexus {
                 request: RunCall {
+                    execution: crate::api::RunExecution::Background,
                     scenario_url: Some("https://scenario.example/original.rhai".into()),
                     parent_report: None,
                     fork_point: None,
@@ -1016,6 +1044,7 @@ mod gpu_integration {
             StaticBearer::new("unused"),
         );
         let request = RunCall {
+            execution: crate::api::RunExecution::Background,
             scenario_url: Some(format!("{origin}/delivery.rhai")),
             parent_report: None,
             fork_point: None,
@@ -1041,6 +1070,7 @@ mod gpu_integration {
         let directory = tempfile::tempdir().unwrap();
         let run = async |name: &str| {
             let request = RunCall {
+                execution: crate::api::RunExecution::Background,
                 scenario_url: Some(format!("{origin}/{name}.rhai")),
                 parent_report: None,
                 fork_point: None,
@@ -1282,6 +1312,7 @@ mod gpu_integration {
         let directory = tempfile::tempdir().unwrap();
         let run = async |name: &str| {
             let request = RunCall {
+                execution: crate::api::RunExecution::Background,
                 scenario_url: Some(format!("{origin}/{name}.rhai")),
                 parent_report: None,
                 fork_point: None,
@@ -1368,12 +1399,14 @@ mod gpu_integration {
         directory: &std::path::Path,
     ) {
         let request = RunCall {
+            execution: crate::api::RunExecution::Background,
             scenario_url: Some(format!("{origin}/long.rhai")),
             parent_report: None,
             fork_point: None,
             fork_move: None,
         };
         let scripted = RunCall {
+            execution: crate::api::RunExecution::Background,
             scenario_url: Some(format!("{origin}/scripted.rhai")),
             parent_report: None,
             fork_point: None,

@@ -2,11 +2,12 @@
 use super::economy::{AppliedMove, ApplyMove, InspectForkMoves, InspectMoves, MoveList};
 use super::{family, task};
 use crate::{
-    api::{SimPermission, live::*},
+    api::{RunExecution, SimPermission, live::*},
     retention::{self, Access, ArtifactUpload, AuthorityUnavailable},
     work::RUN,
 };
 use axionomy_store::Point;
+use axum::extract::ws::WebSocket;
 use rmcp::{ErrorData, RoleServer, service::RequestContext};
 use std::{
     collections::{BTreeMap, VecDeque, btree_map::Entry},
@@ -43,7 +44,10 @@ pub(crate) struct LiveRuns {
 struct ActiveRun {
     commands: mpsc::Sender<Inbox>,
     window: Arc<Mutex<Window>>,
+    browser: Option<BrowserClaim>,
 }
+
+type BrowserClaim = Arc<Mutex<Option<oneshot::Sender<WebSocket>>>>;
 
 #[derive(Default)]
 struct Window {
@@ -52,6 +56,7 @@ struct Window {
     anchor: Option<GeographicAnchor>,
     routes: Vec<ObservedRoute>,
     native: Option<NativeObservation>,
+    compatibility_id: Option<crate::api::Digest>,
 }
 
 #[derive(Clone, Copy)]
@@ -87,26 +92,70 @@ pub(super) struct RunLease {
     run: TaskId,
     window: Arc<Mutex<Window>>,
     pub commands: mpsc::Receiver<Inbox>,
+    pub browser: Option<oneshot::Receiver<WebSocket>>,
 }
 
 impl LiveRuns {
     pub(super) fn start(self: &Arc<Self>, run: TaskId) -> anyhow::Result<RunLease> {
+        self.start_at(run, RunExecution::Background)
+    }
+
+    pub(super) fn start_at(
+        self: &Arc<Self>,
+        run: TaskId,
+        execution: RunExecution,
+    ) -> anyhow::Result<RunLease> {
         let mut active = self.active.lock().expect("live runs");
         let Entry::Vacant(entry) = active.entry(run) else {
             anyhow::bail!("this simulation Task already has a running world");
         };
         let (send, commands) = mpsc::channel(INBOX);
         let window = Arc::new(Mutex::new(Window::default()));
+        let (claimed, browser) = if execution == RunExecution::Browser {
+            let (send, receive) = oneshot::channel();
+            (Some(Arc::new(Mutex::new(Some(send)))), Some(receive))
+        } else {
+            (None, None)
+        };
         entry.insert(ActiveRun {
             commands: send,
             window: window.clone(),
+            browser: claimed,
         });
         Ok(RunLease {
             runs: self.clone(),
             run,
             window,
             commands,
+            browser,
         })
+    }
+
+    pub(super) fn claim_browser(&self, run: TaskId) -> Option<oneshot::Sender<WebSocket>> {
+        self.active(run)?
+            .browser?
+            .lock()
+            .expect("browser claim")
+            .take()
+    }
+
+    pub(super) fn browser_waiting(&self, run: TaskId) -> bool {
+        self.active(run)
+            .and_then(|active| active.browser)
+            .is_some_and(|claim| claim.lock().expect("browser claim").is_some())
+    }
+
+    pub(crate) fn compatibility(&self, run: TaskId) -> Option<crate::api::Digest> {
+        self.active(run)?
+            .window
+            .lock()
+            .expect("live observation window")
+            .compatibility_id
+            .clone()
+    }
+
+    pub(crate) fn is_active(&self, run: TaskId) -> bool {
+        self.active(run).is_some()
     }
 
     pub(super) fn watch_completion(self: &Arc<Self>, ctx: &TaskContext, limit: Duration) {
@@ -207,6 +256,13 @@ impl LiveRuns {
 }
 
 impl RunLease {
+    pub(super) fn bind_compatibility(&self, digest: Option<crate::api::Digest>) {
+        self.window
+            .lock()
+            .expect("live observation window")
+            .compatibility_id = digest;
+    }
+
     pub(super) fn publish(
         &self,
         anchor: Option<GeographicAnchor>,
@@ -288,6 +344,48 @@ impl LiveRoutes {
         }
     }
 
+    pub(crate) async fn browser_task(
+        &self,
+        identity: &veoveo_hub_sdk::HubInternalIdentity,
+        run: TaskId,
+    ) -> Result<TaskSnapshot, ErrorData> {
+        if !identity.grants(&SimPermission::RunsRun.name()) {
+            return Err(refused("the browser executor is unavailable"));
+        }
+        let task = owned_run(&self.runtime, &task_owner(identity)?, run).await?;
+        if super::browser::placement(&task) != Some(RunExecution::Browser) {
+            return Err(refused("the browser executor is unavailable"));
+        }
+        Ok(task)
+    }
+
+    pub(super) fn claim_browser(&self, run: TaskId) -> Option<oneshot::Sender<WebSocket>> {
+        self.runs.claim_browser(run)
+    }
+
+    pub(crate) async fn browser_status(
+        &self,
+        task: &TaskSnapshot,
+        artifacts: &ArtifactClient,
+    ) -> serde_json::Value {
+        let run = task.task_id;
+        let mut compatibility = self.runs.compatibility(run);
+        let mut report = None;
+        if let Some(candidate) = retained_report(task)
+            && let Some(readable) = readable_report(candidate, run, artifacts).await
+        {
+            compatibility = serde_json::from_value(
+                readable.document["executables"]["nexusContinuation"].clone(),
+            )
+            .ok();
+            report = Some(candidate);
+        }
+        serde_json::json!({"run":run,"execution":"browser","terminal":task.is_terminal(),
+            "waiting":task.status == TaskStatus::Running && self.runs.browser_waiting(run),
+            "retainedReport":report,"compatibilityId":compatibility,
+            "state":task.status})
+    }
+
     async fn authorize_run(
         &self,
         run: TaskId,
@@ -317,6 +415,9 @@ impl LiveRoutes {
         let mut can_retry_retention = false;
         let mut observations = None;
         let mut current = None;
+        let execution = super::browser::placement(&task)
+            .ok_or_else(|| refused("invalid execution location"))?;
+        let mut compatibility_id = self.runs.compatibility(run);
         if task.is_terminal() {
             let mut candidate = retained_report(&task);
             if candidate.is_none() {
@@ -332,9 +433,13 @@ impl LiveRoutes {
             }
             if let Some(candidate) = candidate {
                 let artifacts = ArtifactClient::new(context.client()?, http);
-                report = readable_report(candidate, run, &artifacts)
-                    .await
-                    .map(|report| report.report);
+                if let Some(readable) = readable_report(candidate, run, &artifacts).await {
+                    compatibility_id = serde_json::from_value(
+                        readable.document["executables"]["nexusContinuation"].clone(),
+                    )
+                    .ok();
+                    report = Some(readable.report);
+                }
             }
         } else {
             observations = Some(
@@ -358,6 +463,8 @@ impl LiveRoutes {
             moves,
             can_apply,
             report,
+            execution,
+            compatibility_id,
             can_retry_retention,
         })
     }
@@ -615,6 +722,23 @@ impl ResourceSubscriptions for LiveRoutes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_named_browser_run_offers_one_attachment() {
+        let runs = Arc::new(LiveRuns::default());
+        let native = TaskId::new();
+        let browser = TaskId::new();
+        let _native_lease = runs.start(native).unwrap();
+        let lease = runs.start_at(browser, RunExecution::Browser).unwrap();
+        assert!(runs.claim_browser(native).is_none());
+        assert!(runs.claim_browser(TaskId::new()).is_none());
+        assert!(runs.browser_waiting(browser));
+        let claim = runs.claim_browser(browser).unwrap();
+        assert!(!runs.browser_waiting(browser));
+        assert!(runs.claim_browser(browser).is_none());
+        drop(lease);
+        assert!(claim.is_closed());
+    }
 
     #[tokio::test]
     async fn duplicate_start_preserves_the_original_run_and_end_resolves_queued_callers() {

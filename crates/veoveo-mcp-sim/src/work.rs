@@ -26,10 +26,20 @@ pub struct Work {
     pub wall_timeout: Duration,
     pub root: PathBuf,
     pub nexus_gpu: Arc<Semaphore>,
+    pub(crate) browser_kernel: Option<crate::api::Digest>,
+    pub(crate) app_origin: Option<String>,
     pub(crate) live: Arc<crate::nexus::live::LiveRuns>,
 }
 
 impl Work {
+    pub(crate) fn browser_url(&self, run: TaskId) -> Option<String> {
+        self.browser_kernel.as_ref()?;
+        Some(format!(
+            "{}/execute/{run}",
+            self.app_origin.as_deref()?.trim_end_matches('/')
+        ))
+    }
+
     pub async fn run(self: Arc<Self>, ctx: TaskContext) -> Result<TaskTransition> {
         ensure!(ctx.task().task_type == RUN, "unknown simulation Task type");
         ensure!(

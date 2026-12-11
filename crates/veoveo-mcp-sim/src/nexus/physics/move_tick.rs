@@ -78,10 +78,9 @@ impl Simulation {
         }
         let engine = self.ledger.engine().map_err(|_| unavailable())?;
         let rovers = self
-            .physics
             .vehicles
             .iter()
-            .map(|vehicle| super::super::ledger::account(&vehicle.rover.entity))
+            .map(|vehicle| super::super::ledger::account(&vehicle.layout.entity))
             .collect::<Result<Vec<_>>>()
             .map_err(|_| unavailable())?;
         let effect = authored
@@ -97,8 +96,9 @@ impl Simulation {
         let effect = match effect {
             Some(route) => {
                 if self.caller_reroutes == REROUTES_PER_SOURCE
-                    || !self.physics.vehicles.iter().any(|vehicle| {
-                        vehicle.rover.entity == route.entity && vehicle.delivered_tick.is_none()
+                    || !self.vehicles.iter().any(|vehicle| {
+                        vehicle.layout.entity == route.entity
+                            && vehicle.layout.delivered_tick.is_none()
                     })
                 {
                     return Err(refused(

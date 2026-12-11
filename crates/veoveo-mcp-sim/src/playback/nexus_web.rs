@@ -6,7 +6,7 @@ use axum::{
     Extension, Router,
     body::Bytes,
     extract::{Path, Query, State, rejection::QueryRejection},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -25,13 +25,21 @@ const STYLES: &str = include_str!("../../assets/nexus-replay.css");
 const SCRIPT: &str = include_str!("../../assets/nexus-replay.js");
 const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'";
 
-pub(super) struct ViewerBuild {
+pub(crate) struct ViewerBuild {
     id: String,
     glue: Bytes,
     wasm: Bytes,
+    gzip_glue: Option<Bytes>,
+    gzip_wasm: Option<Bytes>,
 }
 
 impl ViewerBuild {
+    pub(super) fn kernel_digest(&self) -> crate::api::Digest {
+        hex::encode(Sha256::digest(&self.wasm))
+            .try_into()
+            .expect("SHA-256")
+    }
+
     pub(super) fn read(directory: &std::path::Path) -> Result<Self> {
         fn read(directory: &std::path::Path, name: &str, limit: u64) -> Result<Bytes> {
             let mut bytes = Vec::new();
@@ -47,6 +55,17 @@ impl ViewerBuild {
         }
         let glue = read(directory, "nexus_replay.js", 1024 * 1024)?;
         let wasm = read(directory, "nexus_replay_bg.wasm", 96 * 1024 * 1024)?;
+        let gzip = |name, limit| -> Result<Option<Bytes>> {
+            if !directory.join(name).try_exists()? {
+                return Ok(None);
+            }
+            let bytes = read(directory, name, limit)?;
+            ensure!(
+                bytes.starts_with(b"\x1f\x8b"),
+                "invalid compressed viewer asset"
+            );
+            Ok(Some(bytes))
+        };
         ensure!(
             wasm.starts_with(b"\0asm\x01\0\0\0"),
             "Sim viewer asset is not a Wasm module"
@@ -66,20 +85,56 @@ impl ViewerBuild {
             id: hex::encode(digest.finalize()),
             glue,
             wasm,
+            gzip_glue: gzip("nexus_replay.js.gz", 1024 * 1024)?,
+            gzip_wasm: gzip("nexus_replay_bg.wasm.gz", 96 * 1024 * 1024)?,
         })
     }
 
-    fn asset(&self, build: &str, file: &str) -> Response {
+    fn asset(&self, build: &str, file: &str, accepts_gzip: bool) -> Response {
         if build != self.id {
             return StatusCode::NOT_FOUND.into_response();
         }
-        match file {
-            "viewer.css" => private_bytes("text/css; charset=utf-8", STYLES),
-            "viewer.js" => private_bytes("text/javascript; charset=utf-8", SCRIPT),
-            "nexus_replay.js" => private_bytes("text/javascript; charset=utf-8", self.glue.clone()),
-            "nexus_replay_bg.wasm" => private_bytes("application/wasm", self.wasm.clone()),
-            _ => StatusCode::NOT_FOUND.into_response(),
+        let (mime, bytes, compressed) = match file {
+            "viewer.css" => (
+                "text/css; charset=utf-8",
+                Bytes::from_static(STYLES.as_bytes()),
+                None,
+            ),
+            "viewer.js" => (
+                "text/javascript; charset=utf-8",
+                Bytes::from_static(SCRIPT.as_bytes()),
+                None,
+            ),
+            "nexus_replay.js" => (
+                "text/javascript; charset=utf-8",
+                self.glue.clone(),
+                self.gzip_glue.as_ref(),
+            ),
+            "nexus_replay_bg.wasm" => (
+                "application/wasm",
+                self.wasm.clone(),
+                self.gzip_wasm.as_ref(),
+            ),
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        };
+        let use_gzip = compressed.filter(|_| accepts_gzip);
+        let mut response = (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, no-cache"),
+                (header::VARY, "Accept-Encoding"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            use_gzip.cloned().unwrap_or(bytes),
+        )
+            .into_response();
+        if use_gzip.is_some() {
+            response.headers_mut().insert(
+                header::CONTENT_ENCODING,
+                header::HeaderValue::from_static("gzip"),
+            );
         }
+        response
     }
 }
 
@@ -88,6 +143,8 @@ pub(super) fn routes() -> Router<Service> {
         .route("/review/{report}/3d", get(page))
         .route("/review/{report}/3d/recording", get(recording))
         .route("/review/replay/{build}/{file}", get(asset))
+        .route("/execute/{run}", get(execute))
+        .route("/execute/{run}/status", get(execution_status))
 }
 
 pub(crate) fn canonical_nexus_uri(origin: Option<&str>, report: ArtifactId) -> Option<String> {
@@ -204,14 +261,100 @@ async fn recording(
     }
 }
 
+async fn execute(
+    State(service): State<Service>,
+    Path(id): Path<String>,
+    Extension(identity): Extension<HubInternalIdentity>,
+) -> Response {
+    let (Ok(run), Some(build)) = (TaskId::parse(&id), service.replay) else {
+        return refused();
+    };
+    if service.live.browser_task(&identity, run).await.is_err() {
+        return refused();
+    }
+    let mut task_url = service.hub.clone();
+    task_url.set_path("/apps/sim/runs");
+    task_url.set_query(None);
+    task_url
+        .query_pairs_mut()
+        .append_pair("view", "runs")
+        .append_pair("task", &run.to_string());
+    let mut app = service.hub.clone();
+    app.set_path("/apps/sim/runs");
+    app.set_query(None);
+    let page = PAGE
+        .replace("__BUILD__", &build.id)
+        .replace("__TASK_URL__", &safe_attribute(task_url.as_str()))
+        .replace("__APP_URL__", &safe_attribute(app.as_str()));
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::CONTENT_SECURITY_POLICY, CSP),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        page,
+    )
+        .into_response()
+}
+
+async fn execution_status(
+    State(service): State<Service>,
+    Path(id): Path<String>,
+    Extension(identity): Extension<HubInternalIdentity>,
+    Extension(bearer): Extension<ForwardedBearer>,
+    Extension(calls): Extension<ServerCalls>,
+) -> Response {
+    let (Ok(run), Ok(artifacts)) = (
+        TaskId::parse(&id),
+        client(&calls, &identity, &bearer, &service.http),
+    ) else {
+        return refused();
+    };
+    let Ok(task) = service.live.browser_task(&identity, run).await else {
+        return refused();
+    };
+    let status = service.live.browser_status(&task, &artifacts).await;
+    private_bytes("application/json", axum::Json(status))
+}
+
+fn safe_attribute(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 async fn asset(
     State(service): State<Service>,
     Path((build, file)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
     match service.replay {
-        Some(viewer) => viewer.asset(&build, &file),
+        Some(viewer) => viewer.asset(&build, &file, accepts_gzip(&headers)),
         None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|field| field.split(','))
+        .any(|value| {
+            let mut parts = value.split(';');
+            parts
+                .next()
+                .is_some_and(|part| part.trim().eq_ignore_ascii_case("gzip"))
+                && parts.all(|part| {
+                    part.trim()
+                        .strip_prefix("q=")
+                        .and_then(|q| q.parse::<f32>().ok())
+                        .is_some_and(|q| q > 0.0 && q <= 1.0)
+                })
+        })
 }
 
 fn private_bytes(content_type: &'static str, body: impl IntoResponse) -> Response {
@@ -303,21 +446,29 @@ mod tests {
         std::fs::write(directory.path().join("nexus_replay.js"), b"export {};").unwrap();
         let wasm = directory.path().join("nexus_replay_bg.wasm");
         std::fs::write(&wasm, b"\0asm\x01\0\0\0").unwrap();
+        std::fs::write(
+            directory.path().join("nexus_replay_bg.wasm.gz"),
+            b"\x1f\x8b",
+        )
+        .unwrap();
         let build = ViewerBuild::read(directory.path()).unwrap();
+        let compressed = build.asset(&build.id, "nexus_replay_bg.wasm", true);
+        assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(compressed.headers()[header::VARY], "Accept-Encoding");
         let page = PAGE.replace("__BUILD__", &build.id);
         assert!(page.contains(&format!("/review/replay/{}/viewer.js", build.id)));
-        let response = build.asset(&build.id, "nexus_replay_bg.wasm");
+        let response = build.asset(&build.id, "nexus_replay_bg.wasm", false);
         assert_eq!(response.headers()[header::CONTENT_TYPE], "application/wasm");
         assert_eq!(
             response.headers()[header::CACHE_CONTROL],
-            "private, no-store"
+            "private, no-cache"
         );
         assert_eq!(
-            build.asset("stale", "nexus_replay_bg.wasm").status(),
+            build.asset("stale", "nexus_replay_bg.wasm", false).status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
-            build.asset(&build.id, "recording").status(),
+            build.asset(&build.id, "recording", false).status(),
             StatusCode::NOT_FOUND
         );
         std::fs::write(&wasm, b"invalid").unwrap();

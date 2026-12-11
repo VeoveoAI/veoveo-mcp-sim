@@ -54,6 +54,19 @@ test('a live link comes only from a working Task’s authoritative observation U
   assert.equal(app.nexusLiveLink({ status: 'working', taskId: recording }), null);
 });
 
+test('browser execution opens only the admitted Task on this Sim App origin', () => {
+  const origin = 'https://sim.apps.example';
+  const app = vm.createContext({ URL, URLSearchParams, nexusAppOrigin: origin });
+  vm.runInContext(logic, app);
+  const meta = { run: recording, execution: 'browser', executorUri: origin + '/execute/' + recording };
+  assert.equal(app.nexusExecutorLink(meta), meta.executorUri);
+  for (const changed of [
+    { execution: 'background' }, { run: report },
+    { executorUri: meta.executorUri.replace(origin, 'https://other.apps.example') },
+    { executorUri: meta.executorUri + '?run=' + report },
+  ]) assert.equal(app.nexusExecutorLink({ ...meta, ...changed }), null);
+});
+
 test('report without authorized pose recording still displays measured delivery ticks', () => {
   const root = dashboard();
   const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: () => root,

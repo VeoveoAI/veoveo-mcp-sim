@@ -5,6 +5,7 @@ mod continuation;
 mod move_qualification;
 mod move_tick;
 mod physical_fork;
+mod solver;
 
 use super::{
     AuthoredRoute, InputDigests, Loaded, Rover, Rules, Scenario, TickRover, economy,
@@ -17,21 +18,28 @@ use crate::api::live::{
     RerouteVehicle,
 };
 use crate::api::{
-    Digest as SimDigest,
+    Digest as SimDigest, RunExecution,
     replay::{RECORDING_FORMAT, RouteAncestor, route_run},
 };
-use crate::physics_kernel::{PhysicalWorld, WORKGROUP_STORAGE_BYTES};
+use crate::physics_kernel::{
+    Control, PhysicalWorld, WORKGROUP_STORAGE_BYTES, measurements::Evidence,
+};
 use anyhow::{Context, Result, ensure};
 use bevy_app::{App, FixedUpdate};
 use bevy_ecs::system::NonSendMut;
 use khal::backend::{GpuBackend, WebGpu};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use solver::{RoverState, Solver};
 use std::{
     path::Path,
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+
+#[derive(Debug, thiserror::Error)]
+#[error("the background simulator has no compatible WebGPU device")]
+pub(super) struct BackgroundGpuUnavailable;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +47,7 @@ pub(super) struct Recording {
     format: &'static str,
     frame: &'static str,
     pub invocation: veoveo_types::TaskId,
+    pub execution: RunExecution,
     ticks_per_second: u32,
     pub input_digests: InputDigests,
     geographic_anchor: Option<GeographicAnchor>,
@@ -143,6 +152,7 @@ pub(super) fn run(
     run_with_parent(loaded, task, store_path, stop, live, None, None)
 }
 
+#[cfg(test)]
 pub(super) fn run_with_parent(
     loaded: Loaded,
     task: veoveo_types::TaskId,
@@ -152,9 +162,43 @@ pub(super) fn run_with_parent(
     parent: Option<super::fork::Evidence>,
     starting_move: Option<crate::api::ForkMove>,
 ) -> Result<Recording> {
+    run_at(
+        loaded,
+        task,
+        store_path,
+        stop,
+        live,
+        Start {
+            parent,
+            starting_move,
+            browser: None,
+        },
+    )
+    .map(|(recording, _)| recording)
+}
+
+pub(super) struct Start {
+    pub parent: Option<super::fork::Evidence>,
+    pub starting_move: Option<crate::api::ForkMove>,
+    pub browser: Option<(super::browser::Session, SimDigest)>,
+}
+
+pub(super) fn run_at(
+    loaded: Loaded,
+    task: veoveo_types::TaskId,
+    store_path: &Path,
+    stop: &CancellationToken,
+    live: Option<RunLease>,
+    start: Start,
+) -> Result<(Recording, Option<super::browser::Session>)> {
+    let Start {
+        parent,
+        starting_move,
+        browser,
+    } = start;
     let mut task_state = match parent {
-        Some(parent) => Simulation::continue_from(loaded, task, store_path, stop, parent)?,
-        None => Simulation::new(loaded, task, store_path)?,
+        Some(parent) => Simulation::continue_at(loaded, task, store_path, stop, parent, browser)?,
+        None => Simulation::open(loaded, task, store_path, browser)?,
     };
     if let Some(choice) = starting_move {
         let at = task_state.ledger.head()?;
@@ -165,6 +209,9 @@ pub(super) fn run_with_parent(
         );
     }
     task_state.live = live;
+    if let Some(live) = &task_state.live {
+        live.bind_compatibility(task_state.recording.continuation_id.clone());
+    }
     task_state.publish(&[]);
     let mut app = App::new();
     app.insert_non_send(task_state)
@@ -185,16 +232,16 @@ pub(super) fn run_with_parent(
         return Err(error);
     }
     state.finish_pending_reroute();
-    state.recording.mission_outcome =
-        if state.recording.deliveries.len() == state.physics.vehicles.len() {
-            "completed"
-        } else if stop.is_cancelled() {
-            "cancelled"
-        } else {
-            "failed"
-        };
+    state.recording.mission_outcome = if state.recording.deliveries.len() == state.vehicles.len() {
+        "completed"
+    } else if stop.is_cancelled() {
+        "cancelled"
+    } else {
+        "failed"
+    };
     state.recording.native_head = state.ledger.head()?;
-    Ok(state.recording)
+    let controls = state.controls();
+    Ok((state.recording, state.physics.into_browser(&controls)))
 }
 
 fn step(mut sim: NonSendMut<Simulation>) {
@@ -204,7 +251,8 @@ fn step(mut sim: NonSendMut<Simulation>) {
 }
 
 struct Simulation {
-    physics: PhysicalWorld,
+    physics: Solver,
+    vehicles: Vec<RoverState>,
     rules: Rules,
     economics: Option<economy::Authored>,
     ledger: Ledger,
@@ -220,13 +268,24 @@ struct Simulation {
 }
 
 impl Simulation {
+    #[cfg(test)]
     fn new(loaded: Loaded, task: veoveo_types::TaskId, store_path: &Path) -> Result<Self> {
+        Self::open(loaded, task, store_path, None)
+    }
+
+    fn open(
+        loaded: Loaded,
+        task: veoveo_types::TaskId,
+        store_path: &Path,
+        browser: Option<(super::browser::Session, SimDigest)>,
+    ) -> Result<Self> {
         let Loaded {
             scenario,
             rules,
-            rovers,
+            mut rovers,
             digests,
             economics,
+            browser_inputs,
         } = loaded;
         let Scenario {
             vehicles,
@@ -234,19 +293,60 @@ impl Simulation {
             geographic_anchor,
             native_economy: _,
         } = scenario;
-        let webgpu = pollster::block_on(WebGpu::new(
-            wgpu::Features::default(),
-            wgpu::Limits {
-                max_compute_workgroup_storage_size: WORKGROUP_STORAGE_BYTES,
-                ..Default::default()
-            },
-        ))?;
-        let continuation_id = physical_fork::continuation_id(&webgpu);
-        let physics = pollster::block_on(PhysicalWorld::new(
-            GpuBackend::WebGpu(webgpu),
-            vehicles.iter().map(Rover::physical_config).collect(),
-            rovers,
-        ))?;
+        let configs = vehicles
+            .iter()
+            .map(Rover::physical_config)
+            .collect::<Vec<_>>();
+        let masses = rovers.iter().map(|rover| rover.mass_kg).collect::<Vec<_>>();
+        let (physics, observed, measurements, execution, continuation_id) =
+            if let Some((session, compatibility)) = browser {
+                let (physics, observed, first) =
+                    Solver::browser(session, &configs, &mut rovers, &browser_inputs)?;
+                (
+                    physics,
+                    observed,
+                    first,
+                    RunExecution::Browser,
+                    Some(compatibility),
+                )
+            } else {
+                let webgpu = pollster::block_on(WebGpu::new(
+                    wgpu::Features::default(),
+                    wgpu::Limits {
+                        max_compute_workgroup_storage_size: WORKGROUP_STORAGE_BYTES,
+                        ..Default::default()
+                    },
+                ))
+                .map_err(|_| BackgroundGpuUnavailable)?;
+                let compatibility = physical_fork::continuation_id(&webgpu);
+                let world = pollster::block_on(PhysicalWorld::new(
+                    GpuBackend::WebGpu(webgpu),
+                    configs.clone(),
+                    rovers,
+                ))?;
+                let observed = world.observed_vehicles();
+                let first = Solver::background_evidence(&world, world.observation());
+                (
+                    Solver::Background(Box::new(world)),
+                    observed,
+                    first,
+                    RunExecution::Background,
+                    compatibility,
+                )
+            };
+        let Evidence {
+            frame,
+            cargo,
+            grounded,
+        } = measurements;
+        let physical = configs
+            .iter()
+            .zip(observed)
+            .zip(cargo.into_iter().zip(grounded))
+            .map(|((config, layout), (cargo, grounded))| {
+                RoverState::new(config, layout, cargo, grounded)
+            })
+            .collect::<Vec<_>>();
         let ledger = Ledger::open(
             store_path,
             task,
@@ -257,6 +357,7 @@ impl Simulation {
             format: RECORDING_FORMAT,
             frame: NEXUS_FRAME,
             invocation: task,
+            execution,
             ticks_per_second: TICKS_PER_SECOND,
             input_digests: digests,
             geographic_anchor,
@@ -267,17 +368,17 @@ impl Simulation {
                 .map(|authored| authored.description().clone()),
             vehicles: vehicles
                 .into_iter()
-                .zip(&physics.vehicles)
-                .map(|(rover, vehicle)| VehicleDescription {
+                .zip(physical.iter().zip(masses))
+                .map(|(rover, (vehicle, mass_kg))| VehicleDescription {
                     rover,
-                    half_extents_m: vehicle.model.half_extents,
-                    mass_kg: vehicle.model.mass_kg,
-                    parts: vehicle.parts().to_vec(),
-                    delivery_link: vehicle.delivery_link(),
+                    half_extents_m: vehicle.layout.half_extents_m,
+                    mass_kg,
+                    parts: vehicle.layout.parts.clone(),
+                    delivery_link: vehicle.layout.delivery_link.clone(),
                 })
                 .collect(),
-            frames: vec![physics.observation()],
-            deliveries: Vec::with_capacity(physics.vehicles.len()),
+            frames: vec![frame],
+            deliveries: Vec::with_capacity(physical.len()),
             native_moves: Vec::new(),
             reroutes: Vec::new(),
             authored_reroutes: Vec::new(),
@@ -286,6 +387,7 @@ impl Simulation {
         };
         Ok(Self {
             physics,
+            vehicles: physical,
             rules,
             economics,
             ledger,
@@ -304,7 +406,7 @@ impl Simulation {
     fn finished(&self) -> bool {
         self.error.is_some()
             || self.tick == self.max_ticks
-            || self.recording.deliveries.len() == self.physics.vehicles.len()
+            || self.recording.deliveries.len() == self.vehicles.len()
     }
 
     fn tick(&mut self) -> Result<()> {
@@ -349,10 +451,9 @@ impl Simulation {
         let engine = self.ledger.engine().map_err(|_| refused())?;
         let point = self.ledger.head().map_err(|_| refused())?;
         let rovers = self
-            .physics
             .vehicles
             .iter()
-            .map(|vehicle| super::ledger::account(&vehicle.rover.entity))
+            .map(|vehicle| super::ledger::account(&vehicle.layout.entity))
             .collect::<Result<Vec<_>>>()
             .map_err(|_| refused())?;
         authored
@@ -394,37 +495,44 @@ impl Simulation {
                 .map(|(receipt, _)| receipt)
                 .or(reroute.as_ref()),
         )?;
-        self.physics.submit_step(self.tick + 1)?;
-        self.tick += 1;
+        let tick = self.tick + 1;
+        let controls = self.controls();
+        self.physics.submit(tick, &controls)?;
+        // An executing browser acknowledges the exact sample before any native move is posted.
+        let mut measured = None;
+        if self.recording.execution == RunExecution::Browser {
+            measured = Some(self.physics.measure(tick)?);
+        }
+        self.tick = tick;
         let applied = pending
             .map(|pending| self.ledger.apply_move(pending.request, self.tick, reroute))
             .transpose()?;
         let deliveries_before = self.recording.deliveries.len();
-        let measurements = pollster::block_on(self.physics.measurements());
-        for vehicle in &mut self.physics.vehicles {
-            vehicle.measure(&measurements)?;
-            if vehicle.delivered_tick.is_some() {
+        let Evidence {
+            frame,
+            cargo,
+            grounded,
+        } = match measured {
+            Some(evidence) => evidence,
+            None => self.physics.measure(tick)?,
+        };
+        for (vehicle, (cargo, grounded)) in self
+            .vehicles
+            .iter_mut()
+            .zip(cargo.into_iter().zip(grounded))
+        {
+            vehicle.measure(cargo, grounded);
+            if vehicle.layout.delivered_tick.is_some() || !vehicle.may_deliver(&self.rules)? {
                 continue;
             }
-            vehicle.observe_settling();
-            if vehicle.settled < vehicle.rover.settle_ticks
-                || !self.rules.delivery(
-                    vehicle.distance(),
-                    vehicle.delivery_speed(),
-                    vehicle.settled,
-                )?
-            {
-                continue;
-            }
-            let observation = vehicle.delivery_observation();
             self.recording.deliveries.push(self.ledger.post(
-                &vehicle.rover.entity,
+                &vehicle.layout.entity,
                 self.tick,
-                &observation,
+                vehicle.delivery_observation(),
             )?);
-            vehicle.delivered_tick = Some(self.tick);
+            vehicle.layout.delivered_tick = Some(self.tick);
         }
-        self.recording.frames.push(self.physics.observation());
+        self.recording.frames.push(frame);
         let start = self.recording.reroutes.len();
         if let Some((receipt, _)) = &caller {
             self.caller_reroutes += 1;
@@ -454,14 +562,13 @@ impl Simulation {
 
     fn schedule_script_reroute(&mut self) -> Result<()> {
         let Some(route) = self.rules.on_tick(self.tick, || {
-            self.physics
-                .vehicles
+            self.vehicles
                 .iter()
                 .map(|vehicle| TickRover {
-                    entity: vehicle.rover.entity.clone(),
+                    entity: vehicle.layout.entity.clone(),
                     distance_m: f64::from(vehicle.distance()),
                     speed_mps: f64::from(vehicle.delivery_speed()),
-                    delivered_this_tick: vehicle.delivered_tick == Some(self.tick),
+                    delivered_this_tick: vehicle.layout.delivered_tick == Some(self.tick),
                 })
                 .collect()
         })?
@@ -558,15 +665,14 @@ impl Simulation {
             return Err("the destination is outside the simulation arena");
         }
         let vehicle = self
-            .physics
             .vehicles
             .iter_mut()
-            .find(|vehicle| vehicle.rover.entity == request.entity)
+            .find(|vehicle| vehicle.layout.entity == request.entity)
             .ok_or("unknown rover")?;
-        if vehicle.delivered_tick.is_some() {
+        if vehicle.layout.delivered_tick.is_some() {
             return Err("the rover has already delivered");
         }
-        vehicle.rover.destination_xz_m = request.destination_xz_m;
+        vehicle.layout.destination_xz_m = request.destination_xz_m;
         vehicle.settled = 0;
         Ok(AppliedReroute {
             run: request.run,
@@ -583,7 +689,10 @@ impl Simulation {
         };
         live.publish(
             self.recording.geographic_anchor.clone(),
-            self.physics.observed_vehicles(),
+            self.vehicles
+                .iter()
+                .map(|vehicle| vehicle.layout.clone())
+                .collect(),
             self.recording
                 .frames
                 .last()
@@ -595,5 +704,16 @@ impl Simulation {
                 moves: self.economics.is_some() && !self.recording.route_ancestors.is_empty(),
             }),
         );
+    }
+
+    fn controls(&self) -> Vec<Control> {
+        self.vehicles
+            .iter()
+            .map(|vehicle| Control {
+                entity: vehicle.layout.entity.clone(),
+                destination_xz_m: vehicle.layout.destination_xz_m,
+                delivered_tick: vehicle.layout.delivered_tick,
+            })
+            .collect()
     }
 }

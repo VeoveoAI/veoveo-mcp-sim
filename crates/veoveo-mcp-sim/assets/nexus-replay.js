@@ -60,12 +60,14 @@ function listen(canvas, wasm, seek, play) {
   });
 }
 
-async function openReplay() {
+async function viewer() {
+  const wasm = await import('./nexus_replay.js');
+  await wasm.default({ module_or_path: new URL('./nexus_replay_bg.wasm', import.meta.url) });
+  return wasm;
+}
+
+function replayPanel(wasm, live = false) {
   const message = document.getElementById('load-state');
-  if (!navigator.gpu) {
-    message.textContent = '3D replay requires WebGPU.';
-    return;
-  }
   const canvas = document.getElementById('view');
   const play = document.getElementById('play');
   const seek = document.getElementById('seek');
@@ -74,9 +76,70 @@ async function openReplay() {
   const vehicles = document.getElementById('vehicles');
   const controls = ['camera', 'camera-help', 'vehicles', 'transport'].map(id => document.getElementById(id));
   let ready = false;
+  let stopped = false;
+  listen(canvas, wasm, seek, play);
+  const rows = new Map();
+  const renderUi = () => {
+    if (stopped) return;
+    const current = wasm.replay_status();
+    if (current) {
+      const status = JSON.parse(current);
+      if (!ready) {
+        ready = true;
+        message.hidden = true;
+        for (const element of controls) element.hidden = false;
+        for (const [index, vehicle] of status.vehicles.entries()) {
+          const row = document.createElement('div');
+          const term = document.createElement('dt');
+          const value = document.createElement('dd');
+          term.textContent = vehicle.entity;
+          term.dataset.color = String(index);
+          row.append(term, value);
+          vehicles.append(row);
+          rows.set(vehicle.entity, { value });
+        }
+        if (!live && !status.vehicles.some(vehicle => vehicle.deliveryTick != null)) deliveries.textContent = 'No deliveries recorded.';
+      }
+      seek.min = status.firstTick;
+      seek.max = status.lastTick;
+      seek.value = status.tick;
+      clock.value = `Tick ${status.tick} / ${status.lastTick}`;
+      play.textContent = live ? (status.playing ? 'Hold' : 'Follow live') : (status.playing ? 'Pause' : 'Play');
+      play.disabled = status.firstTick === status.lastTick;
+      for (const vehicle of status.vehicles) {
+        const row = rows.get(vehicle.entity);
+        if (!row.jump && vehicle.deliveryTick != null) {
+          row.jump = document.createElement('button');
+          row.jump.type = 'button';
+          row.jump.textContent = `${vehicle.entity} · tick ${vehicle.deliveryTick}`;
+          row.jump.addEventListener('click', () => wasm.replay_control('seek', vehicle.deliveryTick));
+          deliveries.append(row.jump);
+        }
+        const { value, jump } = row;
+        const delivered = vehicle.deliveryTick != null && vehicle.deliveryTick <= status.tick;
+        value.textContent = delivered ? `Delivered at ${vehicle.deliveryTick}`
+          : status.stopped && status.tick === status.lastTick ? 'No delivery' : 'En route';
+        if (jump) jump.setAttribute('aria-current', String(vehicle.deliveryTick === status.tick));
+      }
+    }
+    window.requestAnimationFrame(renderUi);
+  };
+  window.requestAnimationFrame(renderUi);
+  return { ready: () => ready, stop: () => { stopped = true; } };
+}
+
+async function openReplay() {
+  const message = document.getElementById('load-state');
+  if (!navigator.gpu) {
+    message.textContent = '3D replay requires WebGPU.';
+    return;
+  }
+  let panel;
   let expired = false;
   const timer = window.setTimeout(() => {
+    if (panel?.ready()) return;
     expired = true;
+    panel?.stop();
     message.textContent = 'The Bevy WebGPU viewer could not start.';
   }, 45_000);
 
@@ -91,63 +154,141 @@ async function openReplay() {
       return;
     }
     const bytes = new Uint8Array(await response.arrayBuffer());
-    const wasm = await import('./nexus_replay.js');
-    await wasm.default({ module_or_path: new URL('./nexus_replay_bg.wasm', import.meta.url) });
+    const wasm = await viewer();
     if (expired) return;
-    listen(canvas, wasm, seek, play);
     wasm.start_replay(bytes, tick);
-    const rows = new Map();
-    const renderUi = () => {
-      if (expired) return;
-      const current = wasm.replay_status();
-      if (current) {
-        const status = JSON.parse(current);
-        if (!ready) {
-          ready = true;
-          window.clearTimeout(timer);
-          message.hidden = true;
-          for (const element of controls) element.hidden = false;
-          for (const [index, vehicle] of status.vehicles.entries()) {
-            const row = document.createElement('div');
-            const term = document.createElement('dt');
-            const value = document.createElement('dd');
-            term.textContent = vehicle.entity;
-            term.dataset.color = String(index);
-            row.append(term, value);
-            vehicles.append(row);
-            let jump;
-            if (vehicle.deliveryTick != null) {
-              jump = document.createElement('button');
-              jump.type = 'button';
-              jump.textContent = `${vehicle.entity} · tick ${vehicle.deliveryTick}`;
-              jump.addEventListener('click', () => wasm.replay_control('seek', vehicle.deliveryTick));
-              deliveries.append(jump);
-            }
-            rows.set(vehicle.entity, { value, jump });
-          }
-          if (!deliveries.children.length) deliveries.textContent = 'No deliveries recorded.';
-        }
-        seek.min = status.firstTick;
-        seek.max = status.lastTick;
-        seek.value = status.tick;
-        clock.value = `Tick ${status.tick} / ${status.lastTick}`;
-        play.textContent = status.playing ? 'Pause' : 'Play';
-        play.disabled = status.firstTick === status.lastTick;
-        for (const vehicle of status.vehicles) {
-          const { value, jump } = rows.get(vehicle.entity);
-          const delivered = vehicle.deliveryTick != null && vehicle.deliveryTick <= status.tick;
-          value.textContent = delivered ? `Delivered at ${vehicle.deliveryTick}`
-            : status.tick === status.lastTick ? 'No delivery' : 'En route';
-          if (jump) jump.setAttribute('aria-current', String(vehicle.deliveryTick === status.tick));
-        }
-      }
-      window.requestAnimationFrame(renderUi);
-    };
-    window.requestAnimationFrame(renderUi);
+    panel = replayPanel(wasm);
   } catch {
     window.clearTimeout(timer);
     message.textContent = 'The Bevy WebGPU viewer could not open this recording.';
   }
 }
 
-if (typeof document !== 'undefined') void openReplay();
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const delay = ms => new Promise(resolve => window.setTimeout(resolve, ms));
+
+async function openExecution(run) {
+  const message = document.getElementById('load-state');
+  const state = document.getElementById('execution-status');
+  const report = document.getElementById('execution-report');
+  document.getElementById('execution').hidden = false;
+  document.getElementById('replay-title').textContent = 'Browser simulation';
+  message.textContent = 'Preparing the browser WebGPU device…';
+  const path = '/execute/' + run;
+  const readStatus = async () => {
+    const response = await fetch(path + '/status', {
+      credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error('The browser Task is unavailable.');
+    const value = await response.json();
+    if (value.run !== run || value.execution !== 'browser') throw new Error('The browser Task changed.');
+    if (/^[a-f0-9]{64}$/.test(value.compatibilityId ?? '')) {
+      document.getElementById('execution-compatibility').textContent = 'Device compatibility ' + value.compatibilityId;
+    }
+    if (value.terminal) {
+      if (uuid.test(value.retainedReport ?? '')) {
+        const link = new URL(report.dataset.app);
+        link.searchParams.set('view', 'runs');
+        link.searchParams.set('report', value.retainedReport);
+        report.href = link.href;
+        report.hidden = false;
+        state.textContent = value.state === 'succeeded' ? 'Simulation complete. Report retained.' : 'Simulation stopped. Report retained.';
+      } else state.textContent = 'The simulation stopped. No readable retained report is available.';
+    }
+    return value;
+  };
+  const observeFinish = async () => {
+    const until = performance.now() + 160_000;
+    do {
+      if ((await readStatus()).terminal) return;
+      await delay(750);
+    } while (performance.now() < until);
+    state.textContent = 'Report publication is pending. Open the Task to see its current status.';
+  };
+
+  let socket;
+  let panel;
+  try {
+    if ((await readStatus()).terminal) { message.hidden = true; return; }
+    if (!navigator.gpu) {
+      message.textContent = 'Running in this browser requires WebGPU.';
+      return;
+    }
+    const deviceDeadline = performance.now() + 55_000;
+    const wasm = await viewer();
+    wasm.start_executor();
+    panel = replayPanel(wasm, true);
+    let device;
+    while (!device && performance.now() < deviceDeadline) {
+      device = wasm.executor_device();
+      if (!device) await delay(100);
+    }
+    if (!device) throw new Error('This browser does not have a compatible WebGPU device.');
+    let waiting;
+    const attachDeadline = performance.now() + 30_000;
+    while (!waiting && performance.now() < attachDeadline) {
+      const status = await readStatus();
+      if (status.terminal) { message.hidden = true; return; }
+      waiting = status.waiting;
+      if (!waiting) await delay(250);
+    }
+    if (!waiting) throw new Error('This Task is no longer waiting for a browser.');
+    const endpoint = new URL(path + '/socket', location.origin);
+    endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
+    socket = new WebSocket(endpoint);
+    let active = false, processing = false, retaining = false, failed = false;
+    socket.onopen = () => {
+      socket.send(JSON.stringify({ type: 'device', profile: device }));
+      message.textContent = 'Preparing the admitted vehicle world…';
+    };
+    socket.onmessage = async event => {
+      try {
+        if (processing) throw new Error('Overlapping physics steps.');
+        processing = true;
+        const next = JSON.parse(event.data);
+        let sample;
+        if (next.type === 'open' && !active && next.run === run) {
+          sample = await wasm.executor_open(run, JSON.stringify(next.vehicles));
+          active = true;
+          state.textContent = 'Advancing on this browser’s device.';
+        } else if (next.type === 'step' && active && !retaining && Number.isSafeInteger(next.tick)) {
+          sample = await wasm.executor_step(next.tick, JSON.stringify(next.controls));
+        } else if (next.type === 'retaining' && active && !retaining) {
+          retaining = true;
+          wasm.executor_finish(JSON.stringify(next.controls));
+          state.textContent = 'Physics finished. Retaining the report…';
+          void observeFinish().catch(() => { state.textContent = 'Open the Task to check report access.'; });
+        } else throw new Error('Unexpected browser execution message.');
+        if (sample && socket.readyState === WebSocket.OPEN) socket.send('{"type":"measure","sample":' + sample + '}');
+        if (next.type === 'open') void readStatus().catch(() => {});
+      } catch {
+        failed = true;
+        if (socket.readyState === WebSocket.OPEN) socket.send('{"type":"deviceUnavailable"}');
+        socket.close();
+        panel.stop();
+        message.hidden = false;
+        message.textContent = 'Browser execution stopped. Open the Task for its outcome.';
+      } finally { processing = false; }
+    };
+    socket.onclose = () => {
+      if (retaining) return;
+      if (!failed) {
+        panel.stop();
+        message.hidden = false;
+        message.textContent = 'The browser execution connection has closed.';
+      }
+      void observeFinish().catch(() => { state.textContent = 'Open the Task to check its outcome.'; });
+    };
+    window.addEventListener('pagehide', () => socket.close(), { once: true });
+  } catch {
+    socket?.close();
+    panel?.stop();
+    message.textContent = 'Could not prepare browser execution. Open the Task for its outcome.';
+  }
+}
+
+if (typeof document !== 'undefined') {
+  const run = location.pathname.match(/^\/execute\/([^/]+)$/)?.[1];
+  if (uuid.test(run ?? '')) void openExecution(run);
+  else void openReplay();
+}

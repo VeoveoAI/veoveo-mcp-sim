@@ -51,18 +51,9 @@ fn step_at(
 }
 
 fn boundary_readback(world: &Simulation) -> [u8; 32] {
-    let velocities = pollster::block_on(
-        world
-            .physics
-            .state
-            .read_rigid_body_velocities(&world.physics.backend),
-    );
-    let links = pollster::block_on(
-        world
-            .physics
-            .state
-            .read_multibody_links(&world.physics.backend),
-    );
+    let physics = world.physics.background_world();
+    let velocities = pollster::block_on(physics.state.read_rigid_body_velocities(&physics.backend));
+    let links = pollster::block_on(physics.state.read_multibody_links(&physics.backend));
     assert!(!velocities.is_empty() && !links.is_empty());
     let mut hash = Sha256::new();
     for velocity in velocities {
@@ -86,10 +77,10 @@ fn boundary_readback(world: &Simulation) -> [u8; 32] {
             hash.update(value.to_bits().to_be_bytes());
         }
     }
-    for vehicle in &world.physics.vehicles {
+    for vehicle in &world.vehicles {
         hash.update(vehicle.settled.to_be_bytes());
-        hash.update(vehicle.delivered_tick.unwrap_or(0).to_be_bytes());
-        for value in vehicle.rover.destination_xz_m {
+        hash.update(vehicle.layout.delivered_tick.unwrap_or(0).to_be_bytes());
+        for value in vehicle.layout.destination_xz_m {
             hash.update(value.to_bits().to_be_bytes());
         }
     }
@@ -136,6 +127,7 @@ async fn reconstructs_a_real_delivery_boundary_before_the_child_diverges() {
         StaticBearer::new("unused"),
     );
     let request = RunCall {
+        execution: crate::api::RunExecution::Background,
         scenario_url: Some(format!("{origin}/delivery.rhai")),
         parent_report: None,
         fork_point: None,

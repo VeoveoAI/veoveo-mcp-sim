@@ -35,6 +35,7 @@ struct LiveDisplay {
 /// The same scene and clock on desktop and in the browser's canvas.
 pub struct ReplayScene {
     pub canvas_hud: bool,
+    pub deferred_display: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, SystemSet)]
@@ -44,11 +45,23 @@ impl Plugin for ReplayScene {
     fn build(&self, app: &mut App) {
         app.insert_resource(ClearColor(Color::srgb(0.055, 0.080, 0.10)))
             .init_resource::<ReplayCamera>()
-            .add_systems(Startup, setup)
             .add_systems(
                 Update,
-                (advance, draw, fit_camera).chain().in_set(ReplayFrame),
+                (advance, draw, fit_camera)
+                    .chain()
+                    .in_set(ReplayFrame)
+                    .run_if(resource_exists::<CourseBounds>),
             );
+        if self.deferred_display {
+            app.add_systems(
+                PreUpdate,
+                setup
+                    .run_if(resource_exists::<Display>)
+                    .run_if(|bounds: Option<Res<CourseBounds>>| bounds.is_none()),
+            );
+        } else {
+            app.add_systems(Startup, setup);
+        }
         if self.canvas_hud {
             app.add_systems(Startup, setup_hud)
                 .add_systems(Update, desktop_input.before(ReplayFrame));
@@ -73,6 +86,7 @@ pub struct PlaybackStatus {
     first_tick: u32,
     last_tick: u32,
     playing: bool,
+    stopped: bool,
     vehicles: Vec<VehicleStatus>,
 }
 
@@ -131,6 +145,12 @@ impl Display {
         };
         if update.state == ObservationState::Stopped {
             live.observation.state = ObservationState::Stopped;
+            if update.last_tick >= live.observation.last_tick
+                && live.observation.same_part_layout(&update)
+                && !update.frames.is_empty()
+            {
+                live.observation = update;
+            }
         } else if update.last_tick >= live.observation.last_tick {
             if live.observation.same_part_layout(&update) {
                 live.observation = update;
@@ -141,13 +161,19 @@ impl Display {
     }
 
     pub fn status(&self) -> PlaybackStatus {
-        let (first_tick, last_tick, playing) = match &self.source {
-            Source::Recording(replay) => (0, replay.last_tick(), self.playing),
+        let (first_tick, last_tick, playing, stopped) = match &self.source {
+            Source::Recording(replay) => (
+                0,
+                replay.last_tick(),
+                self.playing,
+                self.tick() == replay.last_tick(),
+            ),
             Source::Live(live) => (
                 live.observation.first_tick.unwrap_or(0),
                 live.observation.last_tick.unwrap_or(0),
                 self.live_cursor == LiveCursor::Following
                     && live.observation.state != ObservationState::Stopped,
+                live.observation.state == ObservationState::Stopped,
             ),
         };
         PlaybackStatus {
@@ -155,6 +181,7 @@ impl Display {
             first_tick,
             last_tick,
             playing,
+            stopped,
             vehicles: self
                 .layouts()
                 .into_iter()

@@ -112,6 +112,7 @@ async fn the_selected_warehouse_move_controls_the_first_child_step_and_records_i
         StaticBearer::new("unused"),
     );
     let request = RunCall {
+        execution: crate::api::RunExecution::Background,
         scenario_url: Some(format!("{origin}/delivery.rhai")),
         parent_report: None,
         fork_point: None,

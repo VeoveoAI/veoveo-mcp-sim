@@ -16,7 +16,7 @@ replay-render = ["contract", "dep:bevy", "dep:bevy_ecs"]
 replay-viewer = ["replay-render", "dep:anyhow", "dep:clap", "dep:futures", "dep:tokio", "dep:url", "dep:veoveo-hub-sdk-cli", "veoveo-hub-sdk/client"]
 replay-web = ["replay-render", "dep:wasm-bindgen"]
 nexus-kernel = ["contract", "dep:anyhow", "dep:khal", "dep:nexus3d", "dep:quick-xml", "dep:rapier3d-urdf", "dep:sha2", "dep:url", "dep:wasmi"]
-browser-physics = ["replay-web", "nexus-kernel", "dep:getrandom", "dep:wgpu"]
+browser-physics = ["replay-web", "nexus-kernel", "dep:base64", "dep:getrandom", "dep:js-sys", "dep:wasm-bindgen-futures", "dep:wgpu"]
 default = ["engine"]
 engine = ["dep:rhai", "dep:axionomy", "dep:axionomy-engine", "dep:axionomy-store", "dep:axionomy-studio-api"]
 contract = ["dep:schemars", "dep:veoveo-hub-sdk", "veoveo-hub-sdk/contract", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "veoveo-mcp-artifact/contract"]
@@ -39,7 +39,7 @@ wgpu = { workspace = true, optional = true }
 wasmi = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
 veoveo-mcp-repo = { workspace = true, optional = true }
-axum = { workspace = true, optional = true }
+axum = { workspace = true, optional = true, features = ["ws"] }
 veoveo-mcp-thumb = { workspace = true, optional = true }
 veoveo-mcp-usd = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
@@ -79,7 +79,9 @@ bevy = { workspace = true, optional = true, features = ["x11"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { workspace = true, optional = true, features = ["webgpu"] }
 getrandom = { version = "0.2.17", features = ["js"], optional = true }
+js-sys = { version = "0.3.107", optional = true }
 wasm-bindgen = { version = "0.2.130", optional = true }
+wasm-bindgen-futures = { version = "0.4.80", optional = true }
 uuid = { workspace = true, features = ["js"] }
 
 [build-dependencies]

@@ -29,9 +29,9 @@ use nexus3d::{
 };
 use serde::{Deserialize, Serialize};
 
-pub(crate) const TICKS_PER_SECOND: u32 = 60;
+pub const TICKS_PER_SECOND: u32 = 60;
 const DT_S: f32 = 1.0 / TICKS_PER_SECOND as f32;
-const MAX_SETTLED_SPEED_MPS: f32 = 0.18;
+pub(crate) const MAX_SETTLED_SPEED_MPS: f32 = 0.18;
 const GROUND_TOP_M: f32 = 0.0;
 const GRAVITY_MPS2: f32 = 9.81;
 pub const WORKGROUP_STORAGE_BYTES: u32 = 19_904;
@@ -106,12 +106,22 @@ pub struct VehicleInput<'a> {
     pub properties: &'a [PropertyValue],
 }
 
+/// Server-authorized conditions for the next physical tick, in admitted vehicle order.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Control {
+    pub entity: String,
+    pub destination_xz_m: [f32; 2],
+    pub delivered_tick: Option<u32>,
+}
+
 pub struct PhysicalWorld {
     pub(crate) backend: GpuBackend,
     pub(crate) state: NexusState,
     pipeline: BuiltInNexusPipeline,
     pub(crate) vehicles: Vec<Vehicle>,
     tick: u32,
+    awaiting_measurement: bool,
 }
 
 pub(crate) struct Measurements {
@@ -190,21 +200,19 @@ impl PhysicalWorld {
         let mut handles = Vec::with_capacity(vehicles.len());
         for (index, (rover, model)) in vehicles.iter().zip(&mut rovers).enumerate() {
             let [half_x, half_y, half_z] = model.half_extents;
-            let [x, z] = rover.start_xz_m;
-            let direction = destination(rover) - Vec3::new(x, 0.0, z);
-            let yaw = heading(direction);
+            let (start, yaw) = spawn_heading(rover);
             if let Some(ground) = model.ground.take() {
                 let spawned = ground.spawn(
                     &mut state,
                     model.assembly_bindings().expect("admitted bindings"),
                     index as u32,
-                    Vec3::new(x, GROUND_TOP_M, z),
+                    start,
                     yaw,
                 )?;
                 handles.push((spawned.root, Some(spawned)));
                 continue;
             }
-            let position = Vec3::new(x, GROUND_TOP_M + half_y + 0.14, z);
+            let position = chassis_spawn(start, half_y);
             let chassis = state.insert_rigid_body(
                 RigidBodyBuilder::dynamic()
                     .translation(position)
@@ -300,7 +308,6 @@ impl PhysicalWorld {
                     pose,
                     velocity: Vec3::ZERO,
                     yaw_rate: 0.0,
-                    settled: 0,
                     delivered_tick: None,
                 })
             })
@@ -311,6 +318,7 @@ impl PhysicalWorld {
             pipeline,
             vehicles: active,
             tick: 0,
+            awaiting_measurement: false,
         })
     }
 
@@ -333,10 +341,36 @@ impl PhysicalWorld {
             .collect()
     }
 
-    /// Submit one fixed tick. Read back its measurements before submitting the next.
-    pub(crate) fn submit_step(&mut self, tick: u32) -> Result<()> {
+    pub fn apply_controls(&mut self, controls: &[Control]) -> Result<()> {
         ensure!(
-            self.tick.checked_add(1) == Some(tick),
+            controls.len() == self.vehicles.len()
+                && self
+                    .vehicles
+                    .iter()
+                    .zip(controls)
+                    .all(|(vehicle, control)| {
+                        vehicle.rover.entity == control.entity
+                            && control.destination_xz_m.into_iter().all(in_arena)
+                            && control
+                                .delivered_tick
+                                .is_none_or(|tick| tick > 0 && tick <= self.tick)
+                            && vehicle
+                                .delivered_tick
+                                .is_none_or(|tick| control.delivered_tick == Some(tick))
+                    }),
+            "the physics controls differ from the admitted world"
+        );
+        for (vehicle, control) in self.vehicles.iter_mut().zip(controls) {
+            vehicle.rover.destination_xz_m = control.destination_xz_m;
+            vehicle.delivered_tick = control.delivered_tick;
+        }
+        Ok(())
+    }
+
+    /// Submit one fixed tick. Read back its measurements before submitting the next.
+    pub fn submit_step(&mut self, tick: u32) -> Result<()> {
+        ensure!(
+            !self.awaiting_measurement && self.tick.checked_add(1) == Some(tick),
             "the physics step must advance exactly one tick"
         );
         let rbd = self
@@ -379,10 +413,11 @@ impl PhysicalWorld {
         self.pipeline
             .simulate_step(&self.backend, &mut self.state, None)?;
         self.tick = tick;
+        self.awaiting_measurement = true;
         Ok(())
     }
 
-    pub(crate) async fn measurements(&self) -> Measurements {
+    async fn measurements(&self) -> Measurements {
         let poses = self.state.read_rigid_body_poses(&self.backend).await;
         let links = if self
             .vehicles
@@ -396,13 +431,17 @@ impl PhysicalWorld {
         Measurements { poses, links }
     }
 
-    /// Step this world without depending on a paint callback or allocating another GPU device.
-    pub async fn step(&mut self, tick: u32) -> Result<ObservationFrame> {
-        self.submit_step(tick)?;
+    /// Read the submitted tick before the next fixed schedule may advance it.
+    pub async fn collect_step(&mut self) -> Result<ObservationFrame> {
+        ensure!(
+            self.awaiting_measurement,
+            "no submitted physics tick can be collected"
+        );
         let measurements = self.measurements().await;
         for vehicle in &mut self.vehicles {
             vehicle.measure(&measurements)?;
         }
+        self.awaiting_measurement = false;
         Ok(self.observation())
     }
 }
@@ -431,7 +470,6 @@ pub(crate) struct Vehicle {
     pub(crate) pose: Pose,
     pub(crate) velocity: Vec3,
     pub(crate) yaw_rate: f32,
-    pub(crate) settled: u32,
     pub(crate) delivered_tick: Option<u32>,
 }
 
@@ -460,13 +498,6 @@ impl Vehicle {
         )
     }
 
-    pub(crate) fn delivery_speed(&self) -> f32 {
-        self.assembly
-            .as_ref()
-            .map_or(self.velocity, |assembly| assembly.cargo_velocity)
-            .length()
-    }
-
     fn route_delta(&self) -> Vec3 {
         let position = self
             .assembly
@@ -475,10 +506,6 @@ impl Vehicle {
                 assembly.cargo_pose.translation
             });
         destination(&self.rover) - Vec3::new(position.x, 0.0, position.z)
-    }
-
-    pub(crate) fn distance(&self) -> f32 {
-        self.route_delta().length()
     }
 
     pub(crate) fn grounded(&self) -> bool {
@@ -545,21 +572,20 @@ impl Vehicle {
         self.pose = pose;
         Ok(())
     }
-
-    pub(crate) fn observe_settling(&mut self) {
-        if self.distance() <= self.rover.arrival_radius_m
-            && self.delivery_speed() <= MAX_SETTLED_SPEED_MPS
-            && self.grounded()
-        {
-            self.settled += 1;
-        } else {
-            self.settled = 0;
-        }
-    }
 }
 
 fn destination(rover: &VehicleConfig) -> Vec3 {
     Vec3::new(rover.destination_xz_m[0], 0.0, rover.destination_xz_m[1])
+}
+
+fn spawn_heading(rover: &VehicleConfig) -> (Vec3, f32) {
+    let [x, z] = rover.start_xz_m;
+    let start = Vec3::new(x, GROUND_TOP_M, z);
+    (start, heading(destination(rover) - start))
+}
+
+fn chassis_spawn(start: Vec3, half_height: f32) -> Vec3 {
+    start + Vec3::Y * (half_height + 0.14)
 }
 
 fn heading(forward: Vec3) -> f32 {

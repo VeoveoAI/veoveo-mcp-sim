@@ -1,15 +1,40 @@
 //! Caller-supplied browser samples and server-derived physical evidence.
-use super::{DT_S, assembly_grounded, assembly_touches_floor, chassis_grounded};
+use super::{
+    DT_S, VehicleConfig, assembly_grounded, assembly_touches_floor, chassis_grounded,
+    chassis_spawn, spawn_heading, vehicle,
+};
 use crate::api::{
     assembly::{PartGeometry, PartTransform, valid_layout},
     live::{ObservationFrame, ObservedVehicle, PoseObservation},
 };
 use anyhow::{Context, Result, ensure};
 use nexus3d::{
-    rapier::prelude::SharedShape,
+    rapier::prelude::{RigidBodyBuilder, SharedShape},
     rbd::math::{Pose, Vec3},
 };
 use serde::{Deserialize, Serialize};
+
+// Root and body poses may differ slightly from the CPU initialization after GPU conversion.
+const SPAWN_TOLERANCE_M: f32 = 0.002;
+const ANCHOR_TOLERANCE_M: f32 = 0.05;
+// The maximum measured step allows 120 m/s at 60 Hz, well above admitted cruise speeds.
+const MAX_STEP_DISTANCE_M: f32 = 2.0;
+// A hard floor exists over the actual shared scene. Leave room for contact penetration.
+const MAX_FLOOR_PENETRATION_M: f32 = 0.25;
+
+pub(super) struct JointAnchor {
+    pub parent: usize,
+    pub child: usize,
+    pub from: Vec3,
+    pub to: Vec3,
+}
+
+pub(super) struct Spawn {
+    pub root: PartTransform,
+    pub root_part: Option<usize>,
+    pub parts: Vec<PartTransform>,
+    pub joints: Vec<JointAnchor>,
+}
 
 /// The executing browser supplies only poses. It cannot send velocity or delivery facts.
 #[derive(Deserialize, Serialize)]
@@ -59,6 +84,7 @@ struct Vehicle {
     first_part: usize,
     colliders: Vec<(SharedShape, Pose)>,
     cargo: Option<usize>,
+    spawn: Spawn,
 }
 
 /// An exact admitted physical layout and the last accepted sample of its Task.
@@ -69,15 +95,61 @@ pub struct Verifier {
 }
 
 impl Verifier {
-    pub fn new(admitted: &[ObservedVehicle]) -> Result<Self> {
+    pub(crate) fn prepare(
+        configs: &[VehicleConfig],
+        rovers: &mut [vehicle::Vehicle],
+    ) -> Result<(Self, Vec<ObservedVehicle>)> {
         ensure!(
-            (1..=4).contains(&admitted.len()),
+            configs.len() == rovers.len(),
+            "the admitted vehicle configurations differ"
+        );
+        let mut admitted = Vec::with_capacity(rovers.len());
+        let mut spawns = Vec::with_capacity(rovers.len());
+        for (config, rover) in configs.iter().zip(rovers) {
+            let mut vehicle = ObservedVehicle {
+                entity: config.entity.clone(),
+                half_extents_m: rover.half_extents,
+                start_xz_m: config.start_xz_m,
+                destination_xz_m: config.destination_xz_m,
+                delivered_tick: None,
+                parts: Vec::new(),
+                delivery_link: None,
+            };
+            let (start, yaw) = spawn_heading(config);
+            let spawn = if let Some(ground) = rover.ground.take() {
+                vehicle.parts.clone_from(&ground.description().parts);
+                vehicle.delivery_link = rover
+                    .assembly_bindings()
+                    .map(|bindings| bindings.delivery_link.clone());
+                ground.spawn_evidence(start, yaw)
+            } else {
+                let body = RigidBodyBuilder::dynamic()
+                    .translation(chassis_spawn(start, rover.half_extents[1]))
+                    .rotation(Vec3::Y * yaw)
+                    .build();
+                Spawn {
+                    root: super::assembly::transform(body.position()),
+                    root_part: None,
+                    parts: Vec::new(),
+                    joints: Vec::new(),
+                }
+            };
+            admitted.push(vehicle);
+            spawns.push(spawn);
+        }
+        Ok((Self::new(&admitted, spawns)?, admitted))
+    }
+
+    fn new(admitted: &[ObservedVehicle], spawns: Vec<Spawn>) -> Result<Self> {
+        ensure!(
+            (1..=4).contains(&admitted.len()) && spawns.len() == admitted.len(),
             "invalid admitted vehicle count"
         );
         let mut part_count = 0;
         let vehicles = admitted
             .iter()
-            .map(|vehicle| {
+            .zip(spawns)
+            .map(|(vehicle, spawn)| {
                 ensure!(
                     valid_layout(&vehicle.parts),
                     "invalid admitted collision layout"
@@ -119,6 +191,7 @@ impl Verifier {
                     first_part,
                     colliders,
                     cargo,
+                    spawn,
                 })
             })
             .collect::<Result<_>>()?;
@@ -156,6 +229,14 @@ impl Verifier {
         for (index, (vehicle, root)) in self.vehicles.iter().zip(&sample.roots).enumerate() {
             let root_pose = root.pose;
             let previous = self.previous.as_ref();
+            let part_range = vehicle.first_part..vehicle.first_part + vehicle.colliders.len();
+            let parts = &sample.links[part_range.clone()];
+            verify_vehicle(
+                vehicle,
+                root_pose,
+                parts,
+                previous.map(|last| (last.roots[index].pose, &last.links[part_range])),
+            )?;
             let chassis = measured(
                 &vehicle.entity,
                 root_pose,
@@ -171,6 +252,7 @@ impl Verifier {
                         shape.compute_aabb(&(link * *collider)).mins.y
                     })
                     .fold(f32::INFINITY, f32::min);
+                verify_floor(root_pose, bottom)?;
                 grounded.push(assembly_grounded(
                     pose(root_pose),
                     assembly_touches_floor(bottom),
@@ -181,6 +263,7 @@ impl Verifier {
                     previous.map(|last| last.links[part]),
                 )?);
             } else {
+                verify_floor(root_pose, root_pose.translation_m[1] - vehicle.half_height)?;
                 grounded.push(chassis_grounded(pose(root_pose), vehicle.half_height));
                 cargo.push(chassis.clone());
             }
@@ -198,6 +281,69 @@ impl Verifier {
             grounded,
         })
     }
+}
+
+fn verify_vehicle(
+    vehicle: &Vehicle,
+    root: PartTransform,
+    parts: &[PartTransform],
+    previous: Option<(PartTransform, &[PartTransform])>,
+) -> Result<()> {
+    let same_pose = |left: PartTransform, right: PartTransform| {
+        let (left, right) = (pose(left), pose(right));
+        (left.translation - right.translation).length() <= SPAWN_TOLERANCE_M
+            && left
+                .rotation
+                .normalize()
+                .dot(right.rotation.normalize())
+                .abs()
+                >= 0.99999
+    };
+    if let Some((previous_root, previous_parts)) = previous {
+        let near = |left: PartTransform, right: PartTransform| {
+            (Vec3::from_array(left.translation_m) - Vec3::from_array(right.translation_m)).length()
+                <= MAX_STEP_DISTANCE_M
+        };
+        ensure!(
+            near(root, previous_root)
+                && parts.iter().zip(previous_parts).all(|(&a, &b)| near(a, b)),
+            "the browser reported an implausible one-tick displacement"
+        );
+    } else {
+        ensure!(
+            same_pose(root, vehicle.spawn.root)
+                && parts
+                    .iter()
+                    .zip(&vehicle.spawn.parts)
+                    .all(|(&a, &b)| same_pose(a, b)),
+            "the browser's initial measurement differs from the admitted spawn"
+        );
+    }
+    if let Some(index) = vehicle.spawn.root_part {
+        ensure!(
+            same_pose(root, parts[index]),
+            "the chassis differs from the admitted root link"
+        );
+    }
+    for joint in &vehicle.spawn.joints {
+        let from = pose(parts[joint.parent]) * joint.from;
+        let to = pose(parts[joint.child]) * joint.to;
+        ensure!(
+            (from - to).length() <= ANCHOR_TOLERANCE_M,
+            "the browser reported disconnected assembly links"
+        );
+    }
+    Ok(())
+}
+
+fn verify_floor(root: PartTransform, bottom: f32) -> Result<()> {
+    let [x, _, z] = root.translation_m;
+    ensure!(
+        bottom.is_finite()
+            && (x.abs() > 105.0 || z.abs() > 105.0 || bottom >= -MAX_FLOOR_PENETRATION_M),
+        "the browser reported a rover below the scene floor"
+    );
+    Ok(())
 }
 
 fn pose(sample: PartTransform) -> Pose {
@@ -252,7 +398,7 @@ mod tests {
 
     #[test]
     fn accepts_only_exact_ordered_poses_and_derives_velocity_and_ground_support() {
-        let mut verifier = Verifier::new(&[ObservedVehicle {
+        let admitted = ObservedVehicle {
             entity: "rover".into(),
             half_extents_m: [0.2; 3],
             start_xz_m: [0.; 2],
@@ -260,9 +406,16 @@ mod tests {
             delivered_tick: None,
             parts: Vec::new(),
             delivery_link: None,
-        }])
-        .unwrap();
+        };
+        let spawn = Spawn {
+            root: transform(0.0, 0.2, 0.0),
+            root_part: None,
+            parts: Vec::new(),
+            joints: Vec::new(),
+        };
+        let mut verifier = Verifier::new(&[admitted], vec![spawn]).unwrap();
         assert!(verifier.accept(sample(1, 0.0), 1).is_err());
+        assert!(verifier.accept(sample(0, 0.2), 0).is_err());
         let initial = verifier.accept(sample(0, 0.0), 0).unwrap();
         assert_eq!(initial.grounded, [true]);
         assert_eq!(initial.cargo[0].velocity_mps, [0.; 3]);
@@ -276,6 +429,10 @@ mod tests {
         let mut wrong = sample(1, 0.0);
         wrong.links.push(transform(0., 0., 0.));
         assert!(verifier.accept(wrong, 1).is_err());
+        assert!(verifier.accept(sample(1, 4.0), 1).is_err());
+        let mut underground = sample(1, 0.0);
+        underground.roots[0].pose.translation_m[1] = -0.2;
+        assert!(verifier.accept(underground, 1).is_err());
 
         let mut next = sample(1, 0.125);
         next.roots[0].pose.translation_m[1] = 0.3;
@@ -283,6 +440,57 @@ mod tests {
         assert_eq!(moved.grounded, [false]);
         assert!((moved.cargo[0].velocity_mps[0] - 7.5).abs() < 0.0001);
         assert_eq!(moved.frame.tick, 1);
+    }
+
+    #[test]
+    fn unrelated_chassis_and_detached_cargo_cannot_replace_a_valid_assembly_tick() {
+        use crate::api::assembly::PartLayout;
+        let parts = ["cargo", "root"]
+            .into_iter()
+            .map(|link| PartLayout {
+                link: link.into(),
+                geometry: PartGeometry::Cuboid {
+                    half_extents_m: [0.2; 3],
+                },
+                collider_pose: transform(0., 0., 0.),
+            })
+            .collect();
+        let admitted = ObservedVehicle {
+            entity: "rover".into(),
+            half_extents_m: [0.2; 3],
+            start_xz_m: [0.; 2],
+            destination_xz_m: [1., 0.],
+            delivered_tick: None,
+            parts,
+            delivery_link: Some("cargo".into()),
+        };
+        let spawn = Spawn {
+            root: transform(0., 0.2, 0.),
+            root_part: Some(1),
+            parts: vec![transform(0., 0.2, 1.), transform(0., 0.2, 0.)],
+            joints: vec![JointAnchor {
+                parent: 1,
+                child: 0,
+                from: Vec3::Z,
+                to: Vec3::ZERO,
+            }],
+        };
+        let mut verifier = Verifier::new(&[admitted], vec![spawn]).unwrap();
+        let assembled = |tick, x| {
+            let mut sample = sample(tick, x);
+            sample.links = vec![transform(x, 0.2, 1.), transform(x, 0.2, 0.)];
+            sample
+        };
+        verifier.accept(assembled(0, 0.), 0).unwrap();
+        let mut fake_chassis = assembled(1, 0.1);
+        fake_chassis.roots[0].pose.translation_m[0] += 0.1;
+        assert!(verifier.accept(fake_chassis, 1).is_err());
+        let mut detached = assembled(1, 0.1);
+        detached.links[0].translation_m[2] += 0.15;
+        assert!(verifier.accept(detached, 1).is_err());
+        let accepted = verifier.accept(assembled(1, 0.1), 1).unwrap();
+        assert_eq!(accepted.cargo[0].translation_m, [0.1, 0.2, 1.]);
+        assert!((accepted.cargo[0].velocity_mps[0] - 6.0).abs() < 0.0001);
     }
 
     #[test]

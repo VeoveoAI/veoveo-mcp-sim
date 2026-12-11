@@ -94,6 +94,23 @@ pub struct RunCall {
     /// The optional authored move to apply at the first real child tick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_move: Option<ForkMove>,
+    /// The solver's placement. An omitted value keeps running in the background.
+    #[serde(default, skip_serializing_if = "RunExecution::is_background")]
+    pub execution: RunExecution,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum RunExecution {
+    #[default]
+    Background,
+    Browser,
+}
+
+impl RunExecution {
+    pub fn is_background(&self) -> bool {
+        *self == Self::Background
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -586,8 +603,17 @@ mod tests {
         });
         for arguments in [scenario.clone(), rerun, fork] {
             let call = from_value::<RunCall>(arguments.clone()).unwrap();
+            assert_eq!(call.execution, RunExecution::Background);
             assert_eq!(to_value(call).unwrap(), arguments);
         }
+        let mut browser = scenario.clone();
+        browser["execution"] = json!("browser");
+        assert_eq!(
+            from_value::<RunCall>(browser.clone()).unwrap().execution,
+            RunExecution::Browser
+        );
+        browser["execution"] = json!("transfer");
+        assert!(from_value::<RunCall>(browser).is_err());
         let mut retired = json!({"repository":"ab".repeat(16),"revision":"main"});
         assert!(from_value::<RunRequest>(retired.clone()).is_ok());
         assert!(from_value::<RunCall>(retired.clone()).is_err());

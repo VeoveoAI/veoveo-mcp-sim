@@ -11,9 +11,17 @@
 <body>
   <main>
     <header class="heading">
-      <div><p class="eyebrow">Simulation</p><h1>Run replay</h1></div>
+      <div><p class="eyebrow">Simulation</p><h1 id="replay-title">Run replay</h1></div>
       <p class="units">Local metres</p>
     </header>
+    <section id="execution" aria-label="Browser execution" hidden>
+      <p>Running in this browser. Keep this tab open to finish the run.</p>
+      <p>Browser-supplied physics measurements. Sim records the native receipts.</p>
+      <details><summary>Execution details</summary><p id="execution-compatibility"></p></details>
+      <p id="execution-status" role="status"></p>
+      <a href="__TASK_URL__" id="execution-task" target="_blank" rel="noopener">Open Task and live controls</a>
+      <a href="__APP_URL__" id="execution-report" data-app="__APP_URL__" hidden>Open retained report</a>
+    </section>
     <section class="scene" aria-label="Recorded vehicle scene">
       <div class="viewport"><canvas id="view" tabindex="0" aria-label="3D recording" aria-describedby="camera-help"></canvas></div>
       <p id="load-state" class="message" role="status">Opening the recording…</p>

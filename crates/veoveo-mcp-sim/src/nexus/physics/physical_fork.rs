@@ -14,6 +14,25 @@ use veoveo_types::TaskId;
 
 static EXECUTABLE: OnceLock<Option<[u8; 32]>> = OnceLock::new();
 
+fn verify_boundary(
+    tick: u32,
+    initial_point: bool,
+    actual_device: Option<&SimDigest>,
+    parent_device: &SimDigest,
+    actual_initial: Option<&ObservationFrame>,
+    parent_initial: &ObservationFrame,
+) -> Result<()> {
+    ensure!(
+        (tick == 0 && initial_point) || (tick != 0 && actual_device == Some(parent_device)),
+        "a stepped fork requires the same executable and WebGPU profile; use Run again to choose another location"
+    );
+    ensure!(
+        actual_initial == Some(parent_initial),
+        "the reconstructed initial state differs from the parent"
+    );
+    Ok(())
+}
+
 pub(super) fn continuation_id(backend: &WebGpu) -> Option<SimDigest> {
     let executable = EXECUTABLE
         .get_or_init(|| {
@@ -38,6 +57,7 @@ pub(super) fn continuation_id(backend: &WebGpu) -> Option<SimDigest> {
 }
 
 impl Simulation {
+    #[cfg(test)]
     pub(super) fn continue_from(
         loaded: Loaded,
         task: TaskId,
@@ -45,19 +65,35 @@ impl Simulation {
         stop: &CancellationToken,
         parent: Evidence,
     ) -> Result<Self> {
+        Self::continue_at(loaded, task, store_path, stop, parent, None)
+    }
+
+    pub(super) fn continue_at(
+        loaded: Loaded,
+        task: TaskId,
+        store_path: &Path,
+        stop: &CancellationToken,
+        parent: Evidence,
+        browser: Option<(crate::nexus::browser::Session, SimDigest)>,
+    ) -> Result<Self> {
         let scratch =
             tempfile::tempdir_in(store_path.parent().context("missing child run directory")?)?;
-        let mut world = Self::new(
+        let mut world = Self::open(
             loaded,
             parent.binding.parent_task,
             &scratch.path().join("prefix.redb"),
+            browser,
         )?;
-        ensure!(
-            world.recording.continuation_id.as_ref() == Some(&parent.continuation_id),
-            "the parent and child require the same physics executable and GPU profile"
-        );
-        world.recording.route_ancestors = parent.recording.route_ancestors.clone();
         let boundary = parent.binding.tick;
+        verify_boundary(
+            boundary,
+            parent.point.step == 0,
+            world.recording.continuation_id.as_ref(),
+            &parent.continuation_id,
+            world.recording.frames.first(),
+            parent.recording.frame(0),
+        )?;
+        world.recording.route_ancestors = parent.recording.route_ancestors.clone();
         let moves = parent
             .moves
             .iter()
@@ -80,10 +116,6 @@ impl Simulation {
                     })
             })
             .collect::<Vec<_>>();
-        ensure!(
-            world.recording.frames.first() == Some(parent.recording.frame(0)),
-            "the reconstructed initial state differs from the parent"
-        );
         let mut next = caller_changes.into_iter().peekable();
         let mut next_move = moves.iter().peekable();
         for tick in 1..=boundary {
@@ -223,4 +255,35 @@ fn prefix_lineage(parent: &Replay, boundary: u32) -> Vec<RouteAncestor> {
         through_tick: boundary,
     });
     lineage
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cross_location_requires_the_exact_unstepped_native_and_physical_state() {
+        let native = crate::admission::digest(b"native WebGPU");
+        let browser = crate::admission::digest(b"browser WebGPU");
+        let parent = ObservationFrame {
+            tick: 0,
+            poses: Vec::new(),
+            part_poses: Vec::new(),
+        };
+        assert!(verify_boundary(0, true, Some(&browser), &native, Some(&parent), &parent).is_ok());
+        assert!(
+            verify_boundary(0, false, Some(&browser), &native, Some(&parent), &parent).is_err()
+        );
+        assert!(
+            verify_boundary(1, false, Some(&browser), &native, Some(&parent), &parent).is_err()
+        );
+        let changed = ObservationFrame {
+            tick: 1,
+            ..parent.clone()
+        };
+        assert!(
+            verify_boundary(0, true, Some(&browser), &native, Some(&changed), &parent).is_err()
+        );
+        assert!(verify_boundary(1, false, Some(&native), &native, Some(&parent), &parent).is_ok());
+    }
 }

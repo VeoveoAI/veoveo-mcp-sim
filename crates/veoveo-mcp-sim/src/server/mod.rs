@@ -84,12 +84,17 @@ async fn serve(
     .await?;
     let instance = runtime.instance().clone();
     let calls = ServerCalls::discover(registration, metadata, key, http.clone()).await?;
+    let viewer = crate::playback::viewer_build()?;
     let work = Arc::new(Work {
         hub: args.hub_issuer.clone().context("Hub issuer is required")?,
         http: http.clone(),
         wall_timeout: Duration::from_secs(args.wall_timeout_secs),
         root: args.runs_directory.clone(),
         nexus_gpu: Arc::new(tokio::sync::Semaphore::new(args.nexus_gpu_jobs.into())),
+        browser_kernel: viewer.as_deref().map(crate::playback::kernel_digest),
+        app_origin: registration
+            .app_origin()
+            .map(|origin| origin.as_str().to_owned()),
         live: Arc::default(),
     });
     let tasks = SimTasks::new(runtime.clone(), work.clone());
@@ -118,7 +123,9 @@ async fn serve(
     let playback = crate::playback::routes(
         args.hub_issuer.clone().context("Hub issuer is required")?,
         http.clone(),
-    )?;
+        viewer,
+        live.clone(),
+    );
     let hosted = HostedServer::for_domain::<SimMcp>()
         .deployment(deployment, args.allow_loopback_hosts)?
         .allowed_hosts(args.allowed_hosts.iter().cloned())
@@ -130,6 +137,7 @@ async fn serve(
         .calls(calls)
         .app_origin(registration.app_origin().cloned())
         .authenticated_routes(playback)
+        .authenticated_routes(crate::nexus::browser::routes(live))
         .readiness(move || {
             let instance = ready_instance.clone();
             async move { !instance.is_lost() }

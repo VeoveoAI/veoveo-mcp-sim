@@ -81,6 +81,18 @@ impl DurableTaskService for SimTasks {
             request.arguments.unwrap_or_default(),
         ))
         .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+        if request.execution == crate::api::RunExecution::Browser
+            && (self.work.browser_kernel.is_none()
+                || self.work.app_origin.is_none()
+                || !caller
+                    .identity
+                    .grants(&crate::api::SimPermission::RunsRead.name()))
+        {
+            return Err(McpError::invalid_request(
+                "browser execution is unavailable to this caller",
+                None,
+            ));
+        }
         if request.fork_move.is_some()
             && !caller
                 .identity
@@ -158,6 +170,28 @@ impl DurableTaskService for SimTasks {
                 .to_uri()
                 .map_err(internal)?;
             let mut live = serde_json::json!({"uri":uri});
+            if let Some(execution) = crate::nexus::browser::placement(&snapshot) {
+                live["execution"] = serde_json::json!(execution);
+                if execution == crate::api::RunExecution::Background
+                    && !snapshot.is_terminal()
+                    && !self.work.live.is_active(snapshot.task_id)
+                    && self.work.nexus_gpu.available_permits() == 0
+                {
+                    live["serverGpu"] = serde_json::json!("busy");
+                }
+                if execution == crate::api::RunExecution::Browser
+                    && !snapshot.is_terminal()
+                    && caller
+                        .identity
+                        .grants(&crate::api::SimPermission::RunsRun.name())
+                    && let Some(link) = self.work.browser_url(snapshot.task_id)
+                {
+                    live["executorUri"] = serde_json::json!(link);
+                }
+            }
+            if let Some(compatibility) = self.work.live.compatibility(snapshot.task_id) {
+                live["compatibilityId"] = serde_json::json!(compatibility);
+            }
             if !snapshot.is_terminal()
                 && let Some((tick, native)) = self.work.live.current_native(snapshot.task_id)
             {

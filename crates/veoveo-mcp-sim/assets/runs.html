@@ -1037,7 +1037,11 @@ output {
 <body>
 <main class="shell">
 <header class="app-nav"><span class="brand">Simulation</span><button id="view-runs" aria-pressed="true">Recent runs</button><button id="view-projects" aria-pressed="false">Projects</button><span class="spacer"></span><button id="refresh">Refresh runs</button><button id="library">Artifacts</button></header>
-<section id="nexus-launch" aria-label="Launch a Nexus scenario" hidden data-nexus-origin="" data-nexus-run="false">
+<section id="nexus-placement" class="row" aria-label="Simulation execution location" hidden>
+<label>Run location <select id="nexus-execution" aria-describedby="nexus-execution-guidance"><option value="browser">In this browser</option><option value="background">On the server in background</option></select></label>
+<p id="nexus-execution-guidance" class="source-note"></p>
+</section>
+<section id="nexus-launch" aria-label="Launch a Nexus scenario" hidden data-nexus-origin="" data-nexus-run="false" data-nexus-app-origin="">
 <label>Scenario URL<input id="nexus-url" type="url" required maxlength="8192" spellcheck="false" autocomplete="off"></label>
 <button id="nexus-start" type="button" class="primary">Run Nexus scenario</button>
 <span id="nexus-rerun-context" hidden>Rerun the selected report with a fresh URL for the same inputs.</span>
@@ -1062,6 +1066,7 @@ const fullReview=document.getElementById('sim-review-data')?JSON.parse(document.
 const $=id=>document.getElementById(id),pending=new Map(),rows=new Map();
 const nexusOrigin=$('nexus-launch').dataset.nexusOrigin;
 const nexusCanRun=$('nexus-launch').dataset.nexusRun==='true';
+const nexusAppOrigin=$('nexus-launch').dataset.nexusAppOrigin;
 let startingTask=false;
 let nexusParentReport=null,nexusForkPoint=null,nexusForkMove=null;
 /* nexus-navigation:start */
@@ -1109,6 +1114,13 @@ function nexusTick(history){
 function nexusRunId(uri){
  const match=typeof uri==='string'?/^sim:\/\/runs\/([a-f0-9-]+)\/observations$/.exec(uri):null;
  return match&&uuidPattern.test(match[1])?match[1]:null;
+}
+function nexusExecutorLink(meta){
+ if(meta?.execution!=='browser'||!uuidPattern.test(meta.run)||typeof meta.executorUri!=='string'||!nexusAppOrigin)return null;
+ try{
+  const url=new URL(meta.executorUri);
+  return url.origin===nexusAppOrigin&&!url.username&&!url.password&&!url.search&&!url.hash&&url.pathname==='/execute/'+meta.run?url.href:null;
+ }catch{return null}
 }
 function nexusLiveLink(task){
  if(!['working','input_required'].includes(task.status))return null;
@@ -1864,6 +1876,10 @@ function renderNexus(value){
  };
  header.append(title,open);
  root.replaceChildren(header,node('p',facts.outcome?human(facts.outcome):'Outcome unavailable','outcome'));
+ const placement=value.document.execution==='browser'?'Browser execution · caller-supplied physics measurements':'Background execution';
+ root.append(node('p',placement,'source-note'));
+ const compatibility=value.document.executables?.nexusContinuation;
+ if(/^[a-f0-9]{64}$/.test(compatibility??''))root.append(detail('Execution details',{compatibilityId:compatibility}));
  const origin=value.document.forkOrigin,parent=value.document.parentReport?.artifact;
  if(origin&&uuidPattern.test(parent)&&nativePointId(origin.point)&&Number.isSafeInteger(origin.tick)){
   root.append(node('p','Selected parent boundary · tick '+origin.tick,'source-note'));
@@ -2327,7 +2343,7 @@ async function readReopenedTask(id){
   ||(value.report!=null&&(!ended||!uuidPattern.test(value.report))))throw Error('Task unavailable');
  return {taskId:id,status:advance?'working':value.state,state:value.state,pollIntervalMs:value.pollIntervalMs,
   report:value.report,canRetryRetention:value.state==='failed'&&value.report==null&&value.canRetryRetention===true,_meta:{'ai.veoveo/sim-live':{uri:expected,lastTick:value.lastTick,point:value.point,
-   moves:value.state==='running'&&value.moves===true,canApply:value.canApply===true}}};
+   execution:value.execution,compatibilityId:value.compatibilityId,moves:value.state==='running'&&value.moves===true,canApply:value.canApply===true}}};
 }
 async function openNexusTask(id){
  const generation=++openGeneration;
@@ -2404,9 +2420,15 @@ function taskView(t){
  const shown={...t,_meta:Object.keys(discovery).length?discovery:undefined};
  $('task').hidden=false;$('task-status').textContent=human(t.state??t.status);$('task-detail').textContent=JSON.stringify(shown,null,2);$('cancel').hidden=!task||task.reopened===true;
  if(task){task.liveMeta=meta;if(meta){task.nexus=true;task.run=meta.run;}}
+ if(meta?.execution==='browser'&&task?.requestedExecution==='browser'&&!task.executionOpened){
+  const url=nexusExecutorLink(meta);
+  if(url){task.executionOpened=true;openLink(url)}
+ }
  const live=meta?nexusLiveLink(t):null,button=$('earth-live');button.hidden=!live;button.onclick=live?()=>openLink(live):null;
  const measured=nativePointId(meta?.point)&&Number.isSafeInteger(meta?.lastTick)&&meta.lastTick>=0;
- const native=$('task-native');native.hidden=!measured;native.textContent=measured?'Observed tick '+meta.lastTick+' · native point '+meta.point:'';
+ const native=$('task-native');native.hidden=!measured&&!meta?.execution;
+ const placement=meta?.execution==='browser'?'Browser execution · caller-supplied measurements':meta?.execution==='background'?'Background execution':'';
+ native.textContent=[placement,measured?'Observed tick '+meta.lastTick+' · native point '+meta.point:'',meta?.serverGpu==='busy'?'Waiting for a server GPU slot':''].filter(Boolean).join(' · ');
  const parent=task?.parent,back=$('task-parent');
  back.hidden=!parent;back.onclick=parent?()=>selectReport(parent):null;
  const show=$('live-moves');show.hidden=meta?.moves!==true;show.onclick=show.hidden?null:()=>inspectLiveMoves(task);
@@ -2415,14 +2437,20 @@ function taskView(t){
 }
 async function runAgain(args){
  if(currentTask||startingTask)return;
+ const execution=$('nexus-execution').value==='browser'?'browser':'background';
+ const history=activeHistory?.report===args.parentReport?activeHistory:null;
+ const tick=nexusTick(history);
+ if(args.forkPoint&&Number.isInteger(tick)&&tick>0&&execution!==(selected?.document?.execution??'background')){
+  $('error').textContent='Choose the parent’s run location for this stepped fork, or use Run again to start from tick zero.';return;
+ }
  const generation=openGeneration;
  startingTask=true;updateNexusLaunch();$('error').textContent='';
  try{
-  const value=await request('tools/call',{name:'run',arguments:args});
+  const value=await request('tools/call',{name:'run',arguments:execution==='browser'?{...args,execution}:args});
   if(closed||generation!==openGeneration)return;
   if(value.resultType!=='task')throw Error(value.content?.find(x=>x.text)?.text||'The simulation did not start as a Task');
   if(nexusParentReport&&nexusParentReport===args.parentReport)setNexusParent(null);
-  currentTask={id:value.taskId,nexus:true,parent:args.parentReport};taskView(value);render();schedule(value.pollIntervalMs);
+  currentTask={id:value.taskId,nexus:true,parent:args.parentReport,requestedExecution:execution};taskView(value);render();schedule(value.pollIntervalMs);
  }catch(e){if(generation===openGeneration&&!closed)error(e)}finally{startingTask=false;updateNexusLaunch()}
 }
 function schedule(ms){clearTimeout(pollTimer);if(currentTask&&!closed)pollTimer=setTimeout(poll,Math.min(10000,Math.max(500,Number(ms)||1000)))}
@@ -2786,6 +2814,15 @@ function projectBrowser() {
 /* project-browser:end */
 
 const projects = fullReview ? null : projectBrowser();
+$('nexus-placement').hidden=!nexusCanRun||!nexusAppOrigin;
+const executionChoice=$('nexus-execution');
+if(!nexusAppOrigin)executionChoice.value='background';
+const placementGuidance=()=>{
+ $('nexus-execution-guidance').textContent=executionChoice.value==='browser'
+  ?'This run uses your WebGPU device. Keep its execution tab open.'
+  :'The server runs the solver. You can close the page while the Task runs.';
+};
+executionChoice.addEventListener('change',placementGuidance);placementGuidance();
 $('nexus-launch').hidden=!nexusCanRun||!!fullReview;
 $('nexus-new-run').onclick=()=>setNexusParent(null);
 bindInputAction($('nexus-url'),$('nexus-start'),()=>{

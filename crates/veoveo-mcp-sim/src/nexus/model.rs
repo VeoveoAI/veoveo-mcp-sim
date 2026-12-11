@@ -8,9 +8,9 @@ pub(super) use crate::physics_kernel::model::{Compiled, effective};
 use anyhow::Result;
 use rhai::{Array, Dynamic, Engine};
 
-pub(super) fn compile(source: Source) -> Result<Compiled> {
+pub(super) fn compile(source: &Source) -> Result<Compiled> {
     let mut model = model::compile(&source.bytes)?;
-    if let Some(native) = source.native_lore {
+    if let Some(native) = &source.native_lore {
         model.info.skill_uris = model
             .info
             .descriptor
@@ -19,7 +19,7 @@ pub(super) fn compile(source: Source) -> Result<Compiled> {
             .filter_map(|reference| match reference {
                 ModelSkillReference::Published(uri) => Some(uri.clone()),
                 ModelSkillReference::Relative { path } => {
-                    crate::package_skills::reference(&native, path)
+                    crate::package_skills::reference(native, path)
                 }
             })
             .collect();

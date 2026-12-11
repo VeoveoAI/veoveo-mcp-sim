@@ -67,18 +67,25 @@ browser receives no source credentials. Sim sends the next effective controls
 and checks the returned measurement's tick, admitted vehicles and links, and
 finite physical values. It computes speeds from consecutive positions and
 derives physical arrival, settling and economic effects from the measurements
-and its own rules. A browser measurement is
-caller-supplied evidence. The browser has no authority to post a native receipt.
+and its own rules. Tick zero matches the shared chassis and URDF placement.
+Each articulated sample agrees with its root link and admitted joint anchors.
+The server rejects a displacement above two metres per tick or penetration
+more than a quarter metre into the arena floor. These consistency checks leave
+browser measurements as caller-supplied evidence. The browser has no authority
+to post a native receipt.
 Execution mode and the device compatibility ID appear in live status, the
 recording and retained report, and in the viewer.
 
 An executing tab that disconnects, loses its device or exceeds its deadline
 ends the Task with the corresponding failure or cancellation. Observers use
 the existing independent live observation channel. A missing or busy device
-does not change the selected location. A point fork verifies the prior physical
-prefix with the original admitted modules and a compatible execution device
-before starting independent child steps. Device incompatibility leaves a fresh
-rerun available from tick zero.
+does not change the selected location. A run, rerun or fork selects its location
+before it starts and keeps it through completion. At a nonzero fork point Sim
+verifies the prior physical prefix with the original admitted modules and a
+compatible executable and device at the parent's location. A fork of the
+initial native point may use either location if the pinned inputs and exact
+initial frame match, since the new world has taken no steps. Incompatibility
+leaves a separate rerun available from tick zero.
 
 ### Scenario input and Rhai
 

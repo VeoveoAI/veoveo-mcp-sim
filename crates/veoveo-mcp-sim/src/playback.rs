@@ -13,6 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+pub(crate) use nexus_web::ViewerBuild;
 pub(crate) use nexus_web::canonical_nexus_uri;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,17 +35,35 @@ struct Service {
     hub: url::Url,
     http: reqwest::Client,
     replay: Option<Arc<nexus_web::ViewerBuild>>,
+    live: crate::nexus::live::LiveRoutes,
 }
-pub(crate) fn routes(hub: url::Url, http: reqwest::Client) -> Result<Router> {
-    let replay = std::env::var_os("VEOVEO_SIM_REPLAY_DIRECTORY")
+pub(crate) fn viewer_build() -> Result<Option<Arc<ViewerBuild>>> {
+    std::env::var_os("VEOVEO_SIM_REPLAY_DIRECTORY")
         .map(|path| nexus_web::ViewerBuild::read(std::path::Path::new(&path)).map(Arc::new))
-        .transpose()?;
-    Ok(Router::new()
+        .transpose()
+}
+
+pub(crate) fn kernel_digest(build: &ViewerBuild) -> crate::api::Digest {
+    build.kernel_digest()
+}
+
+pub(crate) fn routes(
+    hub: url::Url,
+    http: reqwest::Client,
+    replay: Option<Arc<ViewerBuild>>,
+    live: crate::nexus::live::LiveRoutes,
+) -> Router {
+    Router::new()
         .route("/review/{report}", get(review))
         .route("/review/{report}/video", get(video))
         .route("/review/{report}/assets", get(selected_assets))
         .merge(nexus_web::routes())
-        .with_state(Service { hub, http, replay }))
+        .with_state(Service {
+            hub,
+            http,
+            replay,
+            live,
+        })
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
