@@ -270,7 +270,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
      respond({structuredContent:page,content:[]});return;
     }
     if(name==='list_runs'){value={reports:reportPages?.[message.params.arguments.cursor?'next':'initial']??(listing||(projectsFixture?[]:[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}])),nextCursor:reportPages&&!message.params.arguments.cursor?'next-page':null};if(holdListing){const held=value;heldListingReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
-    else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value={...report,report:message.params.arguments.report,reviewUri:'https://sim.example/review/'+encodeURIComponent(message.params.arguments.report)};const held=value,failed=reportFailures-->0||reportFailureIds.includes(message.params.arguments.report),reply=()=>respond(failed?{isError:true,content:[{text:'report is unavailable or not readable by the caller; private provider diagnostic'}]}:{structuredContent:held,content:[]});if(holdRunRead){heldRunReads.push(reply);return;}reply();return;}
+    else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value={...report,report:message.params.arguments.report,reviewUri:'https://sim.example/review/'+encodeURIComponent(message.params.arguments.report)+(nexusTimeline&&nexusRecording?'/3d':'')};const held=value,failed=reportFailures-->0||reportFailureIds.includes(message.params.arguments.report),reply=()=>respond(failed?{isError:true,content:[{text:'report is unavailable or not readable by the caller; private provider diagnostic'}]}:{structuredContent:held,content:[]});if(holdRunRead){heldRunReads.push(reply);return;}reply();return;}
     else if(name==='inspect_assets'){initialTitles.push(ids.get('inspection').querySelector('h1')?.textContent);if(deniedAssets){respond({isError:true,content:[{text:'Current source unavailable'}]});return;}const requested=message.params.arguments.trial??(family==='game'?defaultRecordingTrial:null),askedReport=message.params.arguments.report;value=family==='game'?{...assets,report:askedReport,trial:requested,video:noTrialMedia||partialTrialMedia&&requested!=='trial-0002'?null:assets.video,reviewUri:'https://sim.example/review/'+askedReport+'?trial='+requested}:{...assets,report:askedReport};if(holdAssetsRead){const held=value;heldAssetReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
     else if(name==='inspect_timeline'){if(holdTimelineRead){heldTimelineReads.push(()=>respond({structuredContent:history,content:[]}));return;}if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nexusTimeline&&message.params.arguments.point){
      const point=message.params.arguments.point,index=history.ancestors.indexOf(point);
@@ -2177,6 +2177,35 @@ test('the Nexus App shows a genuine step-zero miss and preserves the physical re
   assert.match(panel.textContent,denied?/Timeline did not load/:/Initial semantic state/);
   assert.doesNotMatch(panel.textContent,/temporary provider-specific failure/);
  }
+});
+
+test('recording actions stay directly below the selected tick across a native Timeline rerender',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const ancestors=['run-'+'a'.repeat(32)+':0','run-'+'b'.repeat(32)+':1','run-'+'c'.repeat(32)+':2'];
+ const nexusTimeline={point:ancestors[2],recordedPoint:ancestors[2],ancestors,document:{frames:[{},{}]},
+  nexusDeliveries:[{entity:'rover-east',tick:299,point:ancestors[1]},{entity:'warehouse-cart',tick:551,point:ancestors[2]}]};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusRecording:recording});
+ await settle();
+ const panel=app.ids.get('inspection');
+ const [actions]=panel.children.filter(child=>child.attributes['aria-label']==='Recording actions');
+ const button=actions.querySelectorAll('button').find(control=>control.textContent==='Replay in 3D');
+ const tick=panel.children.find(child=>child.tagName==='p'&&child.attributes['aria-live']==='polite');
+ const tree=panel.children.find(child=>child.id==='native-history');
+ const verifyOrder=()=>{
+  assert.deepEqual(panel.children.filter(child=>child.attributes['aria-label']==='Recording actions'),[actions]);
+  assert.equal(panel.children[panel.children.indexOf(tick)+1],actions);
+  assert.ok(panel.children.indexOf(actions)<panel.children.indexOf(tree));
+  assert.equal(actions.querySelectorAll('button')[0],button);
+ };
+ verifyOrder();
+ assert.match(tick.textContent,/warehouse-cart delivered at tick 551/);
+ await panel.querySelectorAll('button').find(control=>control.textContent==='Inspect rover-east delivery · tick 299').onclick();
+ assert.equal(app.selectedHistories.length,2);
+ assert.match(tick.textContent,/rover-east delivered at tick 299/);
+ verifyOrder();
+ await button.onclick();
+ assert.equal(app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url,
+  `https://sim.example/review/${report}/3d?tick=299`);
 });
 
 test('a native selection reopens in Sim and seeks Earth only at its matching recorded tick',async()=>{

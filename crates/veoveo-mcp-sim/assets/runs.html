@@ -1882,7 +1882,9 @@ function renderNexus(value){
  const history=historyFor(value),events=node('nav',undefined,'actions'),tick=node('p',undefined,'source-note');
  events.setAttribute('aria-label','Delivery points');tick.setAttribute('aria-live','polite');
  history.nexusLinks=events;history.nexusTick=tick;
- root.append(node('h2','Timeline'),events,tick,history.status,history.element);
+ root.append(node('h2','Timeline'),events,tick);
+ if(!fullReview)root.append(nexusRecordingActions(value));
+ root.append(history.status,history.element);
  if(value.document.physical?.mission?.nativeEconomy){
   closeForkMoves(history);
   history.nexusMovePanel=node('section',undefined,'source-note');
@@ -1890,12 +1892,13 @@ function renderNexus(value){
   root.append(history.nexusMovePanel);
  }
  updateNexusTimeline(value,history);
- if(fullReview)return;
- root.append(nexusFamily(value));
- if(!nexusRecordingLink(value)){
-  root.append(node('p','A pose recording is not available to this account.','muted'));return;
- }
+ if(!fullReview)root.append(nexusFamily(value));
+}
+function nexusRecordingActions(value){
+ if(!nexusRecordingLink(value))return node('p','A pose recording is not available to this account.','muted');
  const actions=node('div',undefined,'actions');
+ actions.setAttribute('role','group');
+ actions.setAttribute('aria-label','Recording actions');
  for(const [label,target] of [['Replay in 3D','3d'],['Replay in Earth','earth'],['Open pose recording','artifact']]){
   if(!nexusRecordingLink(value,target))continue;
   const button=node('button',label,target==='3d'?'primary':undefined);
@@ -1920,7 +1923,7 @@ function renderNexus(value){
   };
   actions.append(button);
  }
- root.append(actions);
+ return actions;
 }
 async function loadNexusComparison(value,parent,origin,button,panel,tick){
  const generation=openGeneration;

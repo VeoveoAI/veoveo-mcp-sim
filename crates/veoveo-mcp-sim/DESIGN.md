@@ -833,6 +833,9 @@ The viewer opens held at the measured tick of the selected native point,
 including tick zero. An unmapped point has no physical tick. If there is no
 mapped selection, the viewer opens at the initial state. Pending or changed
 selection cannot apply an older navigation response.
+The recording actions sit directly under the selected tick and above the
+expanded TimelineTree. Changing native points updates the tick and tree
+without rebuilding or rebinding the recording actions.
 
 The browser page and its same-origin recording request require the current
 caller's Sim App access and independent report and recording admissions.
