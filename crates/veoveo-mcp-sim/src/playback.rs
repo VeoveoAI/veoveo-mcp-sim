@@ -16,6 +16,7 @@ use axum::{
 pub(crate) use nexus_web::canonical_nexus_uri;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tokio::io::AsyncReadExt as _;
 use veoveo_hub_sdk::{
     HubInternalIdentity,
@@ -32,14 +33,18 @@ const VIDEO_LIMIT: u64 = 96 * 1024 * 1024;
 struct Service {
     hub: url::Url,
     http: reqwest::Client,
+    replay: Option<Arc<nexus_web::ViewerBuild>>,
 }
-pub(crate) fn routes(hub: url::Url, http: reqwest::Client) -> Router {
-    Router::new()
+pub(crate) fn routes(hub: url::Url, http: reqwest::Client) -> Result<Router> {
+    let replay = std::env::var_os("VEOVEO_SIM_REPLAY_DIRECTORY")
+        .map(|path| nexus_web::ViewerBuild::read(std::path::Path::new(&path)).map(Arc::new))
+        .transpose()?;
+    Ok(Router::new()
         .route("/review/{report}", get(review))
         .route("/review/{report}/video", get(video))
         .route("/review/{report}/assets", get(selected_assets))
         .merge(nexus_web::routes())
-        .with_state(Service { hub, http })
+        .with_state(Service { hub, http, replay }))
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]

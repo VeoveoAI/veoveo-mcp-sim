@@ -2,8 +2,10 @@
 # Native factory startup runs this exact checked-out server source.
 set -eu
 export CARGO_BUILD_JOBS=1
+sh openshell/build-replay.sh
 cargo build --locked --release --features server --bin veoveo-mcp-sim
 export VEOVEO_KEY_DIRECTORY=/sandbox/state/keys
+export VEOVEO_SIM_REPLAY_DIRECTORY="${CARGO_TARGET_DIR:-target}/replay"
 export VEOVEO_SIM_RUNS_DIRECTORY=/sandbox/state/sim/runs
 export VEOVEO_SIM_WALL_TIMEOUT_SECS="${VEOVEO_SIM_WALL_TIMEOUT_SECS:-7200}"
 mkdir -p "$VEOVEO_KEY_DIRECTORY" "$VEOVEO_SIM_RUNS_DIRECTORY"

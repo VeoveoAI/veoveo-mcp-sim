@@ -1,0 +1,755 @@
+//! The shared desktop and WebGPU replay scene.
+mod framing;
+
+use crate::api::assembly::{PartGeometry, PartLayout};
+use crate::api::live::{LiveCursor, ObservationFrame, ObservationState, RunObservations};
+use crate::api::replay::Replay;
+use bevy::{core_pipeline::tonemapping::Tonemapping, prelude::*};
+use framing::CourseBounds;
+
+const ROVER_COLORS: [Color; 4] = [
+    Color::srgb(0.16, 0.80, 0.71),
+    Color::srgb(0.98, 0.58, 0.22),
+    Color::srgb(0.55, 0.71, 1.0),
+    Color::srgb(0.94, 0.53, 0.73),
+];
+
+#[derive(Resource)]
+pub struct Display {
+    source: Source,
+    sample: f64,
+    playing: bool,
+    live_cursor: LiveCursor,
+}
+
+enum Source {
+    Recording(Replay),
+    Live(LiveDisplay),
+}
+
+struct LiveDisplay {
+    observation: RunObservations,
+    unavailable: bool,
+}
+
+/// The same scene and clock on desktop and in the browser's canvas.
+pub struct ReplayScene {
+    pub canvas_hud: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, SystemSet)]
+pub struct ReplayFrame;
+
+impl Plugin for ReplayScene {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(ClearColor(Color::srgb(0.055, 0.080, 0.10)))
+            .init_resource::<ReplayCamera>()
+            .add_systems(Startup, setup)
+            .add_systems(
+                Update,
+                (advance, draw, fit_camera).chain().in_set(ReplayFrame),
+            );
+        if self.canvas_hud {
+            app.add_systems(Startup, setup_hud)
+                .add_systems(Update, desktop_input.before(ReplayFrame));
+        }
+    }
+}
+
+pub enum PlaybackControl {
+    Toggle,
+    Seek(u32),
+    Step(i32),
+    Second(i32),
+    First,
+    Last,
+    NextDelivery,
+}
+
+#[derive(PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackStatus {
+    tick: u32,
+    first_tick: u32,
+    last_tick: u32,
+    playing: bool,
+    vehicles: Vec<VehicleStatus>,
+}
+
+#[derive(PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VehicleStatus {
+    entity: String,
+    delivery_tick: Option<u32>,
+}
+
+struct Layout<'a> {
+    entity: &'a str,
+    half_extents_m: [f32; 3],
+    start_xz_m: [f32; 2],
+    destination_xz_m: Option<[f32; 2]>,
+    delivered_tick: Option<u32>,
+    parts: &'a [PartLayout],
+}
+
+impl Display {
+    pub fn recording(
+        replay: Replay,
+        tick: u32,
+    ) -> Result<Self, crate::api::replay::RecordingError> {
+        if tick > replay.last_tick() {
+            return Err(crate::api::replay::RecordingError::Contract);
+        }
+        Ok(Self {
+            source: Source::Recording(replay),
+            sample: f64::from(tick),
+            playing: false,
+            live_cursor: LiveCursor::default(),
+        })
+    }
+
+    pub fn live(observation: RunObservations) -> Self {
+        Self {
+            source: Source::Live(LiveDisplay {
+                observation,
+                unavailable: false,
+            }),
+            sample: 0.0,
+            playing: false,
+            live_cursor: LiveCursor::default(),
+        }
+    }
+
+    /// Keep the latest valid window, and clear its visual authority after a refusal.
+    pub fn observe(&mut self, update: Option<RunObservations>, unavailable: bool) {
+        let Source::Live(live) = &mut self.source else {
+            return;
+        };
+        live.unavailable |= unavailable;
+        let Some(update) = update.filter(|update| update.run == live.observation.run) else {
+            return;
+        };
+        if update.state == ObservationState::Stopped {
+            live.observation.state = ObservationState::Stopped;
+        } else if update.last_tick >= live.observation.last_tick {
+            if live.observation.same_part_layout(&update) {
+                live.observation = update;
+            } else {
+                live.unavailable = true;
+            }
+        }
+    }
+
+    pub fn status(&self) -> PlaybackStatus {
+        let (first_tick, last_tick, playing) = match &self.source {
+            Source::Recording(replay) => (0, replay.last_tick(), self.playing),
+            Source::Live(live) => (
+                live.observation.first_tick.unwrap_or(0),
+                live.observation.last_tick.unwrap_or(0),
+                self.live_cursor == LiveCursor::Following
+                    && live.observation.state != ObservationState::Stopped,
+            ),
+        };
+        PlaybackStatus {
+            tick: self.tick(),
+            first_tick,
+            last_tick,
+            playing,
+            vehicles: self
+                .layouts()
+                .into_iter()
+                .map(|vehicle| VehicleStatus {
+                    entity: vehicle.entity.to_owned(),
+                    delivery_tick: vehicle.delivered_tick,
+                })
+                .collect(),
+        }
+    }
+
+    pub fn control(&mut self, control: PlaybackControl) {
+        use PlaybackControl::*;
+        let tick = self.tick();
+        match &self.source {
+            Source::Recording(replay) => {
+                let last = replay.last_tick();
+                let target = match control {
+                    Toggle => {
+                        if tick == last {
+                            self.seek(0, last);
+                        }
+                        self.playing = !self.playing && last > 0;
+                        return;
+                    }
+                    Seek(target) => target,
+                    Step(delta) => tick.saturating_add_signed(delta),
+                    Second(delta) => tick.saturating_add_signed(
+                        delta.saturating_mul(replay.ticks_per_second as i32),
+                    ),
+                    First => 0,
+                    Last => last,
+                    NextDelivery => {
+                        let Some(next) = replay
+                            .deliveries
+                            .iter()
+                            .map(|delivery| delivery.tick)
+                            .filter(|at| *at > tick)
+                            .min()
+                            .or_else(|| replay.deliveries.first().map(|delivery| delivery.tick))
+                        else {
+                            return;
+                        };
+                        next
+                    }
+                };
+                self.seek(target, last);
+            }
+            Source::Live(live) => {
+                let window = &live.observation;
+                let target = match control {
+                    Toggle => {
+                        self.live_cursor.toggle(window);
+                        return;
+                    }
+                    Seek(target) => target,
+                    Step(delta) => tick.saturating_add_signed(delta),
+                    Second(delta) => tick.saturating_add_signed(
+                        delta.saturating_mul(window.ticks_per_second as i32),
+                    ),
+                    First => window.first_tick.unwrap_or(tick),
+                    Last => {
+                        self.live_cursor = LiveCursor::Following;
+                        return;
+                    }
+                    NextDelivery => return,
+                };
+                self.live_cursor.seek(window, target);
+            }
+        }
+    }
+
+    fn tick(&self) -> u32 {
+        match &self.source {
+            Source::Recording(_) => self.sample.floor() as u32,
+            Source::Live(_) => self.frame().tick,
+        }
+    }
+
+    fn seek(&mut self, tick: u32, last: u32) {
+        self.playing = false;
+        self.sample = f64::from(tick.min(last));
+    }
+
+    fn frame(&self) -> &ObservationFrame {
+        match &self.source {
+            Source::Recording(replay) => replay.frame(self.tick()),
+            Source::Live(follow) => {
+                self.live_cursor
+                    .select(&follow.observation)
+                    .expect("initial live frame")
+                    .frame
+            }
+        }
+    }
+
+    fn layouts(&self) -> Vec<Layout<'_>> {
+        match &self.source {
+            Source::Recording(replay) => replay
+                .vehicles
+                .iter()
+                .map(|vehicle| Layout {
+                    entity: &vehicle.entity,
+                    half_extents_m: vehicle.half_extents_m,
+                    start_xz_m: vehicle.start_xz_m,
+                    destination_xz_m: Some(replay.destination(vehicle, self.tick())),
+                    delivered_tick: replay
+                        .deliveries
+                        .iter()
+                        .find(|event| event.entity == vehicle.entity)
+                        .map(|event| event.tick),
+                    parts: &vehicle.parts,
+                })
+                .collect(),
+            Source::Live(follow) => follow
+                .observation
+                .vehicles
+                .iter()
+                .map(|vehicle| Layout {
+                    entity: &vehicle.entity,
+                    half_extents_m: vehicle.half_extents_m,
+                    start_xz_m: vehicle.start_xz_m,
+                    destination_xz_m: follow.observation.destination(vehicle, self.tick()),
+                    delivered_tick: vehicle.delivered_tick,
+                    parts: &vehicle.parts,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Component)]
+enum RenderPose {
+    Chassis(usize),
+    Link(usize),
+}
+
+impl RenderPose {
+    fn transform(&self, frame: &ObservationFrame) -> Option<Transform> {
+        let (translation, rotation) = match *self {
+            Self::Chassis(index) => frame
+                .poses
+                .get(index)
+                .map(|pose| (pose.translation_m, pose.rotation_xyzw)),
+            Self::Link(index) => frame
+                .part_poses
+                .get(index)
+                .map(|pose| (pose.translation_m, pose.rotation_xyzw)),
+        }?;
+        Some(
+            Transform::from_translation(Vec3::from_array(translation))
+                .with_rotation(Quat::from_array(rotation)),
+        )
+    }
+}
+
+#[derive(Component)]
+struct Status;
+
+#[derive(Component)]
+struct ReplayHud;
+
+#[derive(Resource)]
+pub struct ReplayCamera {
+    azimuth: f32,
+    elevation: f32,
+    zoom: f32,
+}
+
+impl Default for ReplayCamera {
+    fn default() -> Self {
+        Self {
+            azimuth: 0.0,
+            elevation: 0.0,
+            zoom: 1.0,
+        }
+    }
+}
+
+impl ReplayCamera {
+    pub fn orbit(&mut self, dx: f32, dy: f32) {
+        if dx.is_finite() && dy.is_finite() {
+            self.azimuth = (self.azimuth - 0.008 * dx).rem_euclid(std::f32::consts::TAU);
+            self.elevation = (self.elevation + 0.008 * dy).clamp(-0.49, 0.56);
+        }
+    }
+
+    pub fn zoom(&mut self, delta: f32) {
+        if delta.is_finite() {
+            self.zoom = (self.zoom * (0.0018 * delta).exp()).clamp(0.35, 3.5);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[derive(Resource)]
+struct CourseGrid {
+    centre: Vec3,
+    spacing: f32,
+    lines: i32,
+}
+
+fn setup(
+    mut commands: Commands,
+    display: Res<Display>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let mut minimum = Vec2::splat(f32::INFINITY);
+    let mut maximum = Vec2::splat(f32::NEG_INFINITY);
+    let layouts = display.layouts();
+    let reroutes = match &display.source {
+        Source::Recording(replay) => replay.reroutes.as_slice(),
+        _ => &[],
+    };
+    for position in layouts
+        .iter()
+        .flat_map(|vehicle| std::iter::once(vehicle.start_xz_m).chain(vehicle.destination_xz_m))
+        .chain(reroutes.iter().map(|change| change.destination_xz_m))
+    {
+        let point = Vec2::from_array(position);
+        minimum = minimum.min(point);
+        maximum = maximum.max(point);
+    }
+    let centre = (maximum + minimum) * 0.5;
+    let distance = (maximum - minimum).max_element().max(8.0);
+    let target = Vec3::new(centre.x, 0.0, centre.y);
+    let camera = Transform::from_translation(target + Vec3::new(0.48, 0.95, 0.85) * distance)
+        .looking_at(target, Vec3::Y);
+    let mut bounds = CourseBounds::new(camera.rotation);
+    bounds.include_routes(&layouts);
+    for reroute in reroutes {
+        bounds.include_destination(reroute.destination_xz_m);
+    }
+    match &display.source {
+        Source::Recording(replay) => {
+            for tick in 0..=replay.last_tick() {
+                bounds.include_frame(&layouts, replay.frame(tick));
+            }
+        }
+        Source::Live(_) => bounds.include_frame(&layouts, display.frame()),
+    }
+    commands.insert_resource(bounds);
+    commands.spawn((Camera3d::default(), Tonemapping::ReinhardLuminance, camera));
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 13_000.0,
+            ..default()
+        },
+        Transform::from_xyz(-4.0, 9.0, -2.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        Mesh3d(
+            meshes.add(
+                Plane3d::default()
+                    .mesh()
+                    .size(distance * 3.0, distance * 3.0),
+            ),
+        ),
+        MeshMaterial3d(materials.add(Color::srgb(0.12, 0.17, 0.19))),
+        Transform::from_translation(target),
+    ));
+    let spacing = 2.0_f32.powf((distance / 20.0).log2().ceil()).max(0.25);
+    commands.insert_resource(CourseGrid {
+        centre: target,
+        spacing,
+        lines: (1.5 * distance / spacing).floor().min(30.0) as i32,
+    });
+    let mut part_index = 0;
+    for (index, vehicle) in layouts.iter().enumerate() {
+        if !vehicle.parts.is_empty() {
+            for part in vehicle.parts {
+                let (mesh, color) = match part.geometry {
+                    PartGeometry::Cuboid { half_extents_m } => (
+                        meshes.add(Cuboid::from_size(Vec3::from_array(half_extents_m) * 2.0)),
+                        ROVER_COLORS[index],
+                    ),
+                    PartGeometry::Cylinder {
+                        radius_m,
+                        half_length_m,
+                    } => (
+                        meshes.add(Cylinder::new(radius_m, half_length_m * 2.0)),
+                        Color::srgb(0.22, 0.25, 0.29),
+                    ),
+                };
+                commands.spawn((
+                    RenderPose::Link(part_index),
+                    Transform::default(),
+                    Visibility::default(),
+                    children![(
+                        Mesh3d(mesh),
+                        MeshMaterial3d(materials.add(color)),
+                        Transform::from_translation(Vec3::from_array(
+                            part.collider_pose.translation_m
+                        ))
+                        .with_rotation(Quat::from_array(part.collider_pose.rotation_xyzw)),
+                    )],
+                ));
+                part_index += 1;
+            }
+            continue;
+        }
+        let half = Vec3::from_array(vehicle.half_extents_m);
+        commands.spawn((
+            RenderPose::Chassis(index),
+            Mesh3d(meshes.add(Cuboid::from_size(half * 2.0))),
+            MeshMaterial3d(materials.add(ROVER_COLORS[index])),
+            Transform::default(),
+            children![(
+                Mesh3d(meshes.add(Cuboid::new(half.x, half.y * 0.6, half.z * 0.2))),
+                MeshMaterial3d(materials.add(Color::srgb(0.97, 0.98, 0.96))),
+                Transform::from_xyz(0.0, half.y, -half.z * 0.65),
+            )],
+        ));
+    }
+}
+
+fn setup_hud(mut commands: Commands, display: Res<Display>) {
+    commands.spawn((
+        ReplayHud,
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: px(20), left: px(20),
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::all(px(16)), row_gap: px(8), ..default()
+        },
+        BackgroundColor(Color::srgba(0.035, 0.06, 0.08, 0.95)),
+        children![
+            (Text::new(""), TextFont::from_font_size(18.0), TextColor(Color::WHITE), Status),
+            (Text::new(match &display.source {
+                Source::Recording(_) => "Space  Play/pause     Left/Right  Step one tick     PgUp / PgDn  Seek one second\nHome / End  Start or end     D  Next delivery",
+                Source::Live(_) => "Space  Hold/resume live     Left/Right  Step one tick     PgUp / PgDn  Seek one second\nHome  Oldest observed tick     End  Resume live",
+            }),
+             TextFont::from_font_size(14.0), TextColor(Color::srgb(0.73, 0.81, 0.85))),
+        ],
+    ));
+}
+
+fn fit_camera(
+    display: Res<Display>,
+    mut bounds: ResMut<CourseBounds>,
+    orbit: Res<ReplayCamera>,
+    mut cameras: Query<(&Camera, &mut Transform, &mut Projection), With<Camera3d>>,
+    hud: Query<(&ComputedNode, &UiGlobalTransform), With<ReplayHud>>,
+) {
+    if matches!(&display.source, Source::Live(follow) if !follow.unavailable) {
+        let layouts = display.layouts();
+        bounds.include_routes(&layouts);
+        bounds.include_frame(&layouts, display.frame());
+    }
+    let Ok((camera, mut transform, mut projection)) = cameras.single_mut() else {
+        return;
+    };
+    let (Some(size), Projection::Perspective(perspective)) =
+        (camera.physical_target_size(), &*projection)
+    else {
+        return;
+    };
+    let size = size.as_vec2();
+    // The computed UI centre and size are in physical pixels of this target.
+    // After startup or a resize Bevy supplies the updated layout on its next frame.
+    let hud_top = hud
+        .single()
+        .ok()
+        .filter(|(panel, _)| !panel.is_empty())
+        .map_or(size.y, |(panel, transform)| {
+            transform.translation.y - 0.5 * panel.size().y
+        });
+    if let Some(fit) = bounds.fit(size, hud_top, perspective.fov) {
+        let offset = Quat::from_rotation_y(orbit.azimuth)
+            * Quat::from_axis_angle(bounds.rotation() * Vec3::X, orbit.elevation);
+        let centre = bounds.centre();
+        let translation = centre + offset * (fit.translation - centre) * orbit.zoom;
+        let rotation = offset * bounds.rotation();
+        if transform.translation != translation || transform.rotation != rotation {
+            *transform = Transform::from_translation(translation).with_rotation(rotation);
+        }
+        let far = 1000.0_f32.max(fit.far * orbit.zoom.max(1.0));
+        if perspective.far != far
+            && let Projection::Perspective(perspective) = &mut *projection
+        {
+            perspective.far = far;
+        }
+    }
+}
+
+fn desktop_input(keys: Res<ButtonInput<KeyCode>>, mut display: ResMut<Display>) {
+    let control = [
+        (KeyCode::ArrowLeft, PlaybackControl::Step(-1)),
+        (KeyCode::ArrowRight, PlaybackControl::Step(1)),
+        (KeyCode::PageUp, PlaybackControl::Second(-1)),
+        (KeyCode::PageDown, PlaybackControl::Second(1)),
+        (KeyCode::Home, PlaybackControl::First),
+        (KeyCode::End, PlaybackControl::Last),
+        (KeyCode::KeyD, PlaybackControl::NextDelivery),
+        (KeyCode::Space, PlaybackControl::Toggle),
+    ]
+    .into_iter()
+    .find_map(|(key, control)| keys.just_pressed(key).then_some(control));
+    if let Some(control) = control {
+        display.control(control);
+    }
+}
+
+fn advance(time: Res<Time>, mut display: ResMut<Display>) {
+    if display.playing
+        && let Source::Recording(replay) = &display.source
+    {
+        let last = replay.last_tick();
+        display.sample += time.delta_secs_f64() * f64::from(replay.ticks_per_second);
+        if display.sample >= f64::from(last) {
+            display.seek(last, last);
+        }
+    }
+}
+
+fn draw(
+    display: Res<Display>,
+    mut rovers: Query<(&RenderPose, &mut Transform, &mut Visibility)>,
+    mut labels: Query<&mut Text, With<Status>>,
+    grid: Res<CourseGrid>,
+    mut gizmos: Gizmos,
+) {
+    let tick = display.tick();
+    let frame = display.frame();
+    let unavailable = matches!(&display.source, Source::Live(follow) if follow.unavailable);
+    for (rover, mut transform, mut visibility) in &mut rovers {
+        *visibility = if unavailable {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        if let Some(sample) = rover.transform(frame) {
+            *transform = sample;
+        } else {
+            *visibility = Visibility::Hidden;
+        }
+    }
+    let extent = grid.lines as f32 * grid.spacing;
+    let grid_center = (grid.centre / grid.spacing).round() * grid.spacing;
+    for i in -grid.lines..=grid.lines {
+        let m = i as f32 * grid.spacing;
+        let color = Color::srgb(0.20, 0.27, 0.29);
+        gizmos.line(
+            grid_center + Vec3::new(m, 0.006, -extent),
+            grid_center + Vec3::new(m, 0.006, extent),
+            color,
+        );
+        gizmos.line(
+            grid_center + Vec3::new(-extent, 0.006, m),
+            grid_center + Vec3::new(extent, 0.006, m),
+            color,
+        );
+    }
+    let vehicles = display.layouts();
+    if !unavailable {
+        for (index, vehicle) in vehicles.iter().enumerate() {
+            let Some([x, z]) = vehicle.destination_xz_m else {
+                continue;
+            };
+            let [sx, sz] = vehicle.start_xz_m;
+            let color = ROVER_COLORS[index];
+            gizmos.line(Vec3::new(sx, 0.025, sz), Vec3::new(x, 0.025, z), color);
+            gizmos.line(Vec3::new(x, 0.025, z), Vec3::new(x, 0.48, z), color);
+        }
+    }
+    if labels.is_empty() {
+        return;
+    }
+    let (run, span, stopped) = match &display.source {
+        Source::Recording(replay) => {
+            let playing = if display.playing { "Playing" } else { "Paused" };
+            (
+                replay.invocation,
+                format!("{playing}     Tick {tick} / {}", replay.last_tick()),
+                tick == replay.last_tick(),
+            )
+        }
+        Source::Live(follow) => {
+            let stopped = follow.observation.state == ObservationState::Stopped;
+            let state = match (stopped, display.live_cursor) {
+                (true, _) => "Stopped",
+                (false, LiveCursor::Following) => "Live",
+                (false, LiveCursor::Held(_)) => "Held",
+            };
+            let newest = follow.observation.last_tick.expect("initial live frame");
+            let dropped = display
+                .live_cursor
+                .select(&follow.observation)
+                .and_then(|selected| selected.dropped_tick)
+                .map_or_else(String::new, |lost| {
+                    format!("     Tick {lost} dropped from the window")
+                });
+            (
+                follow.observation.run,
+                format!("{state}     Tick {tick} / {newest}{dropped}"),
+                stopped,
+            )
+        }
+    };
+    let deliveries = vehicles
+        .iter()
+        .map(|vehicle| match vehicle.delivered_tick {
+            Some(delivered) if delivered <= tick => {
+                format!("{} delivered at {delivered}", vehicle.entity)
+            }
+            _ if stopped => format!("{} stopped", vehicle.entity),
+            _ => format!("{} en route", vehicle.entity),
+        })
+        .collect::<Vec<_>>()
+        .join("   ");
+    let status = if unavailable {
+        "Live observations are unavailable".to_owned()
+    } else {
+        format!("{span}\nRun {run}\n{deliveries}")
+    };
+    for mut label in &mut labels {
+        if label.0 != status {
+            label.0.clone_from(&status);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{live::NEXUS_FRAME, replay::RECORDING_FORMAT};
+    use serde_json::json;
+    use veoveo_types::TaskId;
+
+    fn recording() -> Replay {
+        let task = TaskId::new();
+        let turn = Quat::from_rotation_y(0.5).to_array();
+        let frames = (0..=2)
+            .map(|tick| {
+                json!({
+                    "tick": tick, "poses": [{
+                        "entity":"cart", "translationM":[tick, 0.3, 1.0],
+                        "rotationXyzw": [0., 0., 0., 1.], "velocityMps": [0.0, 0.0, 0.0]
+                    }],
+                    "partPoses": [{"translationM":[tick, 0.25, 1.5], "rotationXyzw": turn}]
+                })
+            })
+            .collect::<Vec<_>>();
+        let input = json!({
+            "format": RECORDING_FORMAT, "frame": NEXUS_FRAME, "invocation": task,
+            "ticksPerSecond": 60, "vehicles": [{
+                "entity":"cart", "halfExtentsM":[0.4, 0.3, 0.3],
+                "startXzM":[0.0, 1.0], "destinationXzM":[1.0, 1.0],
+                "deliveryLink":"wheel", "parts":[{
+                    "link":"wheel", "geometry":{"cylinder":{"radiusM":0.2,"halfLengthM":0.1}},
+                    "colliderPose":{"translationM":[0.0, 0.0, 0.1], "rotationXyzw":[0.0, 0.0, 0.0, 1.0]}
+                }]
+            }],
+            "frames": frames, "deliveries":[{"entity":"cart","event":"delivery/cart","tick":2}],
+            "reroutes":[{
+                "run": task, "commandId": uuid::Uuid::new_v4(), "entity":"cart",
+                "destinationXzM":[2.0,1.0], "effectiveTick":1
+            }]
+        });
+        Replay::read(&serde_json::to_vec(&input).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn retained_exact_seek_uses_original_shared_pose_route_and_delivery() {
+        let replay = recording();
+        assert!(Display::recording(replay.clone(), 3).is_err());
+        let mut display = Display::recording(replay, 2).unwrap();
+        assert_eq!(display.status().tick, 2);
+        assert!(!display.status().playing);
+        assert_eq!(display.status().vehicles[0].delivery_tick, Some(2));
+
+        let pose = RenderPose::Link(0).transform(display.frame()).unwrap();
+        assert_eq!(pose.translation, Vec3::new(2.0, 0.25, 1.5));
+        assert_eq!(pose.rotation, Quat::from_rotation_y(0.5));
+        assert_eq!(display.layouts()[0].destination_xz_m, Some([2., 1.]));
+
+        display.control(PlaybackControl::First);
+        assert_eq!(display.status().tick, 0);
+        assert_eq!(display.layouts()[0].destination_xz_m, Some([1., 1.]));
+        assert_eq!(
+            RenderPose::Link(0)
+                .transform(display.frame())
+                .unwrap()
+                .translation
+                .x,
+            0.0
+        );
+        display.control(PlaybackControl::Toggle);
+        assert!(display.status().playing);
+        display.control(PlaybackControl::NextDelivery);
+        assert_eq!(display.status().tick, 2);
+        assert!(!display.status().playing);
+    }
+}

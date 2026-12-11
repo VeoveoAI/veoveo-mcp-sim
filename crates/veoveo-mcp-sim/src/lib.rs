@@ -49,6 +49,8 @@ pub mod projects;
 mod recording;
 #[cfg(feature = "server")]
 mod relationships;
+#[cfg(feature = "replay-render")]
+pub mod replay_viewer;
 #[cfg(feature = "server")]
 mod retention;
 #[cfg(feature = "server")]

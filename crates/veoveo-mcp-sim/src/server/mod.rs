@@ -118,7 +118,7 @@ async fn serve(
     let playback = crate::playback::routes(
         args.hub_issuer.clone().context("Hub issuer is required")?,
         http.clone(),
-    );
+    )?;
     let hosted = HostedServer::for_domain::<SimMcp>()
         .deployment(deployment, args.allow_loopback_hosts)?
         .allowed_hosts(args.allowed_hosts.iter().cloned())

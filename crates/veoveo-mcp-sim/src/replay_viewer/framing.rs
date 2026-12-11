@@ -1,7 +1,7 @@
 //! Stable course bounds and the perspective fit above the replay HUD.
 use super::Layout;
+use crate::api::{assembly::PartGeometry, live::ObservationFrame};
 use bevy::prelude::*;
-use veoveo_mcp_sim::api::{assembly::PartGeometry, live::ObservationFrame};
 
 #[derive(Resource)]
 pub(super) struct CourseBounds {
@@ -22,6 +22,14 @@ impl CourseBounds {
             minimum: Vec3::splat(f32::INFINITY),
             maximum: Vec3::splat(f32::NEG_INFINITY),
         }
+    }
+
+    pub fn rotation(&self) -> Quat {
+        self.rotation
+    }
+
+    pub fn centre(&self) -> Vec3 {
+        self.rotation * ((self.minimum + self.maximum) * 0.5)
     }
 
     pub fn include_routes(&mut self, layouts: &[Layout<'_>]) {
@@ -122,8 +130,8 @@ impl CourseBounds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use veoveo_mcp_sim::api::assembly::{PartLayout, PartTransform};
-    use veoveo_mcp_sim::api::live::PoseObservation;
+    use crate::api::assembly::{PartLayout, PartTransform};
+    use crate::api::live::PoseObservation;
 
     #[test]
     fn course_keeps_early_and_late_colliders_above_the_hud_after_resize() {

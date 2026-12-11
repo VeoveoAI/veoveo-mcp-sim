@@ -12,7 +12,9 @@ publish.workspace = true
 workspace = true
 
 [features]
-replay-viewer = ["contract", "dep:anyhow", "dep:bevy", "dep:bevy_ecs", "dep:clap", "dep:futures", "dep:tokio", "dep:url", "dep:veoveo-hub-sdk-cli", "veoveo-hub-sdk/client"]
+replay-render = ["contract", "dep:bevy", "dep:bevy_ecs"]
+replay-viewer = ["replay-render", "dep:anyhow", "dep:clap", "dep:futures", "dep:tokio", "dep:url", "dep:veoveo-hub-sdk-cli", "veoveo-hub-sdk/client"]
+replay-web = ["replay-render", "dep:wasm-bindgen"]
 default = ["engine"]
 engine = ["dep:rhai", "dep:axionomy", "dep:axionomy-engine", "dep:axionomy-store", "dep:axionomy-studio-api"]
 contract = ["dep:schemars", "dep:veoveo-hub-sdk", "veoveo-hub-sdk/contract", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "veoveo-mcp-artifact/contract"]
@@ -69,6 +71,14 @@ veoveo-mcp-artifact = { workspace = true, optional = true }
 rmcp = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bevy = { workspace = true, optional = true, features = ["x11"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bevy = { workspace = true, optional = true, features = ["webgpu"] }
+wasm-bindgen = { version = "0.2.130", optional = true }
+uuid = { workspace = true, features = ["js"] }
+
 [build-dependencies]
 veoveo-skills = { workspace = true, features = ["build"] }
 
@@ -103,6 +113,10 @@ required-features = ["mission-fixtures"]
 [[bin]]
 name = "nexus-replay"
 required-features = ["replay-viewer"]
+
+[[bin]]
+name = "nexus-replay-web"
+required-features = ["replay-web"]
 
 [[test]]
 name = "hosted_startup"

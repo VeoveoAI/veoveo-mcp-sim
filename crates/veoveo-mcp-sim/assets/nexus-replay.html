@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>Simulation replay</title>
-  <link rel="stylesheet" href="/review/nexus-replay.css">
-  <script type="module" src="/review/nexus-replay.js"></script>
+  <link rel="stylesheet" href="/review/replay/__BUILD__/viewer.css">
+  <script type="module" src="/review/replay/__BUILD__/viewer.js"></script>
 </head>
 <body>
   <main>
@@ -15,7 +15,7 @@
       <p class="units">Local metres</p>
     </header>
     <section class="scene" aria-label="Recorded vehicle scene">
-      <canvas id="view" tabindex="0" aria-label="3D recording" aria-describedby="camera-help"></canvas>
+      <div class="viewport"><canvas id="view" tabindex="0" aria-label="3D recording" aria-describedby="camera-help"></canvas></div>
       <p id="load-state" class="message" role="status">Opening the recording…</p>
       <div class="camera" id="camera" hidden>
         <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
@@ -23,7 +23,6 @@
         <button id="reset" type="button">Reset view</button>
       </div>
       <p id="camera-help" class="camera-help" hidden>Drag to orbit. Scroll or use + and − to zoom.</p>
-      <dl id="vehicles" class="vehicles" aria-label="Vehicles and delivery status" hidden></dl>
     </section>
     <section class="transport" id="transport" aria-label="Playback" hidden>
       <div class="clock">
@@ -32,6 +31,7 @@
         <label class="sr-only" for="seek">Recording tick</label>
         <input id="seek" type="range" min="0" step="1" value="0">
       </div>
+      <dl id="vehicles" class="vehicles" aria-label="Vehicles and delivery status" hidden></dl>
       <div id="deliveries" class="deliveries" aria-label="Delivery ticks"></div>
       <p class="shortcuts">Space plays or pauses. Left and right step a tick. Home and End jump to either end.</p>
     </section>

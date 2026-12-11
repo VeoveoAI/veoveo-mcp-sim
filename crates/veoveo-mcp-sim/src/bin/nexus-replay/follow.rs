@@ -21,13 +21,13 @@ use veoveo_mcp_sim::api::live::{
     LIVE_RESOURCE_META, LiveResource, NEXUS_FRAME, ObservationState, ReadObservations,
     RunObservations,
 };
+use veoveo_mcp_sim::replay_viewer::Display;
 
+#[derive(bevy::prelude::Resource)]
 pub(super) struct Follow {
-    pub(super) observation: RunObservations,
     inbox: Arc<Mutex<Option<RunObservations>>>,
     stop: watch::Sender<bool>,
     failed: Arc<AtomicBool>,
-    pub(super) unavailable: bool,
 }
 
 impl Follow {
@@ -35,7 +35,7 @@ impl Follow {
         hub: Url,
         profile: HubProfileId,
         task: String,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<(Self, RunObservations), Box<dyn std::error::Error>> {
         veoveo_hub_sdk::tls::install()?;
         let grants = GrantStore::new(grant_directory(
             std::env::var_os("VEOVEO_CLI_GRANT_DIRECTORY"),
@@ -75,31 +75,21 @@ impl Follow {
                 }
             })?;
         let observation = first.recv_timeout(Duration::from_secs(90))??;
-        Ok(Self {
+        Ok((
+            Self {
+                inbox,
+                stop,
+                failed,
+            },
             observation,
-            inbox,
-            stop,
-            failed,
-            unavailable: false,
-        })
+        ))
     }
 
-    pub(super) fn refresh(&mut self) {
-        self.unavailable = self.failed.load(Ordering::Acquire);
-        if let Some(update) = self.inbox.lock().expect("desktop observation inbox").take() {
-            if update.state == ObservationState::Stopped {
-                self.observation.state = ObservationState::Stopped;
-            } else if update.run == self.observation.run
-                && update.last_tick >= self.observation.last_tick
-            {
-                if self.observation.same_part_layout(&update) {
-                    self.observation = update;
-                } else {
-                    self.unavailable = true;
-                    self.failed.store(true, Ordering::Release);
-                }
-            }
-        }
+    pub(super) fn refresh(&self, display: &mut Display) {
+        display.observe(
+            self.inbox.lock().expect("desktop observation inbox").take(),
+            self.failed.load(Ordering::Acquire),
+        );
     }
 }
 
