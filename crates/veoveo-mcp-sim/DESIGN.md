@@ -31,7 +31,11 @@ Bevy and Nexus implement delivery runs in the `sim` service through the
 package discovery.
 The Linux Factory uses an NVIDIA Vulkan adapter through WebGPU. Its image installs
 Rust 1.100.0, `cargo-gpu` 0.10.0 and the Rust-GPU compiler for its pinned Nexus
-shader crate. The server can register before acquiring a physics adapter.
+shader crate. The same Factory toolchain includes `wasm32-unknown-unknown` and
+`wasm-bindgen-cli` at the version in the Cargo lock. Startup builds the hosted
+server and browser viewer from the checkout. The compiled viewer belongs to that
+revision's writable build directory. The server can register before acquiring a
+physics adapter.
 It requests an adapter when a Task starts a world. A delivery run names an ordinary HTTP(S)
 `scenarioUrl`. Rust reads the bounded Rhai scenario and resolves its relative
 vehicle URL against the scenario response's final URL. The run needs no
@@ -152,8 +156,9 @@ The viewer replays poses in local metres without running physics or loading
 terrain. It uses the recorded chassis or articulated collider geometry,
 measured orientations, applied routes and delivery ticks.
 
-The optional `nexus-replay` Bevy desktop program opens the caller's downloaded
-recording in local metres. It can also follow the active run using the person's
+The browser viewer and the optional `nexus-replay` desktop program share the
+Bevy scene, pose clock, route geometry and camera in local metres. The desktop
+opens the caller's downloaded recording or follows the active run using the person's
 stored Hub SDK CLI sign-in. It looks in `VEOVEO_CLI_GRANT_DIRECTORY` when set
 and otherwise uses the CLI's standard XDG or home-based grant directory.
 For live follow it resolves the supplied canonical
@@ -843,12 +848,15 @@ The recording request checks its byte length, digest, original run, clock and
 typed Replay format before returning the original bounded JSON bytes with
 `private, no-store`. A selected tick is admitted only inside the measured
 range. The viewer does not read the native snapshot, require a map provider or
-receive a signed storage URL. Its WebGL2 canvas supports perspective orbit,
-zoom, reset, play, hold, exact seek and delivery selection. It renders the
-recording's local axes with a metric grid and distinguishes the vehicles and
-their destinations. A client without WebGL2 sees an explicit unavailable
-state. The same native TimelineTree and its independently authorized snapshot
-remain available if recording access is refused.
+receive a signed storage URL. The browser runs the shared Bevy renderer compiled
+to WebAssembly with WebGPU. Its page owns the controls and same-origin transport,
+and the Bevy app owns playback, perspective orbit, zoom, camera reset, exact
+seek, and the metric scene. The page reports the tick and deliveries the Bevy
+app is displaying. The server serves the generated glue and Wasm from the same
+authenticated App origin, keyed by their build digest so a page uses a matched
+pair. A client without WebGPU sees an explicit unavailable state. The same
+native TimelineTree and its independently authorized snapshot remain available
+if recording access is refused.
 
 **Replay in Earth** is a separate geographic action using normal cross-App
 navigation. The pose recording action opens the authenticated Hub Artifact

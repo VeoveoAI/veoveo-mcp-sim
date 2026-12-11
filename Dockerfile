@@ -13,6 +13,8 @@ ENV XDG_CACHE_HOME=/var/cache/veoveo
 USER sandbox
 COPY --chown=sandbox:sandbox openshell/image/install-nexus-toolchain.sh /tmp/install-nexus-toolchain.sh
 RUN rustup component add clippy rustfmt \
+    && rustup target add wasm32-unknown-unknown \
+    && cargo install --locked --jobs 4 wasm-bindgen-cli@0.2.130 \
     && sh /tmp/install-nexus-toolchain.sh \
     && rm /tmp/install-nexus-toolchain.sh
 
