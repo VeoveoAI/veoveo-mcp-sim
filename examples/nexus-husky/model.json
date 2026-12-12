@@ -1,0 +1,82 @@
+{
+  "abiVersion": 2,
+  "name": "Clearpath Husky delivery rover",
+  "version": "1.0",
+  "description": "A four-wheel skid-steer delivery rover with independently simulated wheel joints.",
+  "controls": [],
+  "observations": [],
+  "assembly": {
+    "deliveryLink": "base_link",
+    "motors": [
+      {
+        "slot": 1,
+        "joint": "front_left_wheel",
+        "maxVelocityRadS": 15.0,
+        "maxEffortNm": 25.0
+      },
+      {
+        "slot": 2,
+        "joint": "rear_left_wheel",
+        "maxVelocityRadS": 15.0,
+        "maxEffortNm": 25.0
+      },
+      {
+        "slot": 3,
+        "joint": "front_right_wheel",
+        "maxVelocityRadS": 15.0,
+        "maxEffortNm": 25.0
+      },
+      {
+        "slot": 4,
+        "joint": "rear_right_wheel",
+        "maxVelocityRadS": 15.0,
+        "maxEffortNm": 25.0
+      }
+    ],
+    "observations": [
+      {
+        "slot": 1,
+        "source": {
+          "kind": "route",
+          "measure": "distanceMetres"
+        }
+      },
+      {
+        "slot": 2,
+        "source": {
+          "kind": "route",
+          "measure": "cruiseMetresPerSecond"
+        }
+      },
+      {
+        "slot": 3,
+        "source": {
+          "kind": "route",
+          "measure": "headingErrorRadians"
+        }
+      }
+    ]
+  },
+  "properties": [
+    {
+      "slot": 1,
+      "key": "steering_gain",
+      "name": "Steering gain",
+      "unit": "1/s",
+      "access": "tunable",
+      "default": 2.5,
+      "min": 1.0,
+      "max": 4.0
+    },
+    {
+      "slot": 2,
+      "key": "drive_scale",
+      "name": "Drive scale",
+      "unit": "1",
+      "access": "tunable",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 1.0
+    }
+  ]
+}

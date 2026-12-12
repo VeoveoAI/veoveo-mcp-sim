@@ -35,7 +35,7 @@ fn scenario() {
                 reroute: #{entity: "rover-east", destinationXzM: [10.25, -1.5]}
             }]
         },
-        geographicAnchor: #{latitude: 59.3275, longitude: 18.0543, ellipsoidHeightM: 40.0}
+        geographicAnchor: #{latitude: 59.327985, longitude: 18.054060, ellipsoidHeightM: 29.4}
     }
 }
 

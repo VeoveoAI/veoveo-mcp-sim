@@ -1,0 +1,88 @@
+<?xml version="1.0"?>
+<!-- Derived from Clearpath Robotics Husky, BSD-3-Clause. See LICENSE-Clearpath. -->
+<robot name="clearpath_husky">
+  <link name="base_link">
+    <visual><geometry><mesh filename="visual/body.glb" /></geometry></visual>
+    <inertial>
+      <origin xyz="-0.00065 -0.085 0.062" />
+      <mass value="46.034" />
+      <inertia ixx="0.6022" ixy="-0.02364" ixz="-0.1197" iyy="1.7386" iyz="-0.001544" izz="2.0296" />
+    </inertial>
+    <collision>
+      <origin xyz="0 0 0.12375" />
+      <geometry><box size="0.9874 0.5709 0.2475" /></geometry>
+    </collision>
+  </link>
+  <link name="front_left_wheel_link">
+    <visual><geometry><mesh filename="visual/wheel.glb" /></geometry></visual>
+    <inertial>
+      <mass value="2.637" />
+      <inertia ixx="0.02467" ixy="0" ixz="0" iyy="0.04411" iyz="0" izz="0.02467" />
+    </inertial>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.5707963267949 0 0" />
+      <geometry><cylinder length="0.1143" radius="0.1651" /></geometry>
+    </collision>
+  </link>
+  <joint name="front_left_wheel" type="continuous">
+    <parent link="base_link" />
+    <child link="front_left_wheel_link" />
+    <origin xyz="0.256 0.2775 0.03282" />
+    <axis xyz="0 1 0" />
+    <limit effort="25" velocity="15" />
+  </joint>
+  <link name="rear_left_wheel_link">
+    <visual><geometry><mesh filename="visual/wheel.glb" /></geometry></visual>
+    <inertial>
+      <mass value="2.637" />
+      <inertia ixx="0.02467" ixy="0" ixz="0" iyy="0.04411" iyz="0" izz="0.02467" />
+    </inertial>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.5707963267949 0 0" />
+      <geometry><cylinder length="0.1143" radius="0.1651" /></geometry>
+    </collision>
+  </link>
+  <joint name="rear_left_wheel" type="continuous">
+    <parent link="base_link" />
+    <child link="rear_left_wheel_link" />
+    <origin xyz="-0.256 0.2775 0.03282" />
+    <axis xyz="0 1 0" />
+    <limit effort="25" velocity="15" />
+  </joint>
+  <link name="front_right_wheel_link">
+    <visual><geometry><mesh filename="visual/wheel.glb" /></geometry></visual>
+    <inertial>
+      <mass value="2.637" />
+      <inertia ixx="0.02467" ixy="0" ixz="0" iyy="0.04411" iyz="0" izz="0.02467" />
+    </inertial>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.5707963267949 0 0" />
+      <geometry><cylinder length="0.1143" radius="0.1651" /></geometry>
+    </collision>
+  </link>
+  <joint name="front_right_wheel" type="continuous">
+    <parent link="base_link" />
+    <child link="front_right_wheel_link" />
+    <origin xyz="0.256 -0.2775 0.03282" />
+    <axis xyz="0 1 0" />
+    <limit effort="25" velocity="15" />
+  </joint>
+  <link name="rear_right_wheel_link">
+    <visual><geometry><mesh filename="visual/wheel.glb" /></geometry></visual>
+    <inertial>
+      <mass value="2.637" />
+      <inertia ixx="0.02467" ixy="0" ixz="0" iyy="0.04411" iyz="0" izz="0.02467" />
+    </inertial>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.5707963267949 0 0" />
+      <geometry><cylinder length="0.1143" radius="0.1651" /></geometry>
+    </collision>
+  </link>
+  <joint name="rear_right_wheel" type="continuous">
+    <parent link="base_link" />
+    <child link="rear_right_wheel_link" />
+    <origin xyz="-0.256 -0.2775 0.03282" />
+    <axis xyz="0 1 0" />
+    <limit effort="25" velocity="15" />
+  </joint>
+</robot>

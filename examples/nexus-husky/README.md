@@ -1,0 +1,42 @@
+# Clearpath Husky delivery rovers
+
+`delivery-with-moves.rhai` runs two four-wheel-drive Huskies in separate
+lanes at a WGS84 street anchor. The same native warehouse economy as the
+[delivery example](../nexus-delivery/README.md) records each rover's
+delivery and offers an east-rover detour. `delivery.rhai` runs one Husky
+locally without a map or authored economy.
+
+From this directory, build the controller and the existing warehouse package.
+
+```sh
+rustc --edition 2024 --crate-type cdylib --target wasm32-unknown-unknown \
+  -C opt-level=2 -C panic=abort -C strip=debuginfo husky_drive.rs -o husky_drive.wasm
+axionomy package build ../nexus-delivery/warehouse-economy warehouse.zip
+```
+
+Publish the scenarios, controller, warehouse package, and `visual/` directory
+together at ordinary caller-readable URLs. Enter the URL of one scenario in
+Sim. The chassis and all four continuous wheels have measured poses. The
+local and geographic viewers may use their separate chassis and wheel
+visuals when the caller can read the package.
+
+## Vehicle and visual sources
+
+The chassis, wheel geometry, wheel offsets and rigid-body inertias derive
+from Clearpath Robotics' [Husky description at
+`41e15d2`](https://github.com/husky/husky/tree/41e15d283a8d955938204e79554a875264417bb9/husky_description)
+under [its BSD license](LICENSE-Clearpath). The example uses primitive
+chassis and wheel colliders and sets its own bounded motor speed and effort.
+The chassis visual combines the manufacturer's chassis, deck, bumpers,
+side rail, sensor arch and Hokuyo meshes. The separate wheel mesh retains
+the manufacturer's tread and hub geometry. The conversion assigns material
+regions and preserves the meshes' metre-scale link-local positions.
+
+The GLBs are committed so the simulation package can be built without a
+graphics conversion toolchain. Regenerate them with Assimp 5.4 and Blender
+5.3 using a clean checkout of the pinned source. Set `ASSIMP_BIN` and
+`BLENDER_BIN` to your installed tools when necessary.
+
+```sh
+./convert-visuals.sh /path/to/husky /path/to/new-output
+```

@@ -26,7 +26,7 @@ fn scenario() {
             }
         ],
         maxTicks: 900,
-        geographicAnchor: #{latitude: 59.3275, longitude: 18.0543, ellipsoidHeightM: 40.0}
+        geographicAnchor: #{latitude: 59.327985, longitude: 18.054060, ellipsoidHeightM: 29.4}
     }
 }
 
