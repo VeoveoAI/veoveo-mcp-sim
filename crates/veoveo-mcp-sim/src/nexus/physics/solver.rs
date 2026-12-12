@@ -1,6 +1,6 @@
 //! Source of the next physical sample. Sim owns the same rule/receipt path for either location.
 use super::{
-    super::browser::{Session, VehicleModule},
+    super::browser::{Failure, Phase, Session, VehicleModule},
     *,
 };
 use crate::{
@@ -44,11 +44,13 @@ impl Solver {
         modules: &[VehicleModule],
     ) -> Result<(Self, Vec<crate::api::live::ObservedVehicle>, Evidence)> {
         let (mut verifier, layout) = Verifier::prepare(configs, rovers)?;
-        session.send(&ServerMessage::Open {
-            run: session.run(),
-            vehicles: modules,
-        })?;
-        let evidence = verifier.accept(session.measured(0)?, 0)?;
+        session
+            .send(&ServerMessage::Open {
+                run: session.run(),
+                vehicles: modules,
+            })
+            .map_err(|code| Failure::new(Phase::World, code, Some(0)))?;
+        let evidence = session.measured(0, &mut verifier)?;
         Ok((
             Self::Browser {
                 session: Box::new(session),
@@ -65,7 +67,9 @@ impl Solver {
                 world.apply_controls(controls)?;
                 world.submit_step(tick)
             }
-            Self::Browser { session, .. } => session.send(&ServerMessage::Step { tick, controls }),
+            Self::Browser { session, .. } => session
+                .send(&ServerMessage::Step { tick, controls })
+                .map_err(|code| Failure::new(Phase::StepMeasurement, code, Some(tick)).into()),
         }
     }
 
@@ -75,7 +79,7 @@ impl Solver {
                 let frame = pollster::block_on(world.collect_step())?;
                 Ok(Self::background_evidence(world, frame))
             }
-            Self::Browser { session, verifier } => verifier.accept(session.measured(tick)?, tick),
+            Self::Browser { session, verifier } => session.measured(tick, verifier),
         }
     }
 

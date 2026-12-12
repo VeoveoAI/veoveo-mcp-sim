@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const script = await readFile(new URL('../crates/veoveo-mcp-sim/assets/nexus-replay.js', import.meta.url));
-const { liveAdmissionRefused, liveRequest, prepareReplay, recordingRequest, selectedTick, waitForReplayFrame } = await import(`data:text/javascript;base64,${script.toString('base64')}`);
+const { browserFailureText, liveAdmissionRefused, liveRequest, openExecution, prepareReplay, recordingRequest, selectedTick, waitForReplayFrame } = await import(`data:text/javascript;base64,${script.toString('base64')}`);
 
 test('preserves the exact selected tick including zero for the shared Bevy viewer', () => {
   assert.equal(selectedTick(new URLSearchParams()), 0);
@@ -97,4 +97,116 @@ test('only requests the recording of the selected report on its own authenticate
   });
   assert.throws(() => recordingRequest(origin + review + '?recording=https://example.com/recording'));
   assert.throws(() => recordingRequest(origin + review + '/recording?tick=309'));
+});
+
+test('browser execution diagnostics accept only closed codes and include the expected tick zero', () => {
+  assert.equal(browserFailureText({ phase: 'initialMeasurement', code: 'rejectedMeasurement', expectedTick: 0 }),
+    'Initial physics measurement at tick 0 rejected the measured poses.');
+  assert.equal(browserFailureText({ phase: 'attach', code: 'timeout' }), 'Browser attachment timed out.');
+  assert.equal(browserFailureText({ phase: 'device', code: 'private backend error' }), null);
+  assert.equal(browserFailureText({ phase: 'toString', code: 'timeout' }), null);
+});
+
+function executorPage(t) {
+  const run = '00000000-0000-0000-0000-000000000001';
+  const report = '00000000-0000-0000-0000-000000000002';
+  const elements = new Map();
+  const nodes = id => {
+    if (!elements.has(id)) elements.set(id, {
+      hidden: true, textContent: '', dataset: {app: 'https://hub.example/apps/sim/runs'},
+      addEventListener() {},
+    });
+    return elements.get(id);
+  };
+  const methods = [];
+  const frames = [];
+  let socket, diagnostic, renderFailure;
+  class Connection {
+    static OPEN = 1;
+    readyState = 1;
+    constructor(url) {
+      assert.equal(url.href, `wss://sim.example/execute/${run}/socket`);
+      socket = this;
+    }
+    send(text) { methods.push(JSON.parse(text).type); }
+    close() { this.readyState = 3; this.onclose(); }
+  }
+  const environment = {
+    location: { origin: 'https://sim.example' },
+    navigator: {gpu: {}},
+    document: {getElementById: nodes, addEventListener() {}},
+    window: {addEventListener() {}, requestAnimationFrame: task => frames.push(task)},
+    WebSocket: Connection,
+    fetch: async url => {
+      assert.equal(url, `/execute/${run}/status`);
+      return {ok: true, json: async () => ({
+        run, execution: 'browser', waiting: !diagnostic, terminal: Boolean(diagnostic),
+        browserFailure: diagnostic, retainedReport: diagnostic ? report : null,
+      })};
+    },
+  };
+  for (const [key, value] of Object.entries(environment)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, {configurable: true, value});
+    t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]);
+  }
+  let finishWorld, finishStep;
+  const device = {
+    start_executor() {},
+    executor_device: () => 'fixture device',
+    replay_status: () => null,
+    replay_render_failure: () => renderFailure,
+    executor_open: () => new Promise(resolve => { finishWorld = () => resolve('{}'); }),
+    executor_step: () => new Promise(resolve => { finishStep = () => resolve('{}'); }),
+  };
+  return {
+    run, report, device, methods, nodes, frames, socket: () => socket,
+    event: data => socket.onmessage({data: JSON.stringify(data)}),
+    finishWorld: () => finishWorld(),
+    finishStep: () => finishStep(),
+    setDiagnostic: value => { diagnostic = value; },
+    setRenderFailure: code => { renderFailure = code; },
+    status: () => nodes('execution-status').textContent,
+  };
+}
+
+test('executor stages follow browser readiness and the first actual physics reply', async t => {
+  const app = executorPage(t);
+  let load;
+  const preparing = openExecution(app.run, () => new Promise(resolve => { load = resolve; }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(app.status(), /Loading the simulation WebAssembly/);
+  assert.equal(app.socket(), undefined);
+  load(app.device);
+  await preparing;
+  assert.match(app.status(), /Connecting to the browser Task/);
+  app.socket().onopen();
+  assert.deepEqual(app.methods, ['device']);
+  const world = app.event({type: 'open', run: app.run, vehicles: []});
+  assert.match(app.status(), /Constructing the admitted vehicle world/);
+  app.finishWorld();
+  await world;
+  assert.match(app.status(), /accept the first physics measurement/);
+  const step = app.event({type: 'step', tick: 1, controls: []});
+  assert.match(app.status(), /accept the first physics measurement/);
+  app.finishStep();
+  await step;
+  assert.match(app.status(), /Advancing on this browser/);
+  assert.deepEqual(app.methods, ['device', 'measure', 'measure']);
+});
+
+test('a lost device closes once and reopens the authorized failure report link', async t => {
+  const app = executorPage(t);
+  await openExecution(app.run, async () => app.device);
+  app.socket().onopen();
+  const world = app.event({type: 'open', run: app.run, vehicles: []});
+  app.setRenderFailure('device-lost');
+  app.setDiagnostic({phase: 'initialMeasurement', code: 'deviceLost', expectedTick: 0});
+  app.frames.shift()();
+  app.finishWorld();
+  await world;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(app.methods, ['device', 'deviceLost']);
+  assert.match(app.status(), /Initial physics measurement at tick 0 lost the WebGPU device/);
+  assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
 });

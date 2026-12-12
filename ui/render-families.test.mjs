@@ -2097,6 +2097,16 @@ test('read-only Nexus review still opens the native Timeline without rerun or fo
  assert.equal(app.calls.includes('run'),false);
 });
 
+test('a retained browser failure shows its closed reason and expected tick in the report', async () => {
+ const report='019a5b30-0000-7000-8000-000000000001';
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,
+  failedProjection:{backend:'nexus',execution:'browser',outputs:{},
+   browserFailure:{phase:'initialMeasurement',code:'rejectedMeasurement',expectedTick:0}}});
+ await settle();
+ assert.match(app.ids.get('inspection').textContent,/Initial Measurement · Rejected Measurement · Tick 0/);
+ assert.equal(app.calls.includes('run'),false);
+});
+
 test('a selected Nexus project clears a late vehicle result and shows a fresh refusal without provider details', async () => {
  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',projectsFixture:true,
    holdScenarioRead:true,scenarioVehicles:url=>url.includes('/@'+'cd'.repeat(32))?checkedProjectVehicles:null});

@@ -1893,6 +1893,14 @@ function renderNexus(value){
  root.replaceChildren(header,node('p',facts.outcome?human(facts.outcome):'Outcome unavailable','outcome'));
  const placement=value.document.execution==='browser'?'Browser execution · caller-supplied physics measurements':'Background execution';
  root.append(node('p',placement,'source-note'));
+ const failure=value.document.browserFailure;
+ if(value.document.execution==='browser'&&
+   ['attach','device','world','initialMeasurement','stepMeasurement'].includes(failure?.phase)&&
+   ['timeout','disconnected','deviceUnavailable','deviceLost','rejectedMessage','rejectedMeasurement','executionFailed','stopped'].includes(failure?.code)){
+  const title=value=>human(value.replace(/[A-Z]/g,c=>' '+c.toLowerCase()));
+  const tick=Number.isInteger(failure.expectedTick)&&failure.expectedTick>=0&&failure.expectedTick<=4294967295?' · Tick '+failure.expectedTick:'';
+  root.append(node('p',title(failure.phase)+' · '+title(failure.code)+tick,'error'));
+ }
  const compatibility=value.document.executables?.nexusContinuation;
  if(/^[a-f0-9]{64}$/.test(compatibility??''))root.append(detail('Execution details',{compatibilityId:compatibility}));
  const origin=value.document.forkOrigin,parent=value.document.parentReport?.artifact;

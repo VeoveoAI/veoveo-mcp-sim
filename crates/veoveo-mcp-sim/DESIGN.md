@@ -89,6 +89,18 @@ leaves a separate rerun available from tick zero. The Timeline marks a stepped
 point's required location beside its fork actions before submission. Same-location
 device compatibility requires the actual device at execution.
 
+The executing page names actual startup stages as it loads the WebAssembly,
+initializes Bevy's device, attaches to the Task, constructs the admitted
+world, and sends the first measured pose. It shows advancement once it has
+measured a requested physics step. A failed attachment has a closed
+diagnostic in the Task failure. An execution failure reaching retention
+includes `browserFailure` in the report when the connection or physical
+measurement classified it. This carries a phase, a closed code, and the
+expected tick when known. Sim assigns the phase and tick. It distinguishes
+initial evidence from later measurements and preserves the existing deadlines,
+sample checks and caller authorization. Peer error text and device details are
+absent from these diagnostics.
+
 ### Scenario input and Rhai
 
 Admission records the SHA-256 of each exact input. Task execution uses its own

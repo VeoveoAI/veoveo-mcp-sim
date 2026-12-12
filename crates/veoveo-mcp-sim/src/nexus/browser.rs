@@ -2,9 +2,12 @@
 use super::{live::LiveRoutes, task::Admitted};
 use crate::{
     api::{Digest, RunExecution, vehicle::PropertyValue},
-    physics_kernel::{VehicleConfig, measurements::Sample},
+    physics_kernel::{
+        VehicleConfig,
+        measurements::{Evidence, Sample, Verifier},
+    },
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::Result;
 use axum::{
     Extension, Router,
     extract::{
@@ -76,7 +79,70 @@ async fn join(
 pub(super) enum ClientMessage {
     Device { profile: String },
     Measure { sample: Sample },
+    DeviceUnavailable {},
+    DeviceLost {},
+    ExecutionFailed {},
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Phase {
+    Attach,
+    Device,
+    World,
+    InitialMeasurement,
+    StepMeasurement,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Code {
+    Timeout,
+    Disconnected,
     DeviceUnavailable,
+    DeviceLost,
+    RejectedMessage,
+    RejectedMeasurement,
+    ExecutionFailed,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, thiserror::Error)]
+#[error("browser execution failed in {phase:?} ({code:?})")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Failure {
+    phase: Phase,
+    code: Code,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_tick: Option<u32>,
+}
+
+impl Failure {
+    pub(super) fn new(phase: Phase, code: Code, expected_tick: Option<u32>) -> Self {
+        Self {
+            phase,
+            code,
+            expected_tick,
+        }
+    }
+
+    fn measurement(tick: u32, code: Code) -> Self {
+        let phase = if tick == 0 {
+            Phase::InitialMeasurement
+        } else {
+            Phase::StepMeasurement
+        };
+        Self::new(phase, code, Some(tick))
+    }
+}
+
+fn reply_failure(message: ClientMessage) -> Code {
+    match message {
+        ClientMessage::DeviceUnavailable {} => Code::DeviceUnavailable,
+        ClientMessage::DeviceLost {} => Code::DeviceLost,
+        ClientMessage::ExecutionFailed {} => Code::ExecutionFailed,
+        _ => Code::RejectedMessage,
+    }
 }
 
 #[derive(Serialize)]
@@ -130,46 +196,49 @@ impl Session {
     }
 
     /// The Task owns the connection. The server advances its ledger after the acknowledged step.
-    pub(super) fn send(&mut self, message: &impl serde::Serialize) -> Result<()> {
-        let data = serde_json::to_string(message)?;
+    pub(super) fn send(&mut self, message: &impl serde::Serialize) -> Result<(), Code> {
+        let data = serde_json::to_string(message).map_err(|_| Code::ExecutionFailed)?;
         let socket = &mut self.socket;
         self.runtime.block_on(async {
             tokio::select! {
-                () = self.stop.cancelled() => bail!("the browser Task stopped"),
+                () = self.stop.cancelled() => Err(Code::Stopped),
                 result = tokio::time::timeout(FRAME_TIMEOUT, socket.send(Message::Text(data.into()))) => {
-                    result.context("browser send timed out")?.context("browser disconnected")
+                    result.map_err(|_| Code::Timeout)?.map_err(|_| Code::Disconnected)
                 }
             }
         })
     }
 
-    fn receive(&mut self, timeout: Duration) -> Result<ClientMessage> {
+    fn receive(&mut self, timeout: Duration) -> Result<ClientMessage, Code> {
         let socket = &mut self.socket;
         self.runtime.block_on(async {
             let receive = async {
                 loop {
-                    match socket.recv().await.context("browser disconnected")?? {
-                        Message::Text(data) => return serde_json::from_str(&data).map_err(|_| anyhow::anyhow!("invalid browser measurement message")),
-                        Message::Ping(_) | Message::Pong(_) => continue,
-                        _ => bail!("browser disconnected or sent an unsupported message"),
+                    match socket.recv().await {
+                        Some(Ok(Message::Text(data))) => return decode_reply(&data),
+                        Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                        Some(Ok(Message::Binary(_))) => return Err(Code::RejectedMessage),
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(Code::Disconnected),
                     }
                 }
             };
             tokio::select! {
-                () = self.stop.cancelled() => bail!("the browser Task stopped"),
-                result = tokio::time::timeout(timeout, receive) => result.context("browser measurement timed out")?,
+                () = self.stop.cancelled() => Err(Code::Stopped),
+                result = tokio::time::timeout(timeout, receive) => result.map_err(|_| Code::Timeout)?,
             }
         })
     }
 
     pub(super) fn compatibility(&mut self, wasm_sha256: &Digest) -> Result<Digest> {
-        let ClientMessage::Device { profile } = self.receive(FRAME_TIMEOUT)? else {
-            bail!("the selected browser WebGPU device is unavailable");
+        let failure = |code| Failure::new(Phase::Device, code, None);
+        let profile = match self.receive(FRAME_TIMEOUT).map_err(failure)? {
+            ClientMessage::Device { profile }
+                if (1..=512).contains(&profile.len()) && !profile.chars().any(char::is_control) =>
+            {
+                profile
+            }
+            message => return Err(failure(reply_failure(message)).into()),
         };
-        ensure!(
-            (1..=512).contains(&profile.len()) && !profile.chars().any(char::is_control),
-            "invalid browser WebGPU device profile"
-        );
         let mut hash = Sha256::new();
         hash.update(b"veoveo-browser-physics-device\0");
         hash.update(wasm_sha256.as_str());
@@ -177,17 +246,57 @@ impl Session {
         Ok(hex::encode(hash.finalize()).try_into().expect("SHA-256"))
     }
 
-    pub(super) fn measured(&mut self, tick: u32) -> Result<Sample> {
-        match self.receive(if tick == 0 {
-            WORLD_TIMEOUT
-        } else {
-            FRAME_TIMEOUT
-        })? {
-            ClientMessage::Measure { sample } => Ok(sample),
-            ClientMessage::DeviceUnavailable => {
-                bail!("the browser WebGPU device was lost or unavailable")
+    pub(super) fn measured(&mut self, tick: u32, verifier: &mut Verifier) -> Result<Evidence> {
+        let failure = |code| Failure::measurement(tick, code);
+        let message = self
+            .receive(if tick == 0 {
+                WORLD_TIMEOUT
+            } else {
+                FRAME_TIMEOUT
+            })
+            .map_err(failure)?;
+        match message {
+            ClientMessage::Measure { sample } => verifier
+                .accept(sample, tick)
+                .map_err(|_| failure(Code::RejectedMeasurement).into()),
+            ClientMessage::ExecutionFailed {} if tick == 0 => {
+                Err(Failure::new(Phase::World, Code::ExecutionFailed, Some(tick)).into())
             }
-            ClientMessage::Device { .. } => bail!("unexpected browser device handshake"),
+            message => Err(failure(reply_failure(message)).into()),
         }
+    }
+}
+
+fn decode_reply(text: &str) -> Result<ClientMessage, Code> {
+    serde_json::from_str(text).map_err(|_| Code::RejectedMessage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn diagnostics_report_the_expected_tick_without_exposing_peer_inputs() {
+        let message = decode_reply(r#"{"type":"deviceLost"}"#).unwrap();
+        let failure = Failure::measurement(17, reply_failure(message));
+        assert_eq!(
+            serde_json::to_value(failure).unwrap(),
+            json!({"phase":"stepMeasurement","code":"deviceLost","expectedTick":17})
+        );
+        let Err(refused) =
+            decode_reply(r#"{"type":"deviceLost","error":"a peer supplied string"}"#)
+        else {
+            panic!("unexpected browser message accepted");
+        };
+        let failure = Failure::measurement(0, refused);
+        assert_eq!(
+            serde_json::to_value(failure).unwrap(),
+            json!({"phase":"initialMeasurement","code":"rejectedMessage","expectedTick":0})
+        );
+        assert_eq!(
+            serde_json::to_value(Failure::new(Phase::Attach, Code::Timeout, None)).unwrap(),
+            json!({"phase":"attach","code":"timeout"})
+        );
     }
 }

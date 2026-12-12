@@ -1,10 +1,11 @@
 //! Run an admitted set of modules on Bevy's device, exchanging only bounded samples.
-use super::browser::{begin_canvas, canvas_systems, canvas_window};
+use super::browser::{begin_canvas, canvas_systems, canvas_window, stop_failed_renderer};
 use base64::Engine as _;
 use bevy::{
     prelude::*,
     render::{
         RenderApp, RenderPlugin, RenderStartup,
+        error_handler::RenderErrorHandler,
         renderer::{RenderAdapter, RenderDevice, RenderInstance, RenderQueue},
     },
 };
@@ -83,7 +84,8 @@ pub fn start_executor() -> Result<(), JsError> {
         deferred_display: true,
     })
     .add_systems(First, install_display)
-    .add_systems(Update, canvas_systems());
+    .add_systems(Update, canvas_systems())
+    .insert_resource(RenderErrorHandler(stop_failed_renderer));
     app.sub_app_mut(RenderApp)
         .add_systems(RenderStartup, acquire_device);
     app.run();

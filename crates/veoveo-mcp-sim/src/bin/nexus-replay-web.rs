@@ -91,7 +91,7 @@ mod browser {
         CANVAS.with_borrow(|canvas| canvas.replay_failure.map(str::to_owned))
     }
 
-    fn stop_failed_renderer(
+    pub(super) fn stop_failed_renderer(
         error: &RenderError,
         main: &mut World,
         _: &mut World,

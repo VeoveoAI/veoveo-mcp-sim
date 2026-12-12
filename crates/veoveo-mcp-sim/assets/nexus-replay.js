@@ -354,13 +354,38 @@ async function openObserver() {
   }
 }
 
-async function openExecution(run) {
+const failurePhases = {
+  attach: 'Browser attachment',
+  device: 'WebGPU device handshake',
+  world: 'World initialization',
+  initialMeasurement: 'Initial physics measurement',
+  stepMeasurement: 'Physics step',
+};
+const failureCodes = {
+  timeout: 'timed out',
+  disconnected: 'lost its connection',
+  deviceUnavailable: 'requires a compatible WebGPU device',
+  deviceLost: 'lost the WebGPU device',
+  rejectedMessage: 'received an invalid execution message',
+  rejectedMeasurement: 'rejected the measured poses',
+  executionFailed: 'could not finish in this browser',
+  stopped: 'stopped before receiving the sample',
+};
+
+export function browserFailureText(failure) {
+  if (!failure || !Object.hasOwn(failurePhases, failure.phase) || !Object.hasOwn(failureCodes, failure.code)) return null;
+  const tick = Number.isInteger(failure.expectedTick) && failure.expectedTick >= 0 && failure.expectedTick <= 4294967295
+    ? ` at tick ${failure.expectedTick}` : '';
+  return `${failurePhases[failure.phase]}${tick} ${failureCodes[failure.code]}.`;
+}
+
+export async function openExecution(run, loadViewer = viewer) {
   const message = document.getElementById('load-state');
   const state = document.getElementById('execution-status');
   const report = document.getElementById('execution-report');
   document.getElementById('execution').hidden = false;
   document.getElementById('replay-title').textContent = 'Browser simulation';
-  message.textContent = 'Preparing the browser WebGPU device…';
+  message.hidden = true;
   const path = '/execute/' + run;
   const readStatus = async () => {
     const response = await fetch(path + '/status', {
@@ -373,14 +398,16 @@ async function openExecution(run) {
       document.getElementById('execution-compatibility').textContent = 'Device compatibility ' + value.compatibilityId;
     }
     if (value.terminal) {
+      const diagnostic = browserFailureText(value.browserFailure);
       if (uuid.test(value.retainedReport ?? '')) {
         const link = new URL(report.dataset.app);
         link.searchParams.set('view', 'runs');
         link.searchParams.set('report', value.retainedReport);
         report.href = link.href;
         report.hidden = false;
-        state.textContent = value.state === 'succeeded' ? 'Simulation complete. Report retained.' : 'Simulation stopped. Report retained.';
-      } else state.textContent = 'The simulation stopped. No readable retained report is available.';
+        state.textContent = diagnostic ?? (value.state === 'succeeded'
+          ? 'Simulation complete. Report retained.' : 'Simulation stopped. Report retained.');
+      } else state.textContent = diagnostic ?? 'The simulation stopped. No readable retained report is available.';
     }
     return value;
   };
@@ -393,84 +420,116 @@ async function openExecution(run) {
     state.textContent = 'Report publication is pending. Open the Task to see its current status.';
   };
 
-  let socket;
-  let panel;
+  let socket, panel;
+  let active = false, processing = false, advancing = false, retaining = false, failed = false, leaving = false;
+  let startupError = 'The browser Task could not be checked. Open the Task to check access.';
+  const finish = () => void observeFinish().catch(() => {
+    state.textContent = 'Open the Task to check its outcome.';
+  });
+  const fail = (text, signal) => {
+    if (failed || retaining || leaving) return;
+    failed = true;
+    panel?.stop();
+    if (signal && socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({type: signal}));
+    }
+    state.textContent = text;
+    socket?.close();
+    if (socket) finish();
+  };
+
   try {
-    if ((await readStatus()).terminal) { message.hidden = true; return; }
+    state.textContent = 'Checking the browser Task…';
+    if ((await readStatus()).terminal) return;
     if (!navigator.gpu) {
-      message.textContent = 'Running in this browser requires WebGPU.';
+      fail('Running in this browser requires WebGPU.');
       return;
     }
     const deviceDeadline = performance.now() + 55_000;
-    const wasm = await viewer();
+    state.textContent = 'Loading the simulation WebAssembly…';
+    startupError = 'The simulation WebAssembly could not load. Open the Task for its outcome.';
+    const wasm = await loadViewer();
+    state.textContent = 'Starting the Bevy WebGPU device…';
+    startupError = 'Bevy could not start a compatible WebGPU device. Open the Task for its outcome.';
     wasm.start_executor();
-    panel = replayPanel(wasm, true);
+    panel = replayPanel(wasm, true, false, code => {
+      const lost = code === 'device-lost';
+      fail(lost ? 'The browser lost its WebGPU device. Open the Task for its outcome.'
+        : 'Bevy could not continue rendering. Open the Task for its outcome.', lost ? 'deviceLost' : 'executionFailed');
+    });
     let device;
-    while (!device && performance.now() < deviceDeadline) {
+    while (!failed && !device && performance.now() < deviceDeadline) {
       device = wasm.executor_device();
       if (!device) await delay(100);
     }
-    if (!device) throw new Error('This browser does not have a compatible WebGPU device.');
+    if (failed) return;
+    if (!device) throw new Error();
+    state.textContent = 'Waiting to attach to the Task…';
+    startupError = 'This page could not attach to the browser Task. Open the Task for its outcome.';
     let waiting;
     const attachDeadline = performance.now() + 30_000;
-    while (!waiting && performance.now() < attachDeadline) {
+    while (!failed && !waiting && performance.now() < attachDeadline) {
       const status = await readStatus();
-      if (status.terminal) { message.hidden = true; return; }
+      if (status.terminal) { panel.stop(); return; }
       waiting = status.waiting;
       if (!waiting) await delay(250);
     }
-    if (!waiting) throw new Error('This Task is no longer waiting for a browser.');
+    if (failed) return;
+    if (!waiting) throw new Error();
     const endpoint = new URL(path + '/socket', location.origin);
     endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
+    state.textContent = 'Connecting to the browser Task…';
     socket = new WebSocket(endpoint);
-    let active = false, processing = false, retaining = false, failed = false;
     socket.onopen = () => {
       socket.send(JSON.stringify({ type: 'device', profile: device }));
-      message.textContent = 'Preparing the admitted vehicle world…';
+      state.textContent = 'Connected. Waiting for Sim to admit the world…';
     };
     socket.onmessage = async event => {
+      if (failed || leaving) return;
       try {
-        if (processing) throw new Error('Overlapping physics steps.');
+        if (processing) throw new Error();
         processing = true;
         const next = JSON.parse(event.data);
+        if (next.type === 'retaining' && active && !retaining) {
+          wasm.executor_finish(JSON.stringify(next.controls));
+          retaining = true;
+          state.textContent = 'Physics finished. Retaining the report…';
+          finish();
+          return;
+        }
         let sample;
         if (next.type === 'open' && !active && next.run === run) {
+          state.textContent = 'Constructing the admitted vehicle world…';
           sample = await wasm.executor_open(run, JSON.stringify(next.vehicles));
+          if (failed || leaving || socket.readyState !== WebSocket.OPEN) return;
           active = true;
-          state.textContent = 'Advancing on this browser’s device.';
+          state.textContent = 'Waiting for Sim to accept the first physics measurement…';
         } else if (next.type === 'step' && active && !retaining && Number.isSafeInteger(next.tick)) {
           sample = await wasm.executor_step(next.tick, JSON.stringify(next.controls));
-        } else if (next.type === 'retaining' && active && !retaining) {
-          retaining = true;
-          wasm.executor_finish(JSON.stringify(next.controls));
-          state.textContent = 'Physics finished. Retaining the report…';
-          void observeFinish().catch(() => { state.textContent = 'Open the Task to check report access.'; });
-        } else throw new Error('Unexpected browser execution message.');
-        if (sample && socket.readyState === WebSocket.OPEN) socket.send('{"type":"measure","sample":' + sample + '}');
+          if (failed || leaving || socket.readyState !== WebSocket.OPEN) return;
+        } else throw new Error();
+        socket.send('{"type":"measure","sample":' + sample + '}');
         if (next.type === 'open') void readStatus().catch(() => {});
+        else if (!advancing) {
+          state.textContent = 'Advancing on this browser’s device.';
+          advancing = true;
+        }
       } catch {
-        failed = true;
-        if (socket.readyState === WebSocket.OPEN) socket.send('{"type":"deviceUnavailable"}');
-        socket.close();
-        panel.stop();
-        message.hidden = false;
-        message.textContent = 'Browser execution stopped. Open the Task for its outcome.';
+        fail(active ? 'The browser could not complete this physics step. Open the Task for its outcome.'
+          : 'The browser could not construct the admitted world. Open the Task for its outcome.', 'executionFailed');
       } finally { processing = false; }
     };
     socket.onclose = () => {
-      if (retaining) return;
-      if (!failed) {
-        panel.stop();
-        message.hidden = false;
-        message.textContent = 'The browser execution connection has closed.';
-      }
-      void observeFinish().catch(() => { state.textContent = 'Open the Task to check its outcome.'; });
+      if (failed || leaving || retaining) return;
+      fail(active ? 'The browser execution connection closed. Checking the Task…'
+        : 'The connection closed before the first measurement. Checking the Task…');
     };
-    window.addEventListener('pagehide', () => socket.close(), { once: true });
+    window.addEventListener('pagehide', () => {
+      leaving = true;
+      socket.close();
+    }, { once: true });
   } catch {
-    socket?.close();
-    panel?.stop();
-    message.textContent = 'Could not prepare browser execution. Open the Task for its outcome.';
+    fail(startupError);
   }
 }
 

@@ -111,9 +111,19 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         let socket = tokio::select! {
             result = tokio::time::timeout(browser::ATTACH_TIMEOUT, wait) => match result {
                 Ok(Ok(socket)) => socket,
-                _ => return Ok(TaskTransition::Failed(TaskFailure::new(
-                    "browser_attachment_timeout", "The executing browser did not connect in time",
-                ))),
+                failed => {
+                    let code = if failed.is_err() {
+                        browser::Code::Timeout
+                    } else {
+                        browser::Code::Disconnected
+                    };
+                    let diagnostic = browser::Failure::new(browser::Phase::Attach, code, None);
+                    let mut failure = TaskFailure::new(
+                        "browser_attachment_timeout", "The executing browser did not attach",
+                    );
+                    failure.details = Some(json!({"browserFailure":diagnostic}));
+                    return Ok(TaskTransition::Failed(failure));
+                }
             },
             () = ctx.cancelled() => {
                 ctx.checkpoint().await?;
@@ -249,6 +259,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     let mut physical = None;
     let mut outcome = "infrastructure_failed";
     let mut infrastructure_error = None;
+    let mut browser_failure = None;
     let mut continuation_id = None;
     let mut executing_page = None;
     match result {
@@ -281,7 +292,12 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
             }
         }
         Err(error) => {
-            tracing::warn!(%error, "Nexus simulation failed");
+            if execution == RunExecution::Browser {
+                browser_failure = error.downcast_ref::<browser::Failure>().copied();
+                tracing::warn!(?browser_failure, "Browser simulation failed");
+            } else {
+                tracing::warn!(%error, "Nexus simulation failed");
+            }
             infrastructure_error = Some(if error.is::<physics::BackgroundGpuUnavailable>() {
                 "Background WebGPU device unavailable"
             } else if execution == RunExecution::Browser {
@@ -306,6 +322,9 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         "outputs":outputs,
         "incompleteOutputs":[]
     });
+    if let Some(diagnostic) = browser_failure {
+        report["browserFailure"] = serde_json::to_value(diagnostic)?;
+    }
     if let Some(parent) = &nexus.parent_report {
         report["parentReport"] = serde_json::to_value(parent)?;
     }

@@ -413,6 +413,14 @@ impl LiveRoutes {
         let run = task.task_id;
         let mut compatibility = self.runs.compatibility(run);
         let mut report = None;
+        let mut failure = task
+            .error
+            .as_ref()
+            .filter(|failure| failure.code == "browser_attachment_timeout")
+            .and_then(|failure| failure.details.as_ref()?.get("browserFailure"))
+            .and_then(|diagnostic| {
+                serde_json::from_value::<super::browser::Failure>(diagnostic.clone()).ok()
+            });
         if let Some(candidate) = retained_report(task)
             && let Some(readable) = readable_report(candidate, run, artifacts).await
         {
@@ -420,12 +428,13 @@ impl LiveRoutes {
                 readable.document["executables"]["nexusContinuation"].clone(),
             )
             .ok();
+            failure = serde_json::from_value(readable.document["browserFailure"].clone()).ok();
             report = Some(candidate);
         }
         serde_json::json!({"run":run,"execution":"browser","terminal":task.is_terminal(),
             "waiting":task.status == TaskStatus::Running && self.runs.browser_waiting(run),
             "retainedReport":report,"compatibilityId":compatibility,
-            "state":task.status})
+            "state":task.status,"browserFailure":failure})
     }
 
     async fn authorize_run(
