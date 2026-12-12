@@ -50,6 +50,7 @@ type BrowserClaim = Arc<Mutex<Option<oneshot::Sender<WebSocket>>>>;
 
 #[derive(Default)]
 struct Window {
+    waiting_for_gpu: bool,
     frames: VecDeque<ObservationFrame>,
     vehicles: Vec<ObservedVehicle>,
     anchor: Option<GeographicAnchor>,
@@ -95,6 +96,7 @@ pub(super) struct RunLease {
 }
 
 impl LiveRuns {
+    #[cfg(test)]
     pub(super) fn start(self: &Arc<Self>, run: TaskId) -> anyhow::Result<RunLease> {
         self.start_at(run, RunExecution::Background)
     }
@@ -153,8 +155,14 @@ impl LiveRuns {
             .clone()
     }
 
-    pub(crate) fn is_active(&self, run: TaskId) -> bool {
-        self.active(run).is_some()
+    pub(crate) fn waiting_for_gpu(&self, run: TaskId) -> bool {
+        self.active(run).is_some_and(|active| {
+            active
+                .window
+                .lock()
+                .expect("live observation window")
+                .waiting_for_gpu
+        })
     }
 
     pub(super) fn watch_completion(self: &Arc<Self>, ctx: &TaskContext, limit: Duration) {
@@ -219,6 +227,17 @@ impl LiveRuns {
         self.active.lock().expect("live runs").get(&run).cloned()
     }
 
+    fn advancing(&self, run: TaskId) -> Option<ActiveRun> {
+        self.active(run).filter(|active| {
+            !active
+                .window
+                .lock()
+                .expect("live observation window")
+                .frames
+                .is_empty()
+        })
+    }
+
     pub(crate) fn current_native(&self, run: TaskId) -> Option<(u32, NativeObservation)> {
         let active = self.active(run)?;
         let window = active.window.lock().expect("live observation window");
@@ -230,7 +249,7 @@ impl LiveRuns {
         request: RerouteVehicle,
     ) -> Result<AppliedReroute, ErrorData> {
         let active = self
-            .active(request.run)
+            .advancing(request.run)
             .ok_or_else(|| refused("the run is not advancing"))?;
         let (reply, wait) = oneshot::channel();
         active
@@ -247,7 +266,7 @@ impl LiveRuns {
 
     async fn inspect_moves(&self, request: InspectMoves) -> Result<MoveList, ErrorData> {
         let active = self
-            .active(request.run)
+            .advancing(request.run)
             .ok_or_else(|| refused("the run is not advancing"))?;
         let (reply, wait) = oneshot::channel();
         active
@@ -260,7 +279,7 @@ impl LiveRuns {
 
     async fn apply_move(&self, request: ApplyMove) -> Result<AppliedMove, ErrorData> {
         let active = self
-            .active(request.run)
+            .advancing(request.run)
             .ok_or_else(|| refused("the run is not advancing"))?;
         let (reply, wait) = oneshot::channel();
         active
@@ -287,6 +306,13 @@ impl LiveRuns {
 }
 
 impl RunLease {
+    pub(super) fn set_waiting_for_gpu(&self, waiting: bool) {
+        self.window
+            .lock()
+            .expect("live observation window")
+            .waiting_for_gpu = waiting;
+    }
+
     pub(super) fn bind_compatibility(&self, digest: Option<crate::api::Digest>) {
         self.window
             .lock()

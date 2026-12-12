@@ -1,5 +1,5 @@
 //! Runs the Nexus backend under the same durable Task and Artifact entry points.
-use super::{InputDigests, browser, fork, physics, verify};
+use super::{InputDigests, browser, fork, live::RunLease, physics, verify};
 use crate::{
     admission::digest,
     api::{RunCall, RunExecution},
@@ -10,7 +10,8 @@ use crate::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{path::Path, time::Duration};
+use std::{future::poll_fn, path::Path, sync::Arc, time::Duration};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 use veoveo_hub_sdk::{
     definition::Product,
@@ -42,6 +43,7 @@ pub(crate) struct AdmittedNexus {
 
 pub(super) const RETENTION_PENDING: &str = "simulation_retention_pending";
 pub(super) const PUBLICATION_WINDOW: Duration = Duration::from_secs(120);
+const CHECKPOINT_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Binds only protected stopped evidence to an already owner-authorized Task.
 pub(super) async fn retry_ready(parent: &Path, task: &TaskSnapshot) -> Result<bool> {
@@ -81,6 +83,92 @@ pub(super) fn execution(report: &serde_json::Value) -> Result<RunExecution> {
         })
 }
 
+async fn prepare_run<T, Checkpoint>(
+    execution: RunExecution,
+    gpu: &Arc<Semaphore>,
+    lease: RunLease,
+    cancelled: &CancellationToken,
+    checkpoint: impl Fn() -> Checkpoint,
+    authorize: impl Future<Output = Result<T>>,
+) -> Result<(RunLease, Option<OwnedSemaphorePermit>, T)>
+where
+    Checkpoint: Future<Output = Result<(), TaskStop>>,
+{
+    let permit = if execution == RunExecution::Background {
+        let acquire = gpu.clone().acquire_owned();
+        tokio::pin!(acquire);
+        let queued = poll_fn(|cx| {
+            let slot = acquire.as_mut().poll(cx);
+            lease.set_waiting_for_gpu(slot.is_pending());
+            slot
+        });
+        tokio::pin!(queued);
+        let permit = loop {
+            tokio::select! {
+                biased;
+                () = cancelled.cancelled() => {
+                    checkpoint().await?;
+                    return Err(TaskStop::Cancelled.into());
+                }
+                slot = &mut queued => break slot.map_err(|_| ExecutionUnavailable)?,
+                () = tokio::time::sleep(CHECKPOINT_INTERVAL) => checkpoint().await?,
+            }
+        };
+        Some(permit)
+    } else {
+        None
+    };
+    checkpoint().await?;
+    let verified = tokio::select! {
+        biased;
+        () = cancelled.cancelled() => {
+            checkpoint().await?;
+            return Err(TaskStop::Cancelled.into());
+        }
+        verified = authorize => verified?,
+    };
+    Ok((lease, permit, verified))
+}
+
+async fn verify_parent(
+    nexus: &AdmittedNexus,
+    ctx: &TaskContext,
+    client: &ArtifactClient,
+) -> Result<Option<fork::Evidence>> {
+    let Some(binding) = &nexus.fork else {
+        relationships::reauthorize(nexus.parent_report.as_ref(), client).await?;
+        return Ok(None);
+    };
+    let source = super::live::owned_run(ctx.runtime(), &ctx.task().owner, binding.parent_task)
+        .await
+        .map_err(|_| relationships::ParentUnavailable)?;
+    anyhow::ensure!(
+        source.is_terminal() && super::saved_scenario(source.request, &nexus.input).is_some(),
+        relationships::ParentUnavailable
+    );
+    let parent = nexus
+        .parent_report
+        .as_ref()
+        .context("missing admitted parent report")?;
+    let report = crate::runs::inspect_report(parent.artifact, client)
+        .await
+        .map_err(|_| relationships::ParentUnavailable)?;
+    anyhow::ensure!(
+        report.sha256 == parent.sha256,
+        relationships::ParentUnavailable
+    );
+    anyhow::ensure!(
+        binding.tick == 0 || execution(&report.document)? == nexus.request.execution,
+        "a stepped fork needs the parent's execution location; use Run again to choose another location"
+    );
+    let evidence = fork::read(&report, binding.parent_task, &binding.point, client).await?;
+    anyhow::ensure!(
+        &evidence.binding == binding,
+        "the retained fork point differs from admission"
+    );
+    Ok(Some(evidence))
+}
+
 pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition> {
     let Admitted { nexus } = serde_json::from_value(ctx.task().request.clone())?;
     if let Some(choice) = &nexus.request.fork_move {
@@ -96,14 +184,17 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     );
     let task = ctx.task_id();
     let execution = nexus.request.execution;
-    let mut browser_lease = None;
-    let mut browser_connection = None;
-    if execution == RunExecution::Browser {
-        let kernel = work
-            .browser_kernel
-            .clone()
-            .context("browser execution is unavailable on this service")?;
-        let mut lease = work.live.start_at(task, execution)?;
+    let browser_kernel = if execution == RunExecution::Browser {
+        Some(
+            work.browser_kernel
+                .clone()
+                .context("browser execution is unavailable on this service")?,
+        )
+    } else {
+        None
+    };
+    let mut lease = work.live.start_at(task, execution)?;
+    let browser_connection = if let Some(kernel) = browser_kernel {
         let wait = lease
             .browser
             .take()
@@ -130,66 +221,25 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
                 return Ok(TaskTransition::Cancelled);
             }
         };
-        browser_lease = Some(lease);
-        browser_connection = Some((socket, kernel));
-    }
-    let caller = ctx.client()?;
-    let client = ArtifactClient::new(caller.clone(), work.http.clone());
-    let verified = tokio::select! {
-        loaded = async {
-            relationships::reauthorize(nexus.parent_report.as_ref(), &client).await?;
-            verify(work.hub.clone(), caller, &nexus.request, &nexus.input).await
-        } => loaded?,
-        () = ctx.cancelled() => {
-            ctx.checkpoint().await?;
-            return Ok(TaskTransition::Cancelled);
-        }
-    };
-
-    let permit = if execution == RunExecution::Background {
-        Some(loop {
-            ctx.checkpoint().await?;
-            tokio::select! {
-                permit = work.nexus_gpu.clone().acquire_owned() => break permit.map_err(|_| ExecutionUnavailable)?,
-                () = tokio::time::sleep(Duration::from_millis(250)) => {},
-            }
-        })
+        Some((socket, kernel))
     } else {
         None
     };
-    relationships::reauthorize(nexus.parent_report.as_ref(), &client).await?;
-    let parent_evidence = if let Some(binding) = &nexus.fork {
-        let source = super::live::owned_run(ctx.runtime(), &ctx.task().owner, binding.parent_task)
-            .await
-            .map_err(|_| relationships::ParentUnavailable)?;
-        anyhow::ensure!(
-            source.is_terminal() && super::saved_scenario(source.request, &nexus.input).is_some(),
-            relationships::ParentUnavailable
-        );
-        let parent = nexus
-            .parent_report
-            .as_ref()
-            .context("missing admitted parent report")?;
-        let report = crate::runs::inspect_report(parent.artifact, &client)
-            .await
-            .map_err(|_| relationships::ParentUnavailable)?;
-        anyhow::ensure!(
-            report.sha256 == parent.sha256,
-            relationships::ParentUnavailable
-        );
-        anyhow::ensure!(
-            binding.tick == 0 || self::execution(&report.document)? == execution,
-            "a stepped fork needs the parent's execution location; use Run again to choose another location"
-        );
-        let evidence = fork::read(&report, binding.parent_task, &binding.point, &client).await?;
-        anyhow::ensure!(
-            &evidence.binding == binding,
-            "the retained fork point differs from admission"
-        );
-        Some(evidence)
-    } else {
-        None
-    };
+    let (lease, permit, (client, verified, parent_evidence)) = prepare_run(
+        execution,
+        &work.nexus_gpu,
+        lease,
+        &ctx.cancellation_token(),
+        || ctx.checkpoint(),
+        async {
+            let caller = ctx.client()?;
+            let client = ArtifactClient::new(caller.clone(), work.http.clone());
+            let parent = verify_parent(&nexus, &ctx, &client).await?;
+            let verified = verify(work.hub.clone(), caller, &nexus.request, &nexus.input).await?;
+            Ok((client, verified, parent))
+        },
+    )
+    .await?;
     ctx.checkpoint().await?;
     let parent = work.root.join(task.to_string());
     tokio::fs::create_dir(&parent)
@@ -212,7 +262,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
                 }
                 tokio::select! {
                     () = done.cancelled() => break,
-                    () = tokio::time::sleep(Duration::from_millis(250)) => {},
+                    () = tokio::time::sleep(CHECKPOINT_INTERVAL) => {},
                 }
             }
         })
@@ -222,13 +272,8 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     let result = {
         let store_path = store_path.clone();
         let stop = stop.clone();
-        let live = work.live.clone();
         let starting_move = nexus.request.fork_move.clone();
         tokio::task::spawn_blocking(move || {
-            let lease = match browser_lease {
-                Some(lease) => lease,
-                None => live.start(task)?,
-            };
             let browser = browser_connection
                 .map(|(socket, kernel)| {
                     let mut session = browser::Session::new(task, socket, stop.clone());
@@ -396,6 +441,248 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{api::live::RerouteVehicle, nexus::live::LiveRuns};
+    use std::{
+        pin::Pin,
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+        task::Poll,
+    };
+
+    const TEST_LIMIT: Duration = Duration::from_secs(5);
+
+    async fn assert_pending(mut future: Pin<&mut impl Future>) {
+        assert!(poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx).is_pending())).await);
+    }
+
+    #[tokio::test]
+    async fn background_reads_the_current_source_only_after_acquiring_its_slot() {
+        use axum::{Router, http::HeaderMap, response::IntoResponse, routing::get};
+        use veoveo_hub_sdk::client::{HubClient, StaticBearer};
+
+        veoveo_hub_sdk::tls::install().unwrap();
+        let allowed = Arc::new(AtomicBool::new(true));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let scenario = include_str!("../../../../examples/nexus-delivery/delivery.rhai");
+        let app = Router::new().route(
+            "/delivery.rhai",
+            get({
+                let allowed = allowed.clone();
+                let reads = reads.clone();
+                move |headers: HeaderMap| {
+                    let allowed = allowed.clone();
+                    let reads = reads.clone();
+                    async move {
+                        reads.fetch_add(1, Ordering::Relaxed);
+                        let caller = headers
+                            .get("authorization")
+                            .and_then(|value| value.to_str().ok());
+                        if caller == Some("Bearer fixture-caller")
+                            && allowed.load(Ordering::Relaxed)
+                        {
+                            scenario.into_response()
+                        } else {
+                            axum::http::StatusCode::FORBIDDEN.into_response()
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let source = hub.join("delivery.rhai").unwrap();
+        let caller = HubClient::new(
+            hub.join("mcp/testing").unwrap(),
+            reqwest::Client::new(),
+            StaticBearer::new("fixture-caller"),
+        );
+        let input = super::super::fetch::Reader::new(hub.clone(), caller.clone())
+            .unwrap()
+            .get(source.clone(), 128 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(input.bytes, scenario.as_bytes());
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        let request = RunCall {
+            scenario_url: Some(source.to_string()),
+            execution: RunExecution::Background,
+            parent_report: None,
+            fork_point: None,
+            fork_move: None,
+        };
+        let digests = InputDigests {
+            scenario: input.digest(),
+            vehicles: Vec::new(),
+            setup_data: Vec::new(),
+            visuals: Vec::new(),
+        };
+        drop(input);
+
+        let gpu = Arc::new(Semaphore::new(1));
+        let held = gpu.clone().acquire_owned().await.unwrap();
+        let runs = Arc::new(LiveRuns::default());
+        let run = TaskId::new();
+        let lease = runs.start(run).unwrap();
+        let cancellation = CancellationToken::new();
+        let mut waiting = std::pin::pin!(prepare_run(
+            RunExecution::Background,
+            &gpu,
+            lease,
+            &cancellation,
+            || std::future::ready(Ok(())),
+            async {
+                assert_eq!(gpu.available_permits(), 0);
+                assert!(!runs.waiting_for_gpu(run));
+                verify(hub, caller, &request, &digests).await
+            },
+        ));
+        assert_pending(waiting.as_mut()).await;
+        assert!(runs.waiting_for_gpu(run));
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        let refused = tokio::time::timeout(
+            TEST_LIMIT,
+            runs.enqueue(RerouteVehicle {
+                run,
+                command_id: uuid::Uuid::new_v4(),
+                entity: "rover".into(),
+                destination_xz_m: [3.0, 4.0],
+            }),
+        )
+        .await
+        .expect("a waiting run refuses commands immediately")
+        .unwrap_err();
+        assert!(refused.message.contains("run is not advancing"));
+        allowed.store(false, Ordering::Relaxed);
+        drop(held);
+
+        let error = tokio::time::timeout(TEST_LIMIT, waiting)
+            .await
+            .unwrap()
+            .err()
+            .expect("source access was withdrawn");
+        assert_eq!(
+            error.to_string(),
+            "simulation input is unavailable or unreadable"
+        );
+        assert_eq!(reads.load(Ordering::Relaxed), 2);
+        assert!(!runs.waiting_for_gpu(run));
+        assert!(runs.window_ticks(run).is_none());
+        assert!(runs.start(run).is_ok(), "refusal releases the live lease");
+        assert_eq!(gpu.available_permits(), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn gpu_waiters_keep_fifo_order_through_checkpoints_and_release_on_cancellation() {
+        let gpu = Arc::new(Semaphore::new(1));
+        let held = gpu.clone().acquire_owned().await.unwrap();
+        let runs = Arc::new(LiveRuns::default());
+        let first_id = TaskId::new();
+        let cancelled_id = TaskId::new();
+        let last_id = TaskId::new();
+        let stopped = CancellationToken::new();
+        let live = CancellationToken::new();
+        let checked = tokio::sync::Notify::new();
+        let mut first = std::pin::pin!(prepare_run(
+            RunExecution::Background,
+            &gpu,
+            runs.start(first_id).unwrap(),
+            &live,
+            || {
+                checked.notify_one();
+                std::future::ready(Ok(()))
+            },
+            std::future::ready(Ok(())),
+        ));
+        let mut cancelled = std::pin::pin!(prepare_run(
+            RunExecution::Background,
+            &gpu,
+            runs.start(cancelled_id).unwrap(),
+            &stopped,
+            || std::future::ready(Ok(())),
+            async { Err::<(), _>(anyhow::anyhow!("a cancelled waiter cannot verify inputs")) },
+        ));
+        let mut last = std::pin::pin!(prepare_run(
+            RunExecution::Background,
+            &gpu,
+            runs.start(last_id).unwrap(),
+            &live,
+            || std::future::ready(Ok(())),
+            std::future::ready(Ok(())),
+        ));
+        assert_pending(first.as_mut()).await;
+        assert_pending(cancelled.as_mut()).await;
+        assert_pending(last.as_mut()).await;
+        assert!(
+            [first_id, cancelled_id, last_id]
+                .into_iter()
+                .all(|run| runs.waiting_for_gpu(run))
+        );
+        stopped.cancel();
+        let error = tokio::time::timeout(TEST_LIMIT, cancelled)
+            .await
+            .unwrap()
+            .err()
+            .expect("cancellation stops the waiter");
+        assert!(matches!(
+            error.downcast_ref::<TaskStop>(),
+            Some(TaskStop::Cancelled)
+        ));
+        assert!(runs.start(cancelled_id).is_ok());
+
+        tokio::time::timeout(TEST_LIMIT, async {
+            tokio::select! {
+                _ = &mut first => panic!("the occupied slot cannot be acquired"),
+                () = checked.notified() => {},
+            }
+        })
+        .await
+        .unwrap();
+        assert!(runs.waiting_for_gpu(first_id));
+        drop(held);
+        let first = tokio::time::timeout(TEST_LIMIT, first)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!runs.waiting_for_gpu(first_id));
+        assert_pending(last.as_mut()).await;
+        drop(first);
+        let last = tokio::time::timeout(TEST_LIMIT, last)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!runs.waiting_for_gpu(last_id));
+        drop(last);
+        assert_eq!(gpu.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn attached_browser_prepares_independently_of_the_background_slot() {
+        let gpu = Arc::new(Semaphore::new(1));
+        let _held = gpu.clone().acquire_owned().await.unwrap();
+        let runs = Arc::new(LiveRuns::default());
+        let run = TaskId::new();
+        let lease = runs.start_at(run, RunExecution::Browser).unwrap();
+        let cancellation = CancellationToken::new();
+        let preparation = prepare_run(
+            RunExecution::Browser,
+            &gpu,
+            lease,
+            &cancellation,
+            || std::future::ready(Ok(())),
+            async {
+                assert!(!runs.waiting_for_gpu(run));
+                Ok(())
+            },
+        );
+        let (_lease, permit, ()) = tokio::time::timeout(TEST_LIMIT, preparation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(permit.is_none());
+        assert_eq!(gpu.available_permits(), 0);
+        assert!(runs.window_ticks(run).is_none());
+    }
 
     #[test]
     fn stopped_report_must_match_the_original_admitted_evidence() {

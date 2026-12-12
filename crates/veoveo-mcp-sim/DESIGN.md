@@ -48,7 +48,16 @@ Other URLs are read without credentials. OpenShell owns network reachability.
 ### Execution location
 
 The same `sim__run` Task admits a background or browser run. Background is the
-default for unattended callers. An executing browser stays open for the run.
+default for unattended callers. Its worker enters the hosted GPU queue once
+and keeps its position across Task cancellation and ownership checkpoints.
+Only after acquiring a slot does it re-read the admitted sources and any
+parent evidence as the Task's caller. The Task reports a busy GPU only while
+its request for a slot is pending. A world accepts commands once its first
+observation is available. Refused sources or cancellation during preparation
+release the slot without starting a world. A browser Task attaches separately
+and verifies its inputs without joining the hosted GPU queue.
+
+An executing browser stays open for the run.
 Its WebAssembly uses Bevy's WebGPU device and queue for the same Nexus world
 initialization, Wasmi vehicle controllers, bounded URDF assemblies and fixed
 physics step used by background execution. It negotiates at least 19,904 bytes
@@ -197,7 +206,7 @@ identical command ID can recover its receipt while the run is active.
 Closing a run resolves pending calls. A live run advances at up to its
 nominal tick rate independently of viewer playback and camera controls.
 
-Two Nexus jobs can advance independently under the default per-process limit.
+Two background Nexus worlds can advance independently under the default per-process limit.
 Each has its own physics state, guests, observations, inbox, native Task
 cancellation and Axionomy history.
 

@@ -173,9 +173,8 @@ impl DurableTaskService for SimTasks {
             if let Some(execution) = crate::nexus::browser::placement(&snapshot) {
                 live["execution"] = serde_json::json!(execution);
                 if execution == crate::api::RunExecution::Background
-                    && !snapshot.is_terminal()
-                    && !self.work.live.is_active(snapshot.task_id)
-                    && self.work.nexus_gpu.available_permits() == 0
+                    && snapshot.status == veoveo_task::TaskStatus::Running
+                    && self.work.live.waiting_for_gpu(snapshot.task_id)
                 {
                     live["serverGpu"] = serde_json::json!("busy");
                 }
