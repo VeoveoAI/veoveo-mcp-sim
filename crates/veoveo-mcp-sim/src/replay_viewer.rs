@@ -456,7 +456,7 @@ fn setup(
     commands.spawn((
         DirectionalLight {
             illuminance: 13_000.0,
-            shadows_enabled: has_visuals,
+            shadow_maps_enabled: has_visuals,
             ..default()
         },
         CascadeShadowConfigBuilder {
