@@ -32,22 +32,9 @@ pub(super) struct Follow {
 
 impl Follow {
     pub(super) fn open(
-        hub: Url,
-        profile: HubProfileId,
+        access: HubAccess,
         task: String,
     ) -> Result<(Self, RunObservations), Box<dyn std::error::Error>> {
-        veoveo_hub_sdk::tls::install()?;
-        let grants = GrantStore::new(grant_directory(
-            std::env::var_os("VEOVEO_CLI_GRANT_DIRECTORY"),
-            std::env::var_os("XDG_CONFIG_HOME"),
-            std::env::var_os("HOME"),
-        )?);
-        let access = HubAccess {
-            hub,
-            connect: None,
-            profile,
-            authentication: HubAuthentication::StoredGrant { grants },
-        };
         let (started, first) = mpsc::sync_channel(1);
         let (stop, stopped) = watch::channel(false);
         let inbox = Arc::new(Mutex::new(None));
@@ -91,6 +78,21 @@ impl Follow {
             self.failed.load(Ordering::Acquire),
         );
     }
+}
+
+pub(super) fn access(hub: Url, profile: HubProfileId) -> anyhow::Result<HubAccess> {
+    veoveo_hub_sdk::tls::install()?;
+    let grants = GrantStore::new(grant_directory(
+        std::env::var_os("VEOVEO_CLI_GRANT_DIRECTORY"),
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )?);
+    Ok(HubAccess {
+        hub,
+        connect: None,
+        profile,
+        authentication: HubAuthentication::StoredGrant { grants },
+    })
 }
 
 fn grant_directory(

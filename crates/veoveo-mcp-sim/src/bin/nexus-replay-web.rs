@@ -28,6 +28,7 @@ mod browser {
     use std::{cell::RefCell, collections::VecDeque};
     use veoveo_mcp_sim::{
         api::replay::Replay,
+        link_visuals::{LinkVisualSource, LinkVisualStatus},
         replay_viewer::{
             Display, PlaybackControl, PlaybackStatus, ReplayCamera, ReplayFrame, ReplayScene,
         },
@@ -60,6 +61,7 @@ mod browser {
         let display = Display::recording(Replay::read(bytes)?, tick)?;
         begin_canvas()?;
         let mut app = App::new();
+        LinkVisualSource::register_browser(&mut app);
         app.add_plugins(DefaultPlugins.set(canvas_window()))
             .insert_resource(display)
             .add_plugins(ReplayScene {
@@ -255,9 +257,10 @@ mod browser {
         });
     }
 
-    fn read_status(display: Res<Display>) {
+    fn read_status(display: Res<Display>, visuals: Res<LinkVisualStatus>) {
         CANVAS.with_borrow_mut(|canvas| {
-            let status = display.status();
+            let mut status = display.status();
+            status.visuals = *visuals;
             if canvas.status.as_ref() != Some(&status) {
                 canvas.pending_status = serde_json::to_string(&status).ok();
                 canvas.status = Some(status);

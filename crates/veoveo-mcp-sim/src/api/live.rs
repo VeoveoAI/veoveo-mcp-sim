@@ -80,6 +80,29 @@ pub struct ReadVehicleVisual {
     pub sha256: super::Digest,
 }
 
+pub const MAX_VEHICLE_VISUAL_BYTES: usize = 4 * 1024 * 1024;
+
+impl ReadVehicleVisual {
+    /// The ordinary app-origin asset file for this run-bound typed read.
+    pub fn from_asset_path(path: &str) -> Option<Self> {
+        let (run, filename) = path.split_once('/')?;
+        let task = TaskId::parse(run).ok()?;
+        let sha = filename.strip_suffix(".glb")?;
+        if task.to_string() != run
+            || sha.len() != 64
+            || !sha
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return None;
+        }
+        Some(Self {
+            run: task,
+            sha256: sha.to_owned().try_into().ok()?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VehicleVisual {

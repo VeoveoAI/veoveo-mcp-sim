@@ -1,6 +1,8 @@
 //! Native file and authenticated Hub observation inputs for the Bevy viewer.
 #[path = "nexus-replay/follow.rs"]
 mod follow;
+#[path = "nexus-replay/visuals.rs"]
+mod visuals;
 
 use bevy::prelude::*;
 use clap::Parser;
@@ -19,7 +21,7 @@ struct Args {
     /// Follow a running canonical Hub Task instead of a downloaded recording.
     #[arg(long)]
     task: Option<String>,
-    /// The Hub whose CLI sign-in will be used for live follow.
+    /// The Hub whose CLI sign-in is used for live follow and vehicle visuals.
     #[arg(long, env = "VEOVEO_HUB")]
     hub: Option<url::Url>,
     /// The profile of the stored CLI sign-in.
@@ -30,6 +32,13 @@ struct Args {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let mut app = App::new();
+    let access = args
+        .hub
+        .map(|hub| follow::access(hub, args.profile))
+        .transpose()?;
+    if let Some(access) = access.clone() {
+        visuals::register(&mut app, access)?;
+    }
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
             title: "Sim delivery replay".into(),
@@ -46,9 +55,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let replay = Replay::read(&bytes)?;
         app.insert_resource(Display::recording(replay, 0)?);
     } else {
-        let hub = args.hub.ok_or("--task requires --hub or VEOVEO_HUB")?;
-        let (follow, initial) =
-            Follow::open(hub, args.profile, args.task.expect("one viewing source"))?;
+        let access = access.ok_or("--task requires --hub or VEOVEO_HUB")?;
+        let (follow, initial) = Follow::open(access, args.task.expect("one viewing source"))?;
         app.insert_resource(follow)
             .insert_resource(Display::live(initial))
             .add_systems(PreUpdate, read_observations);

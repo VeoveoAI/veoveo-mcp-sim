@@ -6,6 +6,7 @@ use veoveo_mcp_sim::{
     api::live::{
         LIVE_WINDOW_FRAMES, NEXUS_FRAME, ObservationState, RunObservations, TICKS_PER_SECOND,
     },
+    link_visuals::LinkVisualSource,
     replay_viewer::{Display, ReplayScene},
 };
 use veoveo_types::TaskId;
@@ -34,8 +35,9 @@ pub fn start_observer(run: &str) -> Result<(), JsError> {
             changed: false,
         });
     });
-    App::new()
-        .add_plugins(DefaultPlugins.set(canvas_window()))
+    let mut app = App::new();
+    LinkVisualSource::register_browser(&mut app);
+    app.add_plugins(DefaultPlugins.set(canvas_window()))
         .add_plugins(ReplayScene {
             canvas_hud: false,
             deferred_display: true,

@@ -372,14 +372,16 @@ in that Task, and current source access. It verifies the source and byte digest
 again. A pose recording and a report confer no visual read on their own. No
 source locator, guest module or transferable storage URL reaches the viewer.
 
-Bevy's AssetServer decodes the admitted bytes, instantiates the GLB's rigid
-mesh and material scene, and tracks recursive dependencies. The standard link
-transform multiplies the authored visual origin once, using the measured pose
-for that link and tick. Sim's browser and desktop and Earth's host use the
-same binding. Pending and refused materials are reported. A viewer that can
-read the poses but no longer read the visual can show the admitted collision
-geometry with that limitation. Historical recordings retain their original
-shape and meaning.
+The authenticated Sim app origin exposes the same run and digest lookup as a
+no-store GLB response for Bevy's browser AssetServer. The desktop viewer
+reads the typed resource with its existing Hub CLI grant when a Hub is
+configured. Neither source asks for other package files. Bevy instantiates
+the GLB's rigid mesh and material scene and tracks its recursive dependencies.
+The shared link binding composes the authored visual origin once with the
+measured pose at the selected tick. It can assign the same render layers as
+the link's collider in a geographic view. Its primitive remains visible while
+the GLB is loading or after a refusal. The HUD identifies those states.
+Historical recordings retain their original shape and meaning.
 
 The descriptor binds up to four wheel motor names and integer slots to
 declared continuous or revolute joints. Each publishes its target angular

@@ -1,12 +1,11 @@
 //! Bounded static GLBs, admitted and reread through the vehicle package.
-use crate::api::Digest;
+use crate::api::{Digest, live::MAX_VEHICLE_VISUAL_BYTES};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use url::Url;
 
-const MAX_GLB_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PACKAGE_VISUAL_BYTES: usize = 12 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 512 * 1024;
 const MAX_DECODED_BYTES: u64 = 32 * 1024 * 1024;
@@ -49,7 +48,7 @@ impl Admission {
                     existing.clone()
                 } else {
                     let source = reader
-                        .get_exact(url.clone(), MAX_GLB_BYTES.min(remaining))
+                        .get_exact(url.clone(), MAX_VEHICLE_VISUAL_BYTES.min(remaining))
                         .await?;
                     validate(&source.bytes)?;
                     let digest = source.digest();
@@ -79,7 +78,9 @@ impl VisualSource {
         reader: &super::fetch::Reader,
         digest: &Digest,
     ) -> Result<Vec<u8>> {
-        let source = reader.get_exact(self.url.clone(), MAX_GLB_BYTES).await?;
+        let source = reader
+            .get_exact(self.url.clone(), MAX_VEHICLE_VISUAL_BYTES)
+            .await?;
         ensure!(
             &source.digest() == digest,
             "vehicle visual changed after admission"
@@ -90,7 +91,7 @@ impl VisualSource {
 
 fn validate(bytes: &[u8]) -> Result<()> {
     ensure!(
-        bytes.len() <= MAX_GLB_BYTES && bytes.starts_with(b"glTF\x02\0\0\0"),
+        bytes.len() <= MAX_VEHICLE_VISUAL_BYTES && bytes.starts_with(b"glTF\x02\0\0\0"),
         "vehicle visual must be a bounded GLB 2"
     );
     ensure!(word(bytes, 8)? == bytes.len(), "invalid GLB file length");

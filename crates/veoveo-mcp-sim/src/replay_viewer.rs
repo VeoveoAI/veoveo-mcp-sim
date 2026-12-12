@@ -4,7 +4,10 @@ mod framing;
 use crate::api::assembly::{PartGeometry, PartLayout};
 use crate::api::live::{LiveCursor, ObservationFrame, ObservationState, RunObservations};
 use crate::api::replay::Replay;
-use bevy::{core_pipeline::tonemapping::Tonemapping, prelude::*};
+use crate::link_visuals::{self, LinkVisualPlugin, LinkVisualSource, LinkVisualStatus};
+use bevy::{
+    core_pipeline::tonemapping::Tonemapping, light::CascadeShadowConfigBuilder, prelude::*,
+};
 use framing::CourseBounds;
 
 const ROVER_COLORS: [Color; 4] = [
@@ -45,6 +48,7 @@ impl Plugin for ReplayScene {
     fn build(&self, app: &mut App) {
         app.insert_resource(ClearColor(Color::srgb(0.055, 0.080, 0.10)))
             .init_resource::<ReplayCamera>()
+            .add_plugins(LinkVisualPlugin)
             .add_systems(
                 Update,
                 (advance, draw, fit_camera)
@@ -89,6 +93,7 @@ pub struct PlaybackStatus {
     stopped: bool,
     dropped_tick: Option<u32>,
     vehicles: Vec<VehicleStatus>,
+    pub visuals: LinkVisualStatus,
 }
 
 #[derive(PartialEq, Eq, serde::Serialize)]
@@ -198,6 +203,7 @@ impl Display {
                     delivery_tick: vehicle.delivered_tick,
                 })
                 .collect(),
+            visuals: LinkVisualStatus::default(),
         }
     }
 
@@ -400,10 +406,20 @@ fn setup(
     display: Res<Display>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    assets: Option<Res<AssetServer>>,
+    visual_source: Option<Res<LinkVisualSource>>,
 ) {
     let mut minimum = Vec2::splat(f32::INFINITY);
     let mut maximum = Vec2::splat(f32::NEG_INFINITY);
     let layouts = display.layouts();
+    let run = match &display.source {
+        Source::Recording(replay) => replay.invocation,
+        Source::Live(follow) => follow.observation.run,
+    };
+    let has_visuals = layouts
+        .iter()
+        .any(|vehicle| vehicle.parts.iter().any(|part| part.visual.is_some()));
+    let model_assets = visual_source.and(assets.as_deref());
     let reroutes = match &display.source {
         Source::Recording(replay) => replay.reroutes.as_slice(),
         _ => &[],
@@ -440,10 +456,22 @@ fn setup(
     commands.spawn((
         DirectionalLight {
             illuminance: 13_000.0,
+            shadows_enabled: has_visuals,
             ..default()
         },
+        CascadeShadowConfigBuilder {
+            maximum_distance: (distance * 2.0).max(12.0),
+            ..default()
+        }
+        .build(),
         Transform::from_xyz(-4.0, 9.0, -2.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+    if has_visuals {
+        commands.insert_resource(GlobalAmbientLight {
+            brightness: 180.0,
+            ..default()
+        });
+    }
     commands.spawn((
         Mesh3d(
             meshes.add(
@@ -478,19 +506,35 @@ fn setup(
                         Color::srgb(0.22, 0.25, 0.29),
                     ),
                 };
-                commands.spawn((
-                    RenderPose::Link(part_index),
-                    Transform::default(),
-                    Visibility::default(),
-                    children![(
+                let link = commands
+                    .spawn((
+                        RenderPose::Link(part_index),
+                        Transform::default(),
+                        Visibility::default(),
+                    ))
+                    .id();
+                let shape = commands
+                    .spawn((
+                        ChildOf(link),
                         Mesh3d(mesh),
                         MeshMaterial3d(materials.add(color)),
                         Transform::from_translation(Vec3::from_array(
-                            part.collider_pose.translation_m
+                            part.collider_pose.translation_m,
                         ))
                         .with_rotation(Quat::from_array(part.collider_pose.rotation_xyzw)),
-                    )],
-                ));
+                    ))
+                    .id();
+                if let Some(visual) = &part.visual {
+                    link_visuals::attach(
+                        &mut commands,
+                        model_assets,
+                        run,
+                        visual,
+                        link,
+                        shape,
+                        None,
+                    );
+                }
                 part_index += 1;
             }
             continue;
@@ -615,6 +659,7 @@ fn draw(
     mut labels: Query<&mut Text, With<Status>>,
     grid: Res<CourseGrid>,
     mut gizmos: Gizmos,
+    visuals: Res<LinkVisualStatus>,
 ) {
     let tick = display.tick();
     let frame = display.frame();
@@ -707,7 +752,14 @@ fn draw(
     let status = if unavailable {
         "Live observations are unavailable".to_owned()
     } else {
-        format!("{span}\nRun {run}\n{deliveries}")
+        let appearance = if visuals.unavailable > 0 {
+            "\nSome vehicle visuals are unavailable. Showing collision shapes."
+        } else if visuals.pending > 0 {
+            "\nLoading vehicle visuals…"
+        } else {
+            ""
+        };
+        format!("{span}\nRun {run}\n{deliveries}{appearance}")
     };
     for mut label in &mut labels {
         if label.0 != status {

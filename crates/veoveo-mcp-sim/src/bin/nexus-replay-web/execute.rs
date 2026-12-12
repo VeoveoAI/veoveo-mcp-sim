@@ -17,6 +17,7 @@ use veoveo_mcp_sim::{
         live::{LIVE_WINDOW_FRAMES, NEXUS_FRAME, ObservationState, ObservedRoute, RunObservations},
         vehicle::PropertyValue,
     },
+    link_visuals::LinkVisualSource,
     physics_kernel::{
         Control, PhysicalWorld, TICKS_PER_SECOND, VehicleConfig, VehicleInput, browser,
         measurements::Sample,
@@ -72,6 +73,7 @@ fn submit_fixed(mut world: NonSendMut<PhysicalWorld>, mut step: ResMut<PendingSt
 pub fn start_executor() -> Result<(), JsError> {
     begin_canvas()?;
     let mut app = App::new();
+    LinkVisualSource::register_browser(&mut app);
     app.add_plugins(DefaultPlugins.set(canvas_window()).set(RenderPlugin {
         render_creation: browser::settings().into(),
         ..default()

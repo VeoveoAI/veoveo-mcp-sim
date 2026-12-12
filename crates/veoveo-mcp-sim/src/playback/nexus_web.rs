@@ -1,6 +1,6 @@
 //! Authenticated local-metre replay of one report's verified recording member.
 use super::{Service, client, refused};
-use crate::api::{RunInspection, replay::Replay};
+use crate::api::{RunInspection, live::ReadVehicleVisual, replay::Replay};
 use anyhow::{Context as _, Result, ensure};
 use axum::{
     Extension, Router,
@@ -147,6 +147,30 @@ pub(super) fn routes() -> Router<Service> {
         .route("/live/{run}/3d/observations", get(live_observations))
         .route("/execute/{run}", get(execute))
         .route("/execute/{run}/status", get(execution_status))
+        .route("/simulation/visuals/{run}/{file}", get(visual))
+}
+
+async fn visual(
+    State(service): State<Service>,
+    Path((run, file)): Path<(String, String)>,
+    Extension(identity): Extension<HubInternalIdentity>,
+    Extension(bearer): Extension<ForwardedBearer>,
+    Extension(calls): Extension<ServerCalls>,
+) -> Response {
+    let Some(request) = ReadVehicleVisual::from_asset_path(&format!("{run}/{file}")) else {
+        return refused();
+    };
+    let Ok(caller) = calls.for_request(&identity, &bearer) else {
+        return refused();
+    };
+    match service
+        .live
+        .visual_bytes(service.hub, &identity, caller, &request)
+        .await
+    {
+        Ok(bytes) => private_bytes("model/gltf-binary", bytes),
+        Err(_) => refused(),
+    }
 }
 
 pub(crate) fn canonical_nexus_uri(origin: Option<&str>, report: ArtifactId) -> Option<String> {

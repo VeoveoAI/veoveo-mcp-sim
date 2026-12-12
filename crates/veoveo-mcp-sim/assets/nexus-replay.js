@@ -74,6 +74,7 @@ function replayPanel(wasm, live = false, observer = false, renderFailed) {
   const clock = document.getElementById('tick');
   const deliveries = document.getElementById('deliveries');
   const vehicles = document.getElementById('vehicles');
+  const appearance = document.getElementById('vehicle-appearance');
   const controls = ['camera', 'camera-help', 'vehicles', 'transport'].map(id => document.getElementById(id));
   let ready = false;
   let stopped = false;
@@ -109,6 +110,11 @@ function replayPanel(wasm, live = false, observer = false, renderFailed) {
         + (status.droppedTick == null ? '' : ` · Tick ${status.droppedTick} dropped from the window`);
       play.textContent = live ? (status.stopped ? 'Stopped' : status.playing ? 'Hold' : 'Follow live') : (status.playing ? 'Pause' : 'Play');
       play.disabled = status.firstTick === status.lastTick || live && status.stopped;
+      const visualMessage = status.visuals?.unavailable > 0
+        ? 'Some vehicle visuals are unavailable. Showing collision shapes.'
+        : status.visuals?.pending > 0 ? 'Loading vehicle visuals…' : '';
+      if (appearance.textContent !== visualMessage) appearance.textContent = visualMessage;
+      appearance.hidden = !visualMessage;
       for (const vehicle of status.vehicles) {
         const row = rows.get(vehicle.entity);
         if (!row.jump && vehicle.deliveryTick != null) {

@@ -599,9 +599,23 @@ impl LiveRoutes {
         context: &RequestContext<RoleServer>,
     ) -> Result<VehicleVisual, ErrorData> {
         use base64::Engine as _;
-        let task = self
-            .observer_task(&hub_identity(context)?, request.run)
+        let bytes = self
+            .visual_bytes(hub, &hub_identity(context)?, context.client()?, &request)
             .await?;
+        Ok(VehicleVisual {
+            sha256: request.sha256,
+            glb_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        })
+    }
+
+    pub(crate) async fn visual_bytes(
+        &self,
+        hub: url::Url,
+        identity: &veoveo_hub_sdk::HubInternalIdentity,
+        caller: veoveo_hub_sdk::client::HubClient,
+        request: &ReadVehicleVisual,
+    ) -> Result<Vec<u8>, ErrorData> {
+        let task = self.observer_task(identity, request.run).await?;
         let unavailable = || refused("the vehicle visual is unavailable");
         let super::task::Admitted { nexus } =
             serde_json::from_value(task.request).map_err(|_| unavailable())?;
@@ -609,16 +623,11 @@ impl LiveRoutes {
             .visual_sources
             .get(request.sha256.as_str())
             .ok_or_else(unavailable)?;
-        let reader =
-            super::fetch::Reader::new(hub, context.client()?).map_err(|_| unavailable())?;
-        let bytes = source
+        let reader = super::fetch::Reader::new(hub, caller).map_err(|_| unavailable())?;
+        source
             .read(&reader, &request.sha256)
             .await
-            .map_err(|_| unavailable())?;
-        Ok(VehicleVisual {
-            sha256: request.sha256,
-            glb_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-        })
+            .map_err(|_| unavailable())
     }
 
     pub(crate) async fn reroute(
