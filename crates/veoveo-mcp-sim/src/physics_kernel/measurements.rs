@@ -36,6 +36,18 @@ pub(super) struct Spawn {
     pub joints: Vec<JointAnchor>,
 }
 
+/// Replies from the executing browser. The external tag lets serde_json decode
+/// decimal pose values directly into f32 even with arbitrary precision enabled.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum ClientMessage {
+    Device { profile: String },
+    Measure(Sample),
+    DeviceUnavailable {},
+    DeviceLost {},
+    ExecutionFailed {},
+}
+
 /// The executing browser supplies only poses. It cannot send velocity or delivery facts.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

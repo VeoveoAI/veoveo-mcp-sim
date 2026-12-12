@@ -21,7 +21,7 @@ use veoveo_mcp_sim::{
     link_visuals::LinkVisualSource,
     physics_kernel::{
         Control, PhysicalWorld, TICKS_PER_SECOND, VehicleConfig, VehicleInput, browser,
-        measurements::Sample,
+        measurements::ClientMessage,
     },
     replay_viewer::{Display, ReplayScene},
 };
@@ -168,7 +168,7 @@ pub async fn executor_open(run: String, input: String) -> Result<String, JsError
         .await
         .map_err(js_failure)?;
     let frame = world.observation();
-    let text = serde_json::to_string(&Sample::from(frame.clone()))?;
+    let text = serde_json::to_string(&ClientMessage::Measure(frame.clone().into()))?;
     let vehicles = world.observed_vehicles();
     let routes = vehicles
         .iter()
@@ -235,7 +235,7 @@ pub async fn executor_step(tick: u32, input: String) -> Result<String, JsError> 
         .expect("the world is installed");
     let frame = world.collect_step().await.map_err(js_failure)?;
     physics.insert_non_send(world);
-    let text = serde_json::to_string(&Sample::from(frame.clone()))?;
+    let text = serde_json::to_string(&ClientMessage::Measure(frame.clone().into()))?;
     EXECUTOR.with_borrow_mut(|executor| {
         if let Some(view) = &mut executor.view {
             update_controls(view, tick, &step.controls);

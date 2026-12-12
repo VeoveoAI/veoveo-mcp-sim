@@ -431,7 +431,7 @@ export async function openExecution(run, loadViewer = viewer) {
     failed = true;
     panel?.stop();
     if (signal && socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({type: signal}));
+      socket.send(JSON.stringify({[signal]: {}}));
     }
     state.textContent = text;
     socket?.close();
@@ -481,7 +481,7 @@ export async function openExecution(run, loadViewer = viewer) {
     state.textContent = 'Connecting to the browser Task…';
     socket = new WebSocket(endpoint);
     socket.onopen = () => {
-      socket.send(JSON.stringify({ type: 'device', profile: device }));
+      socket.send(JSON.stringify({device: {profile: device}}));
       state.textContent = 'Connected. Waiting for Sim to admit the world…';
     };
     socket.onmessage = async event => {
@@ -497,18 +497,18 @@ export async function openExecution(run, loadViewer = viewer) {
           finish();
           return;
         }
-        let sample;
+        let measurement;
         if (next.type === 'open' && !active && next.run === run) {
           state.textContent = 'Constructing the admitted vehicle world…';
-          sample = await wasm.executor_open(run, JSON.stringify(next.vehicles));
+          measurement = await wasm.executor_open(run, JSON.stringify(next.vehicles));
           if (failed || leaving || socket.readyState !== WebSocket.OPEN) return;
           active = true;
           state.textContent = 'Waiting for Sim to accept the first physics measurement…';
         } else if (next.type === 'step' && active && !retaining && Number.isSafeInteger(next.tick)) {
-          sample = await wasm.executor_step(next.tick, JSON.stringify(next.controls));
+          measurement = await wasm.executor_step(next.tick, JSON.stringify(next.controls));
           if (failed || leaving || socket.readyState !== WebSocket.OPEN) return;
         } else throw new Error();
-        socket.send('{"type":"measure","sample":' + sample + '}');
+        socket.send(measurement);
         if (next.type === 'open') void readStatus().catch(() => {});
         else if (!advancing) {
           state.textContent = 'Advancing on this browser’s device.';

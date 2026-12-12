@@ -68,6 +68,9 @@ and checks the returned measurement's tick, admitted vehicles and links, and
 finite physical values. It computes speeds from consecutive positions and
 derives physical arrival, settling and economic effects from the measurements
 and its own rules. Tick zero matches the shared chassis and URDF placement.
+The browser replies use an external JSON tag so the decoder reads decimal
+pose components directly as typed numbers. The executing Wasm encodes the
+complete measurement message and the page forwards it unchanged.
 Each articulated sample agrees with its root link and admitted joint anchors.
 The server rejects a displacement above two metres per tick or penetration
 more than a quarter metre into the arena floor. These consistency checks leave

@@ -4,7 +4,7 @@ use crate::{
     api::{Digest, RunExecution, vehicle::PropertyValue},
     physics_kernel::{
         VehicleConfig,
-        measurements::{Evidence, Sample, Verifier},
+        measurements::{ClientMessage, Evidence, Verifier},
     },
 };
 use anyhow::Result;
@@ -72,16 +72,6 @@ async fn join(
         .on_upgrade(move |socket| async move {
             let _ = claim.send(socket);
         })
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-pub(super) enum ClientMessage {
-    Device { profile: String },
-    Measure { sample: Sample },
-    DeviceUnavailable {},
-    DeviceLost {},
-    ExecutionFailed {},
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -256,7 +246,7 @@ impl Session {
             })
             .map_err(failure)?;
         match message {
-            ClientMessage::Measure { sample } => verifier
+            ClientMessage::Measure(sample) => verifier
                 .accept(sample, tick)
                 .map_err(|_| failure(Code::RejectedMeasurement).into()),
             ClientMessage::ExecutionFailed {} if tick == 0 => {
@@ -274,18 +264,66 @@ fn decode_reply(text: &str) -> Result<ClientMessage, Code> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::{
+        assembly::PartTransform,
+        live::{ObservationFrame, PoseObservation},
+    };
     use serde_json::json;
 
     #[test]
+    fn decimal_articulated_measurement_crosses_the_browser_wire() {
+        let root = PartTransform {
+            translation_m: [0.0, 0.15727997, -1.5],
+            rotation_xyzw: [0.70710677, 0.0, 0.0, -0.70710677],
+        };
+        let wheel = PartTransform {
+            translation_m: [0.25599998, 0.19009997, -1.7774999],
+            rotation_xyzw: root.rotation_xyzw,
+        };
+        let frame = ObservationFrame {
+            tick: 0,
+            poses: vec![PoseObservation {
+                entity: "rover-east".into(),
+                translation_m: root.translation_m,
+                rotation_xyzw: root.rotation_xyzw,
+                velocity_mps: [0.0; 3],
+            }],
+            part_poses: vec![root, wheel],
+        };
+        let encoded = serde_json::to_string(&ClientMessage::Measure(frame.into())).unwrap();
+        let ClientMessage::Measure(decoded) = decode_reply(&encoded).unwrap() else {
+            panic!("measurement was not decoded");
+        };
+        assert_eq!(decoded.tick, 0);
+        assert_eq!(decoded.roots[0].entity, "rover-east");
+        assert_eq!(decoded.roots[0].pose, root);
+        assert_eq!(decoded.links, [root, wheel]);
+
+        let valid = serde_json::from_str::<serde_json::Value>(&encoded).unwrap();
+        for (pointer, field) in [
+            ("", "executionFailed"),
+            ("/measure", "deliveries"),
+            ("/measure/roots/0/pose", "velocityMps"),
+            ("/measure/links/1", "grounded"),
+        ] {
+            let mut changed = valid.clone();
+            changed.pointer_mut(pointer).unwrap()[field] = json!({});
+            assert!(matches!(
+                decode_reply(&changed.to_string()),
+                Err(Code::RejectedMessage)
+            ));
+        }
+    }
+
+    #[test]
     fn diagnostics_report_the_expected_tick_without_exposing_peer_inputs() {
-        let message = decode_reply(r#"{"type":"deviceLost"}"#).unwrap();
+        let message = decode_reply(r#"{"deviceLost":{}}"#).unwrap();
         let failure = Failure::measurement(17, reply_failure(message));
         assert_eq!(
             serde_json::to_value(failure).unwrap(),
             json!({"phase":"stepMeasurement","code":"deviceLost","expectedTick":17})
         );
-        let Err(refused) =
-            decode_reply(r#"{"type":"deviceLost","error":"a peer supplied string"}"#)
+        let Err(refused) = decode_reply(r#"{"deviceLost":{"error":"a peer supplied string"}}"#)
         else {
             panic!("unexpected browser message accepted");
         };

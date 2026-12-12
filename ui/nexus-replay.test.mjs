@@ -119,6 +119,7 @@ function executorPage(t) {
     return elements.get(id);
   };
   const methods = [];
+  const wire = [];
   const frames = [];
   let socket, diagnostic, renderFailure;
   class Connection {
@@ -128,7 +129,10 @@ function executorPage(t) {
       assert.equal(url.href, `wss://sim.example/execute/${run}/socket`);
       socket = this;
     }
-    send(text) { methods.push(JSON.parse(text).type); }
+    send(text) {
+      wire.push(text);
+      methods.push(Object.keys(JSON.parse(text))[0]);
+    }
     close() { this.readyState = 3; this.onclose(); }
   }
   const environment = {
@@ -156,18 +160,23 @@ function executorPage(t) {
     executor_device: () => 'fixture device',
     replay_status: () => null,
     replay_render_failure: () => renderFailure,
-    executor_open: () => new Promise(resolve => { finishWorld = () => resolve('{}'); }),
-    executor_step: () => new Promise(resolve => { finishStep = () => resolve('{}'); }),
+    executor_open: () => new Promise(resolve => { finishWorld = resolve; }),
+    executor_step: () => new Promise(resolve => { finishStep = resolve; }),
   };
   return {
-    run, report, device, methods, nodes, frames, socket: () => socket,
+    run, report, device, methods, wire, nodes, frames, socket: () => socket,
     event: data => socket.onmessage({data: JSON.stringify(data)}),
-    finishWorld: () => finishWorld(),
-    finishStep: () => finishStep(),
+    finishWorld: value => finishWorld(value),
+    finishStep: value => finishStep(value),
     setDiagnostic: value => { diagnostic = value; },
     setRenderFailure: code => { renderFailure = code; },
     status: () => nodes('execution-status').textContent,
   };
+}
+
+function measurement(tick) {
+  const pose = {translationM: [0.0, 0.15727997, -1.5], rotationXyzw: [0.70710677, 0.0, 0.0, -0.70710677]};
+  return JSON.stringify({measure: {tick, roots: [{entity: 'rover-east', pose}], links: [pose]}}, null, 2);
 }
 
 test('executor stages follow browser readiness and the first actual physics reply', async t => {
@@ -184,15 +193,16 @@ test('executor stages follow browser readiness and the first actual physics repl
   assert.deepEqual(app.methods, ['device']);
   const world = app.event({type: 'open', run: app.run, vehicles: []});
   assert.match(app.status(), /Constructing the admitted vehicle world/);
-  app.finishWorld();
+  app.finishWorld(measurement(0));
   await world;
   assert.match(app.status(), /accept the first physics measurement/);
   const step = app.event({type: 'step', tick: 1, controls: []});
   assert.match(app.status(), /accept the first physics measurement/);
-  app.finishStep();
+  app.finishStep(measurement(1));
   await step;
   assert.match(app.status(), /Advancing on this browser/);
   assert.deepEqual(app.methods, ['device', 'measure', 'measure']);
+  assert.deepEqual(app.wire, ['{"device":{"profile":"fixture device"}}', measurement(0), measurement(1)]);
 });
 
 test('a lost device closes once and reopens the authorized failure report link', async t => {
@@ -203,10 +213,11 @@ test('a lost device closes once and reopens the authorized failure report link',
   app.setRenderFailure('device-lost');
   app.setDiagnostic({phase: 'initialMeasurement', code: 'deviceLost', expectedTick: 0});
   app.frames.shift()();
-  app.finishWorld();
+  app.finishWorld(measurement(0));
   await world;
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(app.methods, ['device', 'deviceLost']);
+  assert.equal(app.wire[1], '{"deviceLost":{}}');
   assert.match(app.status(), /Initial physics measurement at tick 0 lost the WebGPU device/);
   assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
 });
