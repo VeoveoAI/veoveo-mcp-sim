@@ -2181,8 +2181,14 @@ function historyFor(value){
  activeHistory={report:value.report,trial:selectedTrial,element,status,message,retry,query:0,point:null};retry.onclick=()=>fullReview?location.reload():loadHistory(value,activeHistory,activeHistory.point);loadHistory(value,activeHistory,requestedPoint);return activeHistory;
 }
 /* interactive-timeline:start */
+function timelineArguments(report,point,trial){
+ const args={report};
+ if(point!=null)args.point=point;
+ if(trial!=null)args.trial=trial;
+ return args;
+}
 async function interactiveTimeline(value,history,point,cached){
- const read=selected=>tool('inspect_timeline',{report:value.report,point:selected,trial:history.trial});
+ const read=selected=>tool('inspect_timeline',timelineArguments(value.report,selected,history.trial));
  if(!point||fullReview||point===nativePointId(missionFor(value)?.point))return cached??read(point);
  const contains=data=>{
   if(!data||data.point!==data.recordedPoint||data.ancestors?.at(-1)!==data.recordedPoint
@@ -2191,7 +2197,7 @@ async function interactiveTimeline(value,history,point,cached){
  };
  if(contains(history.data))return history.data;
  if(contains(cached))return cached;
- try{const enclosing=await read(null);if(contains(enclosing))return enclosing}catch{}
+ try{const enclosing=await read();if(contains(enclosing))return enclosing}catch{}
  return cached??read(point);
 }
 /* interactive-timeline:end */
@@ -2201,7 +2207,7 @@ async function loadHistory(value,history,point=null){
   if(value.document?.backend==='nexus'){
    history.status.hidden=false;
    history.nexusPending=true;updateNexusTick(history);
-   const data=await tool('inspect_timeline',{report:value.report,point:fullReview?point:null});
+   const data=await tool('inspect_timeline',timelineArguments(value.report,fullReview?point:undefined));
    if(activeHistory!==history||history.query!==query)return;
    const validTick=fact=>nativePointId(fact.point)&&Number.isSafeInteger(fact.tick)&&fact.tick>0;
    if(data.report!==value.report||!nativePointId(data.recordedPoint)||!nativePointId(data.point)

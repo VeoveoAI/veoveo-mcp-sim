@@ -8,7 +8,7 @@ const logic = html.split('/* nexus-navigation:start */')[1].split('/* nexus-navi
 const renderer = 'function renderNexus(value)' + html.split('function renderNexus(value)')[1].split('\nfunction render(){')[0];
 const family = html.split('/* derived-runs:start */')[1].split('/* derived-runs:end */')[0];
 const nativePoint = 'function nativePointId(value)' + html.split('function nativePointId(value)')[1].split('\nfunction runResultSelection(')[0];
-const nativeRead = 'async function loadHistory(' + html.split('async function loadHistory(')[1].split('\nfunction updateNexusTick(')[0];
+const nativeRead = html.split('/* interactive-timeline:start */')[1].split('\nfunction updateNexusTick(')[0];
 const recording = '01234567-89ab-cdef-0123-456789abcdef';
 const report = '01234567-89ab-cdef-0123-456789abcdee';
 const dashboard = () => ({
@@ -270,9 +270,12 @@ test('refusal of a selected retained fork parent point clears the previously sho
   vm.runInContext(nativePoint + family + nativeRead, app);
   app.drawDerivedRuns(state);
   await panel.children.find(item => item.text === 'Select parent point').onclick();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['inspect_timeline', { report, point: null }]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['inspect_timeline', { report }]]);
   assert.deepEqual(historyCalls, [history.element]);
   assert.equal(history.data, null);
   assert.equal(history.nexusSelectedPoint, null);
   assert.equal(history.retry.hidden, false);
+  app.fullReview = true;
+  await app.loadHistory(run, history, point);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['inspect_timeline', { report, point }]);
 });

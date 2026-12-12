@@ -146,26 +146,38 @@ function enclosingFixture({ unrelated = false, denied = false, wrongSnapshot = f
   const complete = { ...exact, point: head, snapshot: wrongSnapshot ? 'another-snapshot' : 'snapshot', ancestors: ['root:0', 'root:1', unrelated ? 'other:2' : point, head], document: { frames: [1, 2, 3] } };
   const reads = [];
   context.missionFor = () => value.document.physical.mission;
-  context.tool = async (_name, args) => { reads.push(args.point); if (args.point === null) { if (denied) throw Error('synthetic denied head'); return complete; } return exact; };
+  context.tool = async (_name, args) => {
+    reads.push(JSON.parse(JSON.stringify(args)));
+    if (Object.hasOwn(args, 'point')) return exact;
+    if (denied) throw Error('synthetic denied head');
+    return complete;
+  };
   return { context, value, point, head, exact, complete, reads, navigations };
 }
 
 test('App reads the known complete head and preserves the exact intermediate ancestor as focus', async () => {
   const app = enclosingFixture();
   const data = await app.context.interactiveTimeline(app.value, { trial: null }, app.point, null);
-  assert.equal(data, app.complete); assert.deepEqual(app.reads, [null]);
+  assert.equal(data, app.complete); assert.deepEqual(app.reads, [{ report: app.value.report }]);
   assert.equal(data.ancestors.indexOf(app.point), 2); assert.equal(data.document.frames.length, 3);
   const reused = await app.context.interactiveTimeline(app.value, { trial: null, data }, app.point, null);
-  assert.equal(reused, data); assert.deepEqual(app.reads, [null]);
+  assert.equal(reused, data); assert.deepEqual(app.reads, [{ report: app.value.report }]);
 });
 
 test('unrelated, denied or mismatched enclosing heads preserve exact-point inspection without false ancestry', async () => {
   for (const options of [{ unrelated: true }, { denied: true }, { wrongSnapshot: true }]) {
     const app = enclosingFixture(options);
     assert.equal(await app.context.interactiveTimeline(app.value, { trial: null }, app.point, null), app.exact);
-    assert.deepEqual(app.reads, [null, app.point]);
+    assert.deepEqual(app.reads, [{ report: app.value.report }, { report: app.value.report, point: app.point }]);
     assert.equal(app.exact.document.frames.length, 2);
   }
+});
+
+test('App preserves the explicit trial on both the enclosing and exact Timeline reads', async () => {
+  const app = enclosingFixture({ denied: true });
+  const trial = 'trial-0002';
+  assert.equal(await app.context.interactiveTimeline(app.value, { trial }, app.point, null), app.exact);
+  assert.deepEqual(app.reads, [{ report: app.value.report, trial }, { report: app.value.report, point: app.point, trial }]);
 });
 
 test('own-origin interactive head focuses an actual ancestor, while a semantic-only branch keeps native navigation', async () => {

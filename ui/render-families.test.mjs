@@ -378,6 +378,8 @@ test('a temporary native history failure has a neutral local retry without remou
  const retry=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Retry Timeline');
  assert.ok(retry);retry.onclick();await settle();assert.equal(app.selectedHistories.length,1);
  assert.equal(app.calls.filter(name=>name==='inspect_run').length,1);
+ const reads=app.readRequests.filter(request=>request.name==='inspect_timeline').map(request=>request.args);
+ assert.deepEqual(JSON.parse(JSON.stringify(reads)),[{report:app.report.report},{report:app.report.report}]);
 });
 test('own-origin missing history preserves video and offers an existing-page reload',async()=>{
  const app=fixture('motion',{missingHistory:true});await settle();
@@ -2170,7 +2172,8 @@ test('the Nexus App selects a verified delivery point without assuming pose reco
  const button=panel.querySelectorAll('button').find(item=>item.textContent==='Inspect rover-east delivery · tick 299');
  assert.ok(button);
  await button.onclick();await settle();
- assert.equal(app.readRequests.filter(request=>request.name==='inspect_timeline').at(-1).args.point,null);
+ const read=app.readRequests.filter(request=>request.name==='inspect_timeline').at(-1);
+ assert.deepEqual(JSON.parse(JSON.stringify(read.args)),{report:app.report.report});
  assert.equal(app.selectedHistories.at(-1).point,ancestors[2]);
  assert.equal(app.selectedHistories.at(-1).focusStep,1);
  assert.match(panel.querySelectorAll('p').find(item=>item.attributes['aria-live']==='polite').textContent,/rover-east delivered at tick 299/);
@@ -2189,6 +2192,14 @@ test('the Nexus App shows a genuine step-zero miss and preserves the physical re
   assert.equal(app.selectedHistories.length,denied?0:1);
   assert.match(panel.textContent,denied?/Timeline did not load/:/Initial semantic state/);
   assert.doesNotMatch(panel.textContent,/temporary provider-specific failure/);
+  if(denied){
+   const retry=panel.querySelectorAll('button').find(button=>button.textContent==='Retry Timeline');
+   assert.ok(retry);
+   await retry.onclick();await settle();
+   assert.equal(app.selectedHistories.length,1);
+   const reads=app.readRequests.filter(request=>request.name==='inspect_timeline').map(request=>request.args);
+   assert.deepEqual(JSON.parse(JSON.stringify(reads)),[{report:app.report.report},{report:app.report.report}]);
+  }
  }
 });
 
@@ -2249,7 +2260,8 @@ test('a native selection reopens in Sim and seeks Earth only at its matching rec
  const beforeInitialize=[{method:'ui/notifications/tool-input',params:{arguments:args}}];
  const reopened=fixture('motion',{...options,beforeInitialize});
  await settle();
- assert.equal(reopened.readRequests.find(request=>request.name==='inspect_timeline').args.point,null);
+ const timelineRequest=reopened.readRequests.find(request=>request.name==='inspect_timeline');
+ assert.deepEqual(JSON.parse(JSON.stringify(timelineRequest.args)),{report});
  assert.equal(reopened.selectedHistories[0].point,other);
  assert.equal(reopened.selectedHistories[0].focusStep,1);
  await action(reopened,'Replay in Earth').onclick();
