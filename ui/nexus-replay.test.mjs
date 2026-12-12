@@ -291,8 +291,10 @@ function executorPage(t) {
   const methods = [];
   const wire = [];
   const frames = [];
+  const timers = [];
   let socket, renderFailure;
   let taskStatus = {};
+  let now = 0, statusReads = 0, refuseAfter = Infinity;
   class Connection {
     static OPEN = 1;
     readyState = 1;
@@ -310,10 +312,13 @@ function executorPage(t) {
     location: { origin: 'https://sim.example' },
     navigator: {gpu: {}},
     document: {getElementById: nodes, addEventListener() {}},
-    window: {addEventListener() {}, requestAnimationFrame: task => frames.push(task)},
+    window: {addEventListener() {}, requestAnimationFrame: task => frames.push(task),
+      setTimeout: (callback, ms) => timers.push({callback, ms})},
+    performance: {now: () => now},
     WebSocket: Connection,
     fetch: async url => {
       assert.equal(url, `/execute/${run}/status`);
+      if (++statusReads > refuseAfter) return {ok: false, status: 403};
       return {ok: true, json: async () => ({
         run, execution: 'browser', waiting: true, terminal: false, ...taskStatus,
       })};
@@ -340,6 +345,14 @@ function executorPage(t) {
     finishWorld: value => finishWorld(value),
     finishStep: value => finishStep(value),
     setTaskStatus: value => { taskStatus = value; },
+    setNoWebGpu: () => { delete environment.navigator.gpu; },
+    refuseStatusAfter: count => { refuseAfter = count; },
+    advanceTimer: elapsed => {
+      const timer = timers.shift();
+      assert.ok(timer);
+      now += elapsed ?? timer.ms;
+      timer.callback();
+    },
     setRenderFailure: code => { renderFailure = code; },
     status: () => nodes('execution-status').textContent,
     keepOpen: () => !nodes('execution-keep-open').hidden,
@@ -362,6 +375,110 @@ test('an already failed Task keeps its report link without asking the user to ke
   assert.equal(app.socket(), undefined);
   assert.equal(app.status(), 'Simulation failed. Report retained.');
   assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
+});
+
+test('absent WebGPU skips Wasm and reports a device failure to exactly one waiting Task', async t => {
+  const app = executorPage(t);
+  app.setNoWebGpu();
+  await openExecution(app.run, async () => assert.fail('missing WebGPU must not load Wasm'));
+  assert.equal(app.keepOpen(), false);
+  assert.match(app.status(), /requires WebGPU/);
+  assert.deepEqual(app.wire, []);
+
+  app.socket().onopen();
+  app.socket().onopen();
+  await app.event({type: 'open', run: app.run, vehicles: []});
+  assert.deepEqual(app.wire, ['{"deviceUnavailable":{}}']);
+  assert.equal(app.nodes('execution-report').hidden, true);
+  await new Promise(resolve => setImmediate(resolve));
+  app.setTaskStatus({terminal: true, state: 'failed', retainedReport: app.report,
+    browserFailure: {phase: 'device', code: 'deviceUnavailable'}});
+  app.advanceTimer();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.status(), 'This browser can’t run the simulation with WebGPU. Choose “On the server in background” when starting a new run.');
+  assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
+  assert.equal(app.keepOpen(), false);
+});
+
+test('an incompatible Bevy device uses the typed failure without exposing its error', async t => {
+  const app = executorPage(t);
+  await openExecution(app.run, async () => ({...app.device,
+    executor_device: () => { throw Error('private adapter detail'); },
+  }));
+  assert.equal(app.keepOpen(), false);
+  assert.match(app.status(), /could not start a compatible WebGPU device/);
+  assert.doesNotMatch(app.status(), /private/);
+  app.setTaskStatus({terminal: true, state: 'failed',
+    browserFailure: {phase: 'device', code: 'deviceUnavailable'}});
+  app.socket().onopen();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(app.wire, ['{"deviceUnavailable":{}}']);
+  assert.equal(app.nodes('execution-report').hidden, true);
+  assert.equal(app.status(), 'This browser can’t run the simulation with WebGPU. Choose “On the server in background” when starting a new run.');
+});
+
+test('a device lost before the handshake cannot start a world', async t => {
+  const app = executorPage(t);
+  await openExecution(app.run, async () => app.device);
+  app.setRenderFailure('device-lost');
+  app.frames.shift()();
+  assert.equal(app.keepOpen(), false);
+  assert.match(app.status(), /lost its WebGPU device before it could start/);
+  app.setTaskStatus({terminal: true, state: 'failed',
+    browserFailure: {phase: 'device', code: 'deviceUnavailable'}});
+  app.socket().onopen();
+  await app.event({type: 'open', run: app.run, vehicles: []});
+  assert.deepEqual(app.wire, ['{"deviceUnavailable":{}}']);
+});
+
+test('an unrelated renderer failure is not sent as a device handshake', async t => {
+  const app = executorPage(t);
+  const start = openExecution(app.run, async () => ({...app.device, executor_device: () => null}));
+  await new Promise(resolve => setImmediate(resolve));
+  app.setRenderFailure('validation');
+  app.frames.shift()();
+  app.advanceTimer();
+  await start;
+  assert.match(app.status(), /could not continue rendering/);
+  assert.equal(app.keepOpen(), false);
+  assert.equal(app.socket(), undefined);
+  assert.deepEqual(app.wire, []);
+});
+
+test('a Task becomes terminal while a page with no WebGPU waits for attachment', async t => {
+  const app = executorPage(t);
+  app.setNoWebGpu();
+  app.setTaskStatus({waiting: false});
+  const start = openExecution(app.run, async () => assert.fail('missing WebGPU must not load Wasm'));
+  await new Promise(resolve => setImmediate(resolve));
+  app.setTaskStatus({waiting: false, terminal: true, state: 'failed', retainedReport: app.report});
+  app.advanceTimer();
+  await start;
+  assert.equal(app.socket(), undefined);
+  assert.deepEqual(app.wire, []);
+  assert.equal(app.keepOpen(), false);
+  assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
+});
+
+test('missing WebGPU cannot attach to a refused or already claimed Task', async t => {
+  for (const refusal of [true, false]) {
+    await t.test(refusal ? 'refused' : 'already claimed', async child => {
+      const app = executorPage(child);
+      app.setNoWebGpu();
+      if (refusal) app.refuseStatusAfter(1);
+      else app.setTaskStatus({waiting: false, state: 'running'});
+      const start = openExecution(app.run, async () => assert.fail('missing WebGPU must not load Wasm'));
+      if (!refusal) {
+        await new Promise(resolve => setImmediate(resolve));
+        app.advanceTimer(30_000);
+      }
+      await start;
+      assert.match(app.status(), /could not attach/);
+      assert.equal(app.socket(), undefined);
+      assert.equal(app.keepOpen(), false);
+      assert.deepEqual(app.wire, []);
+    });
+  }
 });
 
 test('executor stages keep the tab open only until physics hands off to retention', async t => {

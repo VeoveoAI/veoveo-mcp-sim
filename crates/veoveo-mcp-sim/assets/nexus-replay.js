@@ -461,6 +461,9 @@ const failureCodes = {
 
 export function browserFailureText(failure) {
   if (!failure || !Object.hasOwn(failurePhases, failure.phase) || !Object.hasOwn(failureCodes, failure.code)) return null;
+  if (failure.phase === 'device' && failure.code === 'deviceUnavailable') {
+    return 'This browser can’t run the simulation with WebGPU. Choose “On the server in background” when starting a new run.';
+  }
   const tick = Number.isInteger(failure.expectedTick) && failure.expectedTick >= 0 && failure.expectedTick <= 4294967295
     ? ` at tick ${failure.expectedTick}` : '';
   return `${failurePhases[failure.phase]}${tick} ${failureCodes[failure.code]}.`;
@@ -475,8 +478,8 @@ export async function openExecution(run, loadViewer = viewer) {
   document.getElementById('replay-title').textContent = 'Browser simulation';
   message.hidden = true;
   const path = '/execute/' + run;
-  let socket, panel;
-  let active = false, processing = false, advancing = false, retaining = false;
+  let socket, panel, wasm, device, deviceProblem;
+  let handshakeSent = false, active = false, processing = false, advancing = false, retaining = false;
   let failed = false, leaving = false, terminal = false;
   const readStatus = async () => {
     const response = await fetch(path + '/status', {
@@ -530,56 +533,75 @@ export async function openExecution(run, loadViewer = viewer) {
     socket?.close();
     if (socket) finish();
   };
+  const unavailableDevice = text => {
+    deviceProblem = text;
+    keepOpen.hidden = true;
+    state.textContent = text;
+    panel?.stop();
+  };
 
   try {
     state.textContent = 'Checking the browser Task…';
     if ((await readStatus()).terminal) return;
     if (!navigator.gpu) {
-      fail('Running in this browser requires WebGPU.');
-      return;
+      unavailableDevice('Running in this browser requires WebGPU.');
+    } else {
+      const deviceDeadline = performance.now() + 55_000;
+      keepOpen.hidden = false;
+      state.textContent = 'Loading the simulation WebAssembly…';
+      startupError = 'The simulation WebAssembly could not load. Open the Task for its outcome.';
+      wasm = await loadViewer();
+      state.textContent = 'Starting the Bevy WebGPU device…';
+      startupError = 'Bevy could not start a compatible WebGPU device. Open the Task for its outcome.';
+      wasm.start_executor();
+      panel = replayPanel(wasm, true, false, code => {
+        if (code === 'device-lost' && !handshakeSent) {
+          unavailableDevice('The browser lost its WebGPU device before it could start.');
+        } else {
+          const lost = code === 'device-lost';
+          fail(lost ? 'The browser lost its WebGPU device. Open the Task for its outcome.'
+            : 'Bevy could not continue rendering. Open the Task for its outcome.', lost ? 'deviceLost' : 'executionFailed');
+        }
+      });
+      while (!failed && !deviceProblem && !device && performance.now() < deviceDeadline) {
+        try {
+          device = wasm.executor_device();
+        } catch {
+          unavailableDevice(startupError);
+        }
+        if (!device && !deviceProblem) await delay(100);
+      }
+      if (failed) return;
+      if (!device && !deviceProblem) unavailableDevice(startupError);
     }
-    const deviceDeadline = performance.now() + 55_000;
-    keepOpen.hidden = false;
-    state.textContent = 'Loading the simulation WebAssembly…';
-    startupError = 'The simulation WebAssembly could not load. Open the Task for its outcome.';
-    const wasm = await loadViewer();
-    state.textContent = 'Starting the Bevy WebGPU device…';
-    startupError = 'Bevy could not start a compatible WebGPU device. Open the Task for its outcome.';
-    wasm.start_executor();
-    panel = replayPanel(wasm, true, false, code => {
-      const lost = code === 'device-lost';
-      fail(lost ? 'The browser lost its WebGPU device. Open the Task for its outcome.'
-        : 'Bevy could not continue rendering. Open the Task for its outcome.', lost ? 'deviceLost' : 'executionFailed');
-    });
-    let device;
-    while (!failed && !device && performance.now() < deviceDeadline) {
-      device = wasm.executor_device();
-      if (!device) await delay(100);
-    }
-    if (failed) return;
-    if (!device) throw new Error();
-    state.textContent = 'Waiting to attach to the Task…';
+    if (!deviceProblem) state.textContent = 'Waiting to attach to the Task…';
     startupError = 'This page could not attach to the browser Task. Open the Task for its outcome.';
     let waiting;
     const attachDeadline = performance.now() + 30_000;
     while (!failed && !waiting && performance.now() < attachDeadline) {
       const status = await readStatus();
-      if (status.terminal) { panel.stop(); return; }
-      waiting = status.waiting;
+      if (status.terminal) { panel?.stop(); return; }
+      waiting = status.waiting === true;
       if (!waiting) await delay(250);
     }
     if (failed) return;
     if (!waiting) throw new Error();
     const endpoint = new URL(path + '/socket', location.origin);
     endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
-    state.textContent = 'Connecting to the browser Task…';
+    if (!deviceProblem) state.textContent = 'Connecting to the browser Task…';
     socket = new WebSocket(endpoint);
     socket.onopen = () => {
+      if (handshakeSent || failed || leaving || terminal) return;
+      if (deviceProblem) {
+        fail(deviceProblem, 'deviceUnavailable');
+        return;
+      }
       socket.send(JSON.stringify({device: {profile: device}}));
+      handshakeSent = true;
       state.textContent = 'Connected. Waiting for Sim to admit the world…';
     };
     socket.onmessage = async event => {
-      if (failed || leaving || terminal) return;
+      if (deviceProblem || failed || leaving || terminal) return;
       try {
         if (processing) throw new Error();
         processing = true;

@@ -115,6 +115,13 @@ initial evidence from later measurements and preserves the existing deadlines,
 sample checks and caller authorization. Peer error text and device details are
 absent from these diagnostics.
 
+When WebGPU is absent or Bevy cannot supply a compatible device, the page
+shows the device problem and stops requesting that the tab stay open. For a
+waiting browser Task it uses the same authorized attachment to send the
+closed `deviceUnavailable` handshake. Sim can then finish the Task with
+its device diagnostic and the page can show the terminal status and any
+readable report. A missing WebGPU API requires no Wasm load.
+
 ### Scenario input and Rhai
 
 Admission records the SHA-256 of each exact input. Task execution uses its own
