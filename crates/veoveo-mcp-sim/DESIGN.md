@@ -99,7 +99,15 @@ initial native point may use either location if the pinned inputs and exact
 initial frame match, since the new world has taken no steps. Incompatibility
 leaves a separate rerun available from tick zero. The Timeline marks a stepped
 point's required location beside its fork actions before submission. Same-location
-device compatibility requires the actual device at execution.
+device compatibility requires the actual device at execution. Sim compares
+a stepped fork's signed parent continuation ID as soon as it has the actual
+build and device profile. The check precedes physical world initialization,
+the browser world message and the first measurement. A mismatch retains a
+closed `forkFailure: "incompatibleContinuation"` diagnostic in the failed
+Task and its report. Authorized status reads and viewers show that the user
+can open the parent and choose **Run again** to start at tick zero. A refused
+fork produces no child recording, sample or device detail. Device
+unavailability remains a separate failure.
 
 The signed executor status describes its attachment as waiting, claimed or
 absent, with terminal status reported separately. It derives attachment

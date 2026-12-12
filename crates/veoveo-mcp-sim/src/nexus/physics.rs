@@ -198,7 +198,7 @@ pub(super) fn run_at(
     } = start;
     let mut task_state = match parent {
         Some(parent) => Simulation::continue_at(loaded, task, store_path, stop, parent, browser)?,
-        None => Simulation::open(loaded, task, store_path, browser)?,
+        None => Simulation::open(loaded, task, store_path, browser, None)?,
     };
     if let Some(choice) = starting_move {
         let at = task_state.ledger.head()?;
@@ -270,7 +270,7 @@ struct Simulation {
 impl Simulation {
     #[cfg(test)]
     fn new(loaded: Loaded, task: veoveo_types::TaskId, store_path: &Path) -> Result<Self> {
-        Self::open(loaded, task, store_path, None)
+        Self::open(loaded, task, store_path, None, None)
     }
 
     fn open(
@@ -278,6 +278,7 @@ impl Simulation {
         task: veoveo_types::TaskId,
         store_path: &Path,
         browser: Option<(super::browser::Session, SimDigest)>,
+        fork_device: Option<physical_fork::ForkDevice<'_>>,
     ) -> Result<Self> {
         let Loaded {
             scenario,
@@ -301,7 +302,9 @@ impl Simulation {
         let (physics, observed, measurements, execution, continuation_id) =
             if let Some((session, compatibility)) = browser {
                 let (physics, observed, first) =
-                    Solver::browser(session, &configs, &mut rovers, &browser_inputs)?;
+                    physical_fork::open_for_device(fork_device, Some(&compatibility), || {
+                        Solver::browser(session, &configs, &mut rovers, &browser_inputs)
+                    })?;
                 (
                     physics,
                     observed,
@@ -319,11 +322,14 @@ impl Simulation {
                 ))
                 .map_err(|_| BackgroundGpuUnavailable)?;
                 let compatibility = physical_fork::continuation_id(&webgpu);
-                let world = pollster::block_on(PhysicalWorld::new(
-                    GpuBackend::WebGpu(webgpu),
-                    configs.clone(),
-                    rovers,
-                ))?;
+                let world =
+                    physical_fork::open_for_device(fork_device, compatibility.as_ref(), || {
+                        pollster::block_on(PhysicalWorld::new(
+                            GpuBackend::WebGpu(webgpu),
+                            configs.clone(),
+                            rovers,
+                        ))
+                    })?;
                 let observed = world.observed_vehicles();
                 let first = Solver::background_evidence(&world, world.observation());
                 (

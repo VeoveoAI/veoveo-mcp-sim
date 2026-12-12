@@ -1,7 +1,7 @@
 //! Recreate the parent's real execution prefix before publishing a child.
 use super::*;
 use crate::{
-    api::replay::Replay,
+    api::{live::ForkFailure, replay::Replay},
     nexus::{fork::Evidence, ledger::Delivery},
 };
 use std::{
@@ -14,18 +14,34 @@ use veoveo_types::TaskId;
 
 static EXECUTABLE: OnceLock<Option<[u8; 32]>> = OnceLock::new();
 
-fn verify_boundary(
+pub(super) struct ForkDevice<'a> {
     tick: u32,
     initial_point: bool,
+    parent_device: &'a SimDigest,
+}
+
+pub(super) fn open_for_device<T>(
+    fork: Option<ForkDevice<'_>>,
     actual_device: Option<&SimDigest>,
-    parent_device: &SimDigest,
+    open: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if let Some(fork) = fork {
+        if fork.tick == 0 {
+            ensure!(
+                fork.initial_point,
+                "the selected point is not the initial native point"
+            );
+        } else if actual_device != Some(fork.parent_device) {
+            return Err(ForkFailure::IncompatibleContinuation.into());
+        }
+    }
+    open()
+}
+
+fn verify_initial_frame(
     actual_initial: Option<&ObservationFrame>,
     parent_initial: &ObservationFrame,
 ) -> Result<()> {
-    ensure!(
-        (tick == 0 && initial_point) || (tick != 0 && actual_device == Some(parent_device)),
-        "a stepped fork requires the same executable and WebGPU profile; use Run again to choose another location"
-    );
     ensure!(
         actual_initial == Some(parent_initial),
         "the reconstructed initial state differs from the parent"
@@ -78,21 +94,19 @@ impl Simulation {
     ) -> Result<Self> {
         let scratch =
             tempfile::tempdir_in(store_path.parent().context("missing child run directory")?)?;
+        let boundary = parent.binding.tick;
         let mut world = Self::open(
             loaded,
             parent.binding.parent_task,
             &scratch.path().join("prefix.redb"),
             browser,
+            Some(ForkDevice {
+                tick: boundary,
+                initial_point: parent.point.step == 0,
+                parent_device: &parent.continuation_id,
+            }),
         )?;
-        let boundary = parent.binding.tick;
-        verify_boundary(
-            boundary,
-            parent.point.step == 0,
-            world.recording.continuation_id.as_ref(),
-            &parent.continuation_id,
-            world.recording.frames.first(),
-            parent.recording.frame(0),
-        )?;
+        verify_initial_frame(world.recording.frames.first(), parent.recording.frame(0))?;
         world.recording.route_ancestors = parent.recording.route_ancestors.clone();
         let moves = parent
             .moves
@@ -270,20 +284,57 @@ mod tests {
             poses: Vec::new(),
             part_poses: Vec::new(),
         };
-        assert!(verify_boundary(0, true, Some(&browser), &native, Some(&parent), &parent).is_ok());
-        assert!(
-            verify_boundary(0, false, Some(&browser), &native, Some(&parent), &parent).is_err()
-        );
-        assert!(
-            verify_boundary(1, false, Some(&browser), &native, Some(&parent), &parent).is_err()
-        );
+        let boundary = |initial_point| ForkDevice {
+            tick: 0,
+            initial_point,
+            parent_device: &native,
+        };
         let changed = ObservationFrame {
             tick: 1,
             ..parent.clone()
         };
         assert!(
-            verify_boundary(0, true, Some(&browser), &native, Some(&changed), &parent).is_err()
+            open_for_device(Some(boundary(true)), Some(&browser), || {
+                verify_initial_frame(Some(&parent), &parent)
+            })
+            .is_ok()
         );
-        assert!(verify_boundary(1, false, Some(&native), &native, Some(&parent), &parent).is_ok());
+        assert!(
+            open_for_device::<()>(Some(boundary(false)), Some(&browser), || {
+                panic!("a noninitial native point must not open at tick zero")
+            })
+            .is_err()
+        );
+        assert!(
+            open_for_device(Some(boundary(true)), Some(&browser), || {
+                verify_initial_frame(Some(&changed), &parent)
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_stepped_profile_mismatch_refuses_before_opening_either_solver() {
+        let parent = crate::admission::digest(b"parent executable and profile");
+        let changed = crate::admission::digest(b"different executable or profile");
+        let boundary = || ForkDevice {
+            tick: 12,
+            initial_point: false,
+            parent_device: &parent,
+        };
+        for actual in [None, Some(&changed)] {
+            let error = open_for_device::<()>(Some(boundary()), actual, || {
+                panic!("a refused solver must not open or send a world")
+            })
+            .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<ForkFailure>(),
+                Some(&ForkFailure::IncompatibleContinuation)
+            );
+        }
+        assert_eq!(
+            open_for_device(Some(boundary()), Some(&parent), || Ok(12)).unwrap(),
+            12
+        );
     }
 }

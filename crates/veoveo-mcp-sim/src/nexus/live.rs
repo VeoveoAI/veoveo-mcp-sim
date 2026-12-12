@@ -454,6 +454,7 @@ impl LiveRoutes {
         let run = task.task_id;
         let mut compatibility = self.runs.compatibility(run);
         let mut report = None;
+        let mut fork_failure = None;
         let mut failure = task
             .error
             .as_ref()
@@ -470,12 +471,13 @@ impl LiveRoutes {
             )
             .ok();
             failure = serde_json::from_value(readable.document["browserFailure"].clone()).ok();
+            fork_failure = retained_fork_failure(task.status, &readable.document);
             report = Some(candidate);
         }
         serde_json::json!({"run":run,"execution":"browser","terminal":task.is_terminal(),
             "attachment":self.runs.browser_attachment(run, task.status),
             "retainedReport":report,"compatibilityId":compatibility,
-            "state":task.status,"browserFailure":failure})
+            "state":task.status,"browserFailure":failure,"forkFailure":fork_failure})
     }
 
     async fn authorize_run(
@@ -504,6 +506,7 @@ impl LiveRoutes {
             TaskStatus::Cancelled => RunActivity::Cancelled,
         };
         let mut report = None;
+        let mut fork_failure = None;
         let mut can_retry_retention = false;
         let mut observations = None;
         let mut current = None;
@@ -530,6 +533,7 @@ impl LiveRoutes {
                         readable.document["executables"]["nexusContinuation"].clone(),
                     )
                     .ok();
+                    fork_failure = retained_fork_failure(task.status, &readable.document);
                     report = Some(readable.report);
                 }
             }
@@ -557,6 +561,7 @@ impl LiveRoutes {
             report,
             execution,
             compatibility_id,
+            fork_failure,
             can_retry_retention,
         })
     }
@@ -876,6 +881,13 @@ async fn readable_report(
         .then_some(report)
 }
 
+fn retained_fork_failure(status: TaskStatus, document: &serde_json::Value) -> Option<ForkFailure> {
+    if status != TaskStatus::Failed || !document["physical"].is_null() {
+        return None;
+    }
+    serde_json::from_value(document["forkFailure"].clone()).ok()
+}
+
 fn retained_report(task: &TaskSnapshot) -> Option<ArtifactId> {
     let uri = task
         .result_uri
@@ -923,6 +935,22 @@ impl ResourceSubscriptions for LiveRoutes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fork_status_exposes_only_the_closed_refusal_from_a_failed_report() {
+        let mut report =
+            serde_json::json!({"forkFailure":"incompatibleContinuation","physical":null});
+        assert_eq!(
+            retained_fork_failure(TaskStatus::Failed, &report),
+            Some(ForkFailure::IncompatibleContinuation)
+        );
+        assert_eq!(retained_fork_failure(TaskStatus::Running, &report), None);
+        report["physical"] = serde_json::json!({"mission":{"status":"completed"}});
+        assert_eq!(retained_fork_failure(TaskStatus::Failed, &report), None);
+        report["physical"] = serde_json::Value::Null;
+        report["forkFailure"] = serde_json::json!("unrecognized");
+        assert_eq!(retained_fork_failure(TaskStatus::Failed, &report), None);
+    }
 
     #[test]
     fn only_the_named_browser_run_offers_one_attachment() {

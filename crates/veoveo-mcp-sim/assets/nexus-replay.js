@@ -499,7 +499,9 @@ export async function openExecution(run, loadViewer = viewer) {
     if (value.terminal) {
       terminal = true;
       keepOpen.hidden = true;
-      const diagnostic = browserFailureText(value.browserFailure);
+      const diagnostic = value.state === 'failed' && value.forkFailure === 'incompatibleContinuation'
+        ? 'This fork needs the parent run’s simulator build and GPU profile. Open the parent run and choose Run again to start at tick zero.'
+        : browserFailureText(value.browserFailure);
       const outcome = value.state === 'succeeded' ? 'Simulation complete.'
         : value.state === 'failed' ? 'Simulation failed.' : 'Simulation stopped.';
       if (uuid.test(value.retainedReport ?? '')) {

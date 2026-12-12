@@ -30,6 +30,30 @@ const facts = { status: 'completed', lastTick: 551, deliveries: [
 ] };
 const run = { report, document: { backend: 'nexus', physical: { mission: facts } } };
 
+test('a typed incompatible fork shows the parent rerun path without a child Timeline', () => {
+  const root = dashboard();
+  const app = vm.createContext({
+    URL, URLSearchParams, node, ...timeline, fullReview: false, $: () => root,
+    human: value => value,
+    link: (text, href) => ({ ...node('button', text), href }),
+    runsWorkspaceUrl: (id, point) => `/report/${id}?point=${point ?? ''}`,
+  });
+  vm.runInContext(logic + renderer, app);
+  const refusal = {
+    report,
+    document: {
+      backend: 'nexus', execution: 'background', physical: null,
+      forkFailure: 'incompatibleContinuation', parentReport: { artifact: recording },
+    },
+  };
+  app.renderNexus(refusal);
+  assert.ok(root.children.some(item => item.text === 'Fork refused'));
+  assert.ok(root.children.some(item => /choose Run again to start at tick zero/.test(item.text)));
+  assert.equal(root.children.find(item => item.text === 'Open parent run')?.href, `/report/${recording}?point=`);
+  assert.ok(!root.children.some(item => ['Outcome unavailable', 'Timeline', 'Compare with parent'].includes(item.text)));
+  assert.equal(app.nexusForkFailure({ message: 'peer-provided diagnostics' }), null);
+});
+
 test('project action uses the exact server pin and segment encoding, and manual URL uses the same admission shape', () => {
   const app = vm.createContext({ URL, URLSearchParams });
   vm.runInContext(logic, app);

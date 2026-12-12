@@ -136,6 +136,18 @@ pub enum RunActivity {
     Cancelled,
 }
 
+/// A server-authored refusal before physical continuation starts.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum ForkFailure {
+    #[error(
+        "This fork needs the parent run’s simulator build and GPU profile. Open the parent run and choose Run again to start at tick zero."
+    )]
+    IncompatibleContinuation,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunStatus {
@@ -152,6 +164,8 @@ pub struct RunStatus {
     pub execution: super::RunExecution,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatibility_id: Option<super::Digest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_failure: Option<ForkFailure>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_retry_retention: bool,
 }

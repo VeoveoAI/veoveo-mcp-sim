@@ -628,6 +628,22 @@ test('a lost device closes once and reopens the authorized failure report link',
   assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
 });
 
+test('an incompatible stepped fork reports its retained refusal without opening a world', async t => {
+  const app = executorPage(t);
+  await openExecution(app.run, async () => app.device);
+  app.socket().onopen();
+  app.setTaskStatus({terminal: true, state: 'failed', retainedReport: app.report,
+    forkFailure: 'incompatibleContinuation'});
+  app.socket().close();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(app.methods, ['device']);
+  assert.equal(app.keepOpen(), false);
+  assert.match(app.status(), /parent run’s simulator build and GPU profile/);
+  assert.match(app.status(), /choose Run again to start at tick zero/);
+  assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
+  assert.equal(app.nodes('tick').textContent, '');
+});
+
 test('a closed connection clears the instruction before reading the retained step failure', async t => {
   const app = executorPage(t);
   await openExecution(app.run, async () => app.device);

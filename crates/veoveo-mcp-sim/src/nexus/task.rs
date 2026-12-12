@@ -2,7 +2,7 @@
 use super::{InputDigests, browser, fork, live::RunLease, physics, verify};
 use crate::{
     admission::digest,
-    api::{RunCall, RunExecution},
+    api::{RunCall, RunExecution, live::ForkFailure},
     relationships::{self, ParentRun},
     retention::{self, Access, ArtifactUpload},
     work::{ExecutionUnavailable, Work},
@@ -20,7 +20,7 @@ use veoveo_hub_sdk::{
 };
 use veoveo_mcp_artifact::{client::ArtifactClient, contract::ArtifactResource};
 use veoveo_task::{TaskFailure, TaskSnapshot, TaskStatus, TaskTransition};
-use veoveo_types::TaskId;
+use veoveo_types::{ResourceUri, TaskId};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,6 +81,19 @@ pub(super) fn execution(report: &serde_json::Value) -> Result<RunExecution> {
         .map_or(Ok(RunExecution::Background), |placement| {
             Ok(serde_json::from_value(placement.clone())?)
         })
+}
+
+fn failed_mission(report: ResourceUri, fork_failure: Option<ForkFailure>) -> TaskFailure {
+    let mut details = json!({"report":report});
+    let message = if let Some(failure) = fork_failure {
+        details["forkFailure"] = json!(failure);
+        failure.to_string()
+    } else {
+        "The physical mission did not complete with its evidence".into()
+    };
+    let mut failure = TaskFailure::new("mission_failed", message);
+    failure.details = Some(details);
+    failure
 }
 
 async fn prepare_run<T, Checkpoint>(
@@ -305,6 +318,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     let mut outcome = "infrastructure_failed";
     let mut infrastructure_error = None;
     let mut browser_failure = None;
+    let mut fork_failure = None;
     let mut continuation_id = None;
     let mut executing_page = None;
     match result {
@@ -337,13 +351,18 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
             }
         }
         Err(error) => {
-            if execution == RunExecution::Browser {
+            fork_failure = error.downcast_ref::<ForkFailure>().copied();
+            if let Some(failure) = fork_failure {
+                tracing::warn!(?failure, "Stepped fork refused before physical execution");
+            } else if execution == RunExecution::Browser {
                 browser_failure = error.downcast_ref::<browser::Failure>().copied();
                 tracing::warn!(?browser_failure, "Browser simulation failed");
             } else {
                 tracing::warn!(%error, "Nexus simulation failed");
             }
-            infrastructure_error = Some(if error.is::<physics::BackgroundGpuUnavailable>() {
+            infrastructure_error = Some(if fork_failure.is_some() {
+                "Incompatible fork continuation"
+            } else if error.is::<physics::BackgroundGpuUnavailable>() {
                 "Background WebGPU device unavailable"
             } else if execution == RunExecution::Browser {
                 "Browser physical execution failed"
@@ -369,6 +388,9 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     });
     if let Some(diagnostic) = browser_failure {
         report["browserFailure"] = serde_json::to_value(diagnostic)?;
+    }
+    if let Some(diagnostic) = fork_failure {
+        report["forkFailure"] = json!(diagnostic);
     }
     if let Some(parent) = &nexus.parent_report {
         report["parentReport"] = serde_json::to_value(parent)?;
@@ -420,12 +442,10 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     };
     drop(executing_page);
     if retained.incomplete || outcome != "completed" {
-        let mut failure = TaskFailure::new(
-            "mission_failed",
-            "The physical mission did not complete with its evidence",
-        );
-        failure.details = Some(json!({"report":retained.product.report_uri}));
-        return Ok(TaskTransition::Failed(failure));
+        return Ok(TaskTransition::Failed(failed_mission(
+            retained.product.report_uri,
+            fork_failure,
+        )));
     }
     let product = Product::new(
         &ArtifactResource::artifact(retained.product.report),
@@ -449,6 +469,23 @@ mod tests {
     };
 
     const TEST_LIMIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn incompatible_fork_keeps_the_authorized_failed_report_link_and_diagnostic() {
+        let report =
+            ResourceUri::new("artifact://artifacts/00000000-0000-0000-0000-000000000001").unwrap();
+        let failure = failed_mission(report.clone(), Some(ForkFailure::IncompatibleContinuation));
+        assert_eq!(failure.code, "mission_failed");
+        assert!(failure.message.contains("choose Run again"));
+        assert_eq!(
+            failure.details,
+            Some(json!({"report":report,"forkFailure":"incompatibleContinuation"}))
+        );
+        assert_eq!(
+            failed_mission(report.clone(), None).details,
+            Some(json!({"report":report}))
+        );
+    }
 
     async fn assert_pending(mut future: Pin<&mut impl Future>) {
         assert!(poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx).is_pending())).await);
