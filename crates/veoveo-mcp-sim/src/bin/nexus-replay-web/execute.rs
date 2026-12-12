@@ -49,6 +49,8 @@ struct Module {
     module: String,
     module_sha256: Digest,
     properties: Vec<PropertyValue>,
+    #[serde(default)]
+    visuals: std::collections::BTreeMap<String, Digest>,
 }
 
 #[derive(Resource)]
@@ -152,6 +154,7 @@ pub async fn executor_open(run: String, input: String) -> Result<String, JsError
             module: bytes,
             module_sha256: &entry.module_sha256,
             properties: &entry.properties,
+            visuals: &entry.visuals,
         })
         .collect();
     let backend = EXECUTOR

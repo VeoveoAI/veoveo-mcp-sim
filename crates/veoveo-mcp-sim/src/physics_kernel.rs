@@ -104,6 +104,8 @@ pub struct VehicleInput<'a> {
     pub module_sha256: &'a crate::api::Digest,
     /// The admitted descriptor order, including any read-only defaults.
     pub properties: &'a [PropertyValue],
+    /// The server's admitted sidecar digests in declared link order.
+    pub visuals: &'a std::collections::BTreeMap<String, crate::api::Digest>,
 }
 
 /// Server-authorized conditions for the next physical tick, in admitted vehicle order.
@@ -145,11 +147,16 @@ impl PhysicalWorld {
                 entities.insert(input.config.entity.clone()),
                 "vehicle identifiers must be distinct"
             );
-            let model = model::compile(input.module)?;
+            let mut model = model::compile(input.module)?;
             ensure!(
                 &model.info.sha256 == input.module_sha256,
                 "the vehicle module differs from admission"
             );
+            if let Some(ground) = &mut model.ground {
+                ground.bind_visuals(input.visuals)?;
+            } else {
+                ensure!(input.visuals.is_empty(), "ABI 1 has no link visuals");
+            }
             rovers.push(vehicle::Vehicle::from_effective(model, input.properties)?);
             configs.push(input.config);
         }

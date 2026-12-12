@@ -447,18 +447,18 @@ async fn load(
     let mut browser_inputs = Vec::new();
     let mut vehicle_digests = Vec::with_capacity(scenario.vehicles.len());
     let mut visual_digests = Vec::new();
-    let mut visual_sources = visuals::Sources::new();
+    let mut visual_admission = visuals::Admission::default();
     for input in &scenario.vehicles {
         let url = urls
             .base
             .join(&input.vehicle_url)
             .map_err(|_| anyhow::anyhow!("invalid vehicle URL"))?;
         let (mut model, module) = compiled(&urls.reader, url).await?;
-        if let Some(ground) = &mut model.ground {
-            let (sources, digests) = visuals::admit(&urls.reader, &module, ground).await?;
-            visual_digests.extend(digests);
-            visual_sources.extend(sources);
-        }
+        let visuals = match &mut model.ground {
+            Some(ground) => visual_admission.bind(&urls.reader, &module, ground).await?,
+            None => Default::default(),
+        };
+        visual_digests.extend(visuals.values().cloned());
         vehicle_digests.push(model.info.sha256.clone());
         let properties = model::effective(&model.info.descriptor, &input.properties)?;
         if request.execution == crate::api::RunExecution::Browser {
@@ -467,6 +467,7 @@ async fn load(
                 module.bytes,
                 model.info.sha256.clone(),
                 properties,
+                visuals,
             ));
         }
         models.push(model);
@@ -497,7 +498,7 @@ async fn load(
         digests,
         economics,
         browser_inputs,
-        visual_sources,
+        visual_sources: visual_admission.sources(),
     })
 }
 
@@ -983,6 +984,152 @@ mod gpu_integration {
     use tokio_util::sync::CancellationToken;
     use veoveo_hub_sdk::client::StaticBearer;
     use veoveo_types::TaskId;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires native WebGPU and a built Husky controller and warehouse package"]
+    async fn independently_published_huskies_deliver_on_four_measured_wheels() {
+        use nexus3d::rbd::glamx::Quat;
+
+        veoveo_hub_sdk::tls::install().unwrap();
+        let package = std::env::var_os("VEOVEO_HUSKY_TEST_PACKAGE")
+            .map(std::path::PathBuf::from)
+            .expect("build the Husky controller and warehouse package in this directory");
+        let guest = std::fs::read(package.join("husky_drive.wasm")).unwrap();
+        let warehouse = std::fs::read(package.join("warehouse.zip")).unwrap();
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let endpoint = tokio::spawn(async move {
+            let app = Router::new()
+                .route(
+                    "/delivery-with-moves.rhai",
+                    get(|| async {
+                        include_str!("../../../../examples/nexus-husky/delivery-with-moves.rhai")
+                    }),
+                )
+                .route(
+                    "/husky_drive.wasm",
+                    get(move || {
+                        let guest = guest.clone();
+                        async move { guest }
+                    }),
+                )
+                .route(
+                    "/warehouse.zip",
+                    get(move || {
+                        let warehouse = warehouse.clone();
+                        async move { warehouse }
+                    }),
+                )
+                .route(
+                    "/visual/body.glb",
+                    get(|| async {
+                        include_bytes!("../../../../examples/nexus-husky/visual/body.glb")
+                            .as_slice()
+                    }),
+                )
+                .route(
+                    "/visual/wheel.glb",
+                    get(|| async {
+                        include_bytes!("../../../../examples/nexus-husky/visual/wheel.glb")
+                            .as_slice()
+                    }),
+                );
+            axum::serve(listener, app).await.unwrap();
+        });
+        let hub = url::Url::parse("http://unused.invalid/").unwrap();
+        let caller = HubClient::new(
+            hub.join("mcp/testing").unwrap(),
+            reqwest::Client::new(),
+            StaticBearer::new("unused"),
+        );
+        let request = RunCall {
+            execution: crate::api::RunExecution::Background,
+            scenario_url: Some(format!("{origin}/delivery-with-moves.rhai")),
+            parent_report: None,
+            fork_point: None,
+            fork_move: None,
+        };
+        let admitted = admit(hub.clone(), caller.clone(), request.clone(), |_| {
+            std::future::ready(None)
+        })
+        .await
+        .unwrap();
+        let loaded = verify(hub, caller, &request, &admitted.input)
+            .await
+            .unwrap();
+        assert_eq!(admitted.input.visuals.len(), 10);
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("husky.redb");
+        let result = tokio::task::spawn_blocking(move || {
+            physics::run(
+                loaded,
+                TaskId::new(),
+                &store,
+                &CancellationToken::new(),
+                None,
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        endpoint.abort();
+        let bytes = serde_json::to_vec(&result).unwrap();
+        if let Some(file) = std::env::var_os("VEOVEO_HUSKY_TEST_RECORDING") {
+            std::fs::write(file, &bytes).unwrap();
+        }
+        let replay = crate::api::replay::Replay::read(&bytes).unwrap();
+        assert_eq!(replay.vehicles.len(), 2);
+        assert_eq!(replay.frame(0).part_poses.len(), 10);
+        let first = replay.frame(0);
+        let final_frame = replay.frame(replay.last_tick());
+        for (index, rover) in replay.vehicles.iter().enumerate() {
+            assert_eq!(rover.parts.len(), 5);
+            assert!(rover.parts.iter().all(|part| part.visual.is_some()));
+            let root = rover
+                .parts
+                .iter()
+                .position(|part| part.link == "base_link")
+                .unwrap();
+            for (part, layout) in rover.parts.iter().enumerate() {
+                if layout.link.ends_with("_wheel_link") {
+                    let relative_rotation = |frame: &crate::api::live::ObservationFrame| {
+                        let body =
+                            Quat::from_array(frame.part_poses[index * 5 + root].rotation_xyzw);
+                        let wheel =
+                            Quat::from_array(frame.part_poses[index * 5 + part].rotation_xyzw);
+                        body.inverse() * wheel
+                    };
+                    let initial = relative_rotation(first);
+                    assert!(
+                        (1..=replay.last_tick()).any(|tick| {
+                            relative_rotation(replay.frame(tick)).dot(initial).abs() < 0.999
+                        }),
+                        "{} {} did not turn",
+                        rover.entity,
+                        layout.link
+                    );
+                }
+            }
+            println!(
+                "vehicle={} final_position_m={:?} tick={}",
+                rover.entity, final_frame.poses[index].translation_m, final_frame.tick
+            );
+        }
+        assert_eq!(result.mission_outcome, "completed");
+        assert_eq!(replay.deliveries.len(), 2);
+        assert_ne!(replay.deliveries[0].tick, replay.deliveries[1].tick);
+        println!(
+            "recorded_bytes={} delivery_ticks={:?}",
+            bytes.len(),
+            replay
+                .deliveries
+                .iter()
+                .map(|delivery| delivery.tick)
+                .collect::<Vec<_>>()
+        );
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "requires native WebGPU and the independently built ABI 2 Rust guest"]

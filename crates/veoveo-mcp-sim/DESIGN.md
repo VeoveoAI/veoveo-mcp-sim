@@ -354,10 +354,16 @@ primitive, inertia and measured pose.
 
 Sim reads and verifies each declared visual as the caller at admission. The
 admitted input digests pin the bytes for a run, retry and physical fork. A
-native Lore file is resolved by its immutable revision when available. The
+native Lore file's validated immutable Content-Location is the base address
+for its relative visual paths when available. Identical package reads within
+admission share the verified digest while each vehicle consumes its own layout
+and package budget. The
 admitted Task keeps the exact package locator privately. View-facing part
-layouts name the visual digest and the link-local origin. Missing visuals
-leave the existing primitive-only shape and recording valid.
+layouts name the visual digest and the link-local origin. An admitted browser
+world receives the same link digest table and derives the origins from the
+same verified controller module. Measurements carry neither digests nor
+origins. Missing visuals leave the existing primitive-only shape and recording
+valid.
 
 The typed `sim://runs/{run}/visuals/{sha256}` resource serves the same admitted
 bytes during a live run and after it stops. A read checks `sim.runs.read`, the

@@ -18,7 +18,7 @@ use axum::{
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 use tokio_util::sync::CancellationToken;
 use veoveo_hub_sdk::HubInternalIdentity;
 use veoveo_task::{TaskSnapshot, TaskStatus};
@@ -86,6 +86,8 @@ pub(super) struct VehicleModule {
     module: String,
     module_sha256: Digest,
     properties: Vec<PropertyValue>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    visuals: BTreeMap<String, Digest>,
 }
 
 impl VehicleModule {
@@ -94,12 +96,14 @@ impl VehicleModule {
         bytes: Vec<u8>,
         module_sha256: Digest,
         properties: Vec<PropertyValue>,
+        visuals: BTreeMap<String, Digest>,
     ) -> Self {
         Self {
             config,
             module: base64::engine::general_purpose::STANDARD.encode(bytes),
             module_sha256,
             properties,
+            visuals,
         }
     }
 }

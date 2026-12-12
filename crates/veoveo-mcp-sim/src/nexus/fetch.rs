@@ -18,6 +18,7 @@ pub(super) struct Source {
     pub url: Url,
     pub bytes: Vec<u8>,
     pub native_lore: Option<crate::admission::SourceIdentity>,
+    content_location: Option<Url>,
 }
 
 impl Source {
@@ -28,17 +29,7 @@ impl Source {
     }
 
     pub fn package_file(&self, relative: &str) -> Result<Url> {
-        let mut base = self.url.clone();
-        base.set_query(None);
-        if let Some(lore) = &self.native_lore {
-            base.path_segments_mut()
-                .map_err(|_| anyhow::anyhow!("invalid native vehicle URL"))?
-                .clear()
-                .extend(["lore", "repositories", lore.repository.as_str(), "files"])
-                .push(&format!("@{}", lore.revision.as_str()))
-                .extend(lore.path.split('/'));
-        }
-        checked(&base)?;
+        let base = self.content_location.as_ref().unwrap_or(&self.url);
         Ok(base.join(relative)?)
     }
 }
@@ -102,7 +93,7 @@ impl Reader {
             status => bail!("simulation input returned HTTP {status}"),
         }
         let url = response.url().clone();
-        let native_lore = if on_hub {
+        let native_location = if on_hub {
             response
                 .headers()
                 .get(reqwest::header::CONTENT_LOCATION)
@@ -111,6 +102,9 @@ impl Reader {
         } else {
             None
         };
+        let (content_location, native_lore) = native_location
+            .map(|(url, identity)| (Some(url), Some(identity)))
+            .unwrap_or_default();
         ensure!(
             response
                 .content_length()
@@ -129,6 +123,7 @@ impl Reader {
             url,
             bytes,
             native_lore,
+            content_location,
         })
     }
 }
@@ -150,13 +145,13 @@ fn source_location(
     hub: &Url,
     original: &Url,
     location: &str,
-) -> Option<crate::admission::SourceIdentity> {
+) -> Option<(Url, crate::admission::SourceIdentity)> {
     if original.origin() != hub.origin() || !location.starts_with('/') || location.starts_with("//")
     {
         return None;
     }
     let url = original.join(location).ok()?;
-    if url.origin() != hub.origin() || url.query().is_some() || url.fragment().is_some() {
+    if checked(&url).is_err() || url.origin() != hub.origin() || url.query().is_some() {
         return None;
     }
     let mut parts = url.path_segments()?;
@@ -178,11 +173,14 @@ fn source_location(
     }
     let path = segments.join("/");
     crate::admission::safe_relative(&path).ok()?;
-    Some(crate::admission::SourceIdentity {
-        repository,
-        revision,
-        path,
-    })
+    Some((
+        url,
+        crate::admission::SourceIdentity {
+            repository,
+            revision,
+            path,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -200,9 +198,20 @@ mod tests {
             "34".repeat(16),
             "ab".repeat(32)
         );
-        let source = source_location(&hub, &original, &header).unwrap();
+        let (content_location, source) = source_location(&hub, &original, &header).unwrap();
         assert_eq!(source.repository.as_str(), "34".repeat(16));
         assert_eq!(source.path, "nested/test é/rover.wasm");
+        let admitted = Source {
+            url: original.clone(),
+            bytes: vec![],
+            native_lore: Some(source),
+            content_location: Some(content_location),
+        };
+        assert_eq!(
+            admitted.package_file("visual/body.glb").unwrap(),
+            hub.join(&header.replace("rover.wasm", "visual/body.glb"))
+                .unwrap()
+        );
         assert!(
             source_location(
                 &hub,

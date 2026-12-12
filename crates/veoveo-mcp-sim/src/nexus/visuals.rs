@@ -20,34 +20,57 @@ pub(crate) struct VisualSource {
 
 pub(crate) type Sources = BTreeMap<String, VisualSource>;
 
-pub(super) async fn admit(
-    reader: &super::fetch::Reader,
-    module: &super::fetch::Source,
-    assembly: &mut crate::physics_kernel::assembly::GroundAssembly,
-) -> Result<(Sources, Vec<Digest>)> {
-    let mut sources = Sources::new();
-    let mut digests = BTreeMap::new();
-    let mut paths: BTreeMap<String, Digest> = BTreeMap::new();
-    let mut remaining = MAX_PACKAGE_VISUAL_BYTES;
-    for (link, visual) in &assembly.visuals {
-        let digest = if let Some(existing) = paths.get(&visual.file) {
-            existing.clone()
-        } else {
-            let url = module.package_file(&visual.file)?;
-            let source = reader.get_exact(url, MAX_GLB_BYTES.min(remaining)).await?;
-            validate(&source.bytes)?;
-            remaining -= source.bytes.len();
-            let digest = source.digest();
-            paths.insert(visual.file.clone(), digest.clone());
-            sources
-                .entry(digest.as_str().to_owned())
-                .or_insert(VisualSource { url: source.url });
-            digest
-        };
-        digests.insert(link.clone(), digest);
+#[derive(Default)]
+pub(super) struct Admission {
+    verified: BTreeMap<Url, (Digest, usize)>,
+    sources: Sources,
+}
+
+impl Admission {
+    pub(super) fn sources(self) -> Sources {
+        self.sources
     }
-    assembly.bind_visuals(&digests)?;
-    Ok((sources, digests.into_values().collect()))
+
+    pub(super) async fn bind(
+        &mut self,
+        reader: &super::fetch::Reader,
+        module: &super::fetch::Source,
+        assembly: &mut crate::physics_kernel::assembly::GroundAssembly,
+    ) -> Result<BTreeMap<String, Digest>> {
+        let mut digests = BTreeMap::new();
+        let mut paths = BTreeMap::<&str, Digest>::new();
+        let mut remaining = MAX_PACKAGE_VISUAL_BYTES;
+        for (link, visual) in &assembly.visuals {
+            let digest = if let Some(existing) = paths.get(visual.file.as_str()) {
+                existing.clone()
+            } else {
+                let url = module.package_file(&visual.file)?;
+                let (digest, size) = if let Some(existing) = self.verified.get(&url) {
+                    existing.clone()
+                } else {
+                    let source = reader
+                        .get_exact(url.clone(), MAX_GLB_BYTES.min(remaining))
+                        .await?;
+                    validate(&source.bytes)?;
+                    let digest = source.digest();
+                    let size = source.bytes.len();
+                    self.verified.insert(url, (digest.clone(), size));
+                    self.sources
+                        .entry(digest.as_str().to_owned())
+                        .or_insert(VisualSource { url: source.url });
+                    (digest, size)
+                };
+                remaining = remaining
+                    .checked_sub(size)
+                    .context("vehicle package visuals exceed their size limit")?;
+                paths.insert(&visual.file, digest.clone());
+                digest
+            };
+            digests.insert(link.clone(), digest);
+        }
+        assembly.bind_visuals(&digests)?;
+        Ok(digests)
+    }
 }
 
 impl VisualSource {
@@ -244,7 +267,20 @@ fn number(value: &Value, key: &str) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{api::vehicle::ModelDescriptor, physics_kernel::assembly};
+    use axum::{Router, routing::get};
     use serde_json::json;
+    use std::{
+        net::Ipv4Addr,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+    use veoveo_hub_sdk::client::{HubClient, StaticBearer};
+
+    const BODY: &[u8] = include_bytes!("../../../../examples/nexus-husky/visual/body.glb");
+    const WHEEL: &[u8] = include_bytes!("../../../../examples/nexus-husky/visual/wheel.glb");
 
     fn glb(document: &Value) -> Vec<u8> {
         let mut json = serde_json::to_vec(document).unwrap();
@@ -278,5 +314,96 @@ mod tests {
         let mut cyclic = valid;
         cyclic["nodes"][0]["children"] = json!([0]);
         assert!(validate(&glb(&cyclic)).is_err());
+    }
+
+    #[tokio::test]
+    async fn repeated_husky_packages_share_reads_and_bind_the_same_browser_layout() {
+        veoveo_hub_sdk::tls::install().unwrap();
+        let body_reads = Arc::new(AtomicUsize::new(0));
+        let wheel_reads = Arc::new(AtomicUsize::new(0));
+        let body = body_reads.clone();
+        let wheel = wheel_reads.clone();
+        let app = Router::new()
+            .route("/package/husky.wasm", get(|| async { "module" }))
+            .route(
+                "/package/visual/body.glb",
+                get(move || {
+                    let reads = body.clone();
+                    async move {
+                        let count = reads.fetch_add(1, Ordering::Relaxed);
+                        let mut bytes = BODY.to_vec();
+                        if count > 0 {
+                            *bytes.last_mut().unwrap() ^= 0x01;
+                        }
+                        bytes
+                    }
+                }),
+            )
+            .route(
+                "/package/visual/wheel.glb",
+                get(move || {
+                    wheel.fetch_add(1, Ordering::Relaxed);
+                    async { WHEEL.to_vec() }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let location = format!(
+            "http://{}/package/husky.wasm",
+            listener.local_addr().unwrap()
+        );
+        let endpoint = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let hub = Url::parse("http://unused.invalid/").unwrap();
+        let caller = HubClient::new(
+            hub.join("mcp/testing").unwrap(),
+            reqwest::Client::new(),
+            StaticBearer::new("unused"),
+        );
+        let reader = crate::nexus::fetch::Reader::new(hub, caller).unwrap();
+        let module = reader
+            .get(Url::parse(&location).unwrap(), 128)
+            .await
+            .unwrap();
+        let model: ModelDescriptor =
+            serde_json::from_str(include_str!("../../../../examples/nexus-husky/model.json"))
+                .unwrap();
+        let urdf = include_bytes!("../../../../examples/nexus-husky/husky.urdf");
+        let assemble = || assembly::parse(urdf, model.assembly.as_ref().unwrap()).unwrap();
+        let (mut east, mut west, mut browser) = (assemble(), assemble(), assemble());
+        let mut admission = Admission::default();
+        let east_digests = admission.bind(&reader, &module, &mut east).await.unwrap();
+        let west_digests = admission.bind(&reader, &module, &mut west).await.unwrap();
+        assert_eq!(east_digests, west_digests);
+        assert_eq!(east_digests.len(), 5);
+        assert_eq!(body_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(wheel_reads.load(Ordering::Relaxed), 1);
+        assert!(
+            browser
+                .description()
+                .parts
+                .iter()
+                .all(|part| part.visual.is_none())
+        );
+        browser.bind_visuals(&west_digests).unwrap();
+        assert_eq!(browser.description().parts, east.description().parts);
+        assert_eq!(browser.description().parts, west.description().parts);
+        let sources = admission.sources();
+        assert_eq!(sources.len(), 2);
+        let chassis = &east_digests["base_link"];
+        assert!(
+            sources[chassis.as_str()]
+                .read(&reader, chassis)
+                .await
+                .is_err()
+        );
+        assert_eq!(body_reads.load(Ordering::Relaxed), 2);
+        let tire = &east_digests["front_left_wheel_link"];
+        assert_eq!(
+            sources[tire.as_str()].read(&reader, tire).await.unwrap(),
+            WHEEL
+        );
+        assert_eq!(wheel_reads.load(Ordering::Relaxed), 2);
+        endpoint.abort();
     }
 }
