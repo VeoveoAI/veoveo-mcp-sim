@@ -1,13 +1,13 @@
 fn scenario() {
-    let module = "husky_drive.wasm";
-    let vehicle = describe_vehicle(module);
+    let model_url = "husky_drive.wasm";
+    let vehicle = describe_vehicle(model_url);
     if vehicle.abi_version != 2 || vehicle.assembly["rootLink"] != "base_link" {
         throw "expected the four-wheel Husky assembly";
     }
     #{
         vehicles: [
             #{
-                vehicleUrl: module,
+                vehicleUrl: model_url,
                 entity: "husky",
                 startXzM: [0.0, 0.0],
                 destinationXzM: [10.0, -1.0],

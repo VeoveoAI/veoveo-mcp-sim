@@ -122,6 +122,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn published_husky_scenarios_validate_without_fetching() {
+        for (name, source) in [
+            (
+                "delivery.rhai",
+                include_str!("../../../../examples/nexus-husky/delivery.rhai"),
+            ),
+            (
+                "delivery-with-moves.rhai",
+                include_str!("../../../../examples/nexus-husky/delivery-with-moves.rhai"),
+            ),
+        ] {
+            let result = validate(source);
+            assert!(result.valid, "{name}: {:?}", result.diagnostics);
+        }
+    }
+
+    #[test]
     fn discovery_matches_bindings_and_validation_checks_only_source() {
         let context = context().unwrap();
         let bindings = context.bindings.to_string();
