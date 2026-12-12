@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, appLocation = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, refuseFirstRerun = false, liveFamily = null } = {}) {
+function fixture(family, { ownOrigin = true, appLocation = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, refuseFirstRerun = false, liveFamily = null } = {}) {
   const heldTimelineReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
@@ -174,7 +174,8 @@ function fixture(family, { ownOrigin = true, appLocation = false, paired = false
   if(modelIdentity){assets.selection.robot={...assets.selection.robot,...modelIdentity};if(assets.participants)for(const role of ['red','blue'])assets.participants[role].robot={...assets.participants[role].robot,...modelIdentity};}
   const body = new Element('body'), ids = new Map();
   for (const id of ['nexus-placement','nexus-execution','nexus-execution-guidance','nexus-launch','nexus-url','nexus-start','nexus-rerun-context','nexus-new-run','nexus-live','earth-live','refresh','library','error','task','cancel','task-status','task-parent','task-native','live-moves','live-moves-panel','retention-status','task-report','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
-  Object.assign(ids.get('nexus-launch').dataset,{nexusOrigin,nexusAppOrigin,nexusRun:String(nexusCanRun)});
+  Object.assign(ids.get('nexus-launch').dataset,{nexusOrigin,nexusAppOrigin,nexusRun:String(nexusCanRun),
+    nexusBrowserRun:String(nexusBrowserRun)});
   const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection'].includes(n.id)));
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
   const document = { body,getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
@@ -2680,4 +2681,112 @@ test('the recovered report action stays usable after a fresh read-only Task reop
  assert.equal(reportReads(),2);
  assert.equal(app.calls.includes('retry_run_retention'),false);
  app.sendNotification('ui/resource-teardown',{});
+});
+
+test('a retained unavailable background run can rerun pinned inputs in a capable browser without continuing the fork',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
+ const failedProjection={backend:'nexus',execution:'background',backgroundFailure:'deviceUnavailable',
+  physical:null,outputs:{},parentReport:{artifact:parent},
+  forkOrigin:{point:'run-'+'a'.repeat(32)+':1',tick:350}};
+ const options={ownOrigin:false,explicitReport:true,nexusReportId:report,nexusOrigin:'https://hub.example',
+  nexusAppOrigin:'https://sim.apps.example',failedProjection};
+ const button=(app,label)=>app.ids.get('inspection').querySelectorAll('button').find(item=>item.textContent===label);
+ const launchArgs=app=>app.readRequests.filter(call=>call.name==='run').map(call=>JSON.parse(JSON.stringify(call.args)));
+ const capable=fixture('motion',{...options,refuseFirstRerun:true});
+ await settle();
+ const panel=capable.ids.get('inspection');
+ assert.match(panel.textContent,/Background device unavailable/);
+ assert.match(panel.textContent,/Starts a new run from tick zero using the pinned inputs/);
+ assert.ok(button(capable,'Open parent run'));
+ assert.match(panel.textContent,/Derived runs/);
+ assert.equal(button(capable,'Compare with parent'),undefined);
+ assert.doesNotMatch(panel.textContent,/Outcome unavailable|Timeline|Replay in 3D|Replay in Earth/);
+ assert.equal(capable.calls.includes('inspect_timeline'),false);
+ assert.deepEqual(launchArgs(capable),[]);
+ capable.ids.get('nexus-execution').value='background';
+ await button(capable,'Run again in browser').onclick();
+ assert.deepEqual(launchArgs(capable),[{parentReport:report,execution:'browser'}]);
+ assert.match(capable.ids.get('error').textContent,/The browser rerun could not start/);
+ assert.doesNotMatch(capable.ids.get('error').textContent,/supply a fresh scenario URL/);
+ assert.equal(capable.ids.get('nexus-execution').value,'background');
+ capable.sendNotification('ui/resource-teardown',{});
+
+ for(const permission of [true,false]){
+  const restricted=fixture('motion',{...options,nexusCanRun:permission,nexusBrowserRun:false});
+  await settle();
+  assert.match(restricted.ids.get('inspection').textContent,/The server has no compatible WebGPU device/);
+  assert.equal(button(restricted,'Run again in browser'),undefined);
+  assert.ok(button(restricted,'Open parent run'));
+  assert.equal(restricted.ids.get('nexus-placement').hidden,true);
+  assert.equal(restricted.ids.get('nexus-execution').value,'background');
+  assert.deepEqual(launchArgs(restricted),[]);
+  restricted.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+test('browser launch capability controls the placement choice independently of replay',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const point='run-'+'a'.repeat(32)+':0';
+ const options={ownOrigin:false,explicitReport:true,nexusReportId:report,nexusRecording:recording,
+  nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',
+  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}}};
+ for(const capable of [true,false]){
+  const app=fixture('motion',{...options,nexusBrowserRun:capable});
+  await settle();
+  assert.equal(app.ids.get('nexus-placement').hidden,!capable);
+  const placement=app.ids.get('nexus-execution'),guidance=app.ids.get('nexus-execution-guidance');
+  if(capable){
+   placement.value='browser';placement.emit('change');
+   assert.match(guidance.textContent,/uses your WebGPU device/);
+  }else assert.equal(placement.value,'background');
+  placement.value='background';placement.emit('change');
+  assert.match(guidance.textContent,/The server runs the solver/);
+  assert.ok(app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Replay in 3D'));
+  app.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+test('a running background Task shows the slot wait and a failed Task keeps its device reason and publication retry',async()=>{
+ const run='019a5b30-0000-7000-8000-000000000007',handle='gtr_'+'X'.repeat(43);
+ const observations='sim://runs/'+run+'/observations';
+ const liveFamily={launchIds:[handle],manualPoll:true,tasks:{[handle]:{
+  taskId:handle,status:'working',_meta:{'ai.veoveo/sim-live':{uri:observations,execution:'background',serverGpu:'busy'}}
+ }},statuses:{[run]:{run,state:'running',execution:'background',observations,serverGpu:'busy'}}};
+ const options={ownOrigin:false,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',liveFamily};
+ const launched=fixture('motion',options);
+ await settle();
+ launched.ids.get('nexus-url').value='https://example.test/scenario.rhai';
+ launched.ids.get('nexus-execution').value='background';
+ await launched.ids.get('nexus-start').onclick();
+ await launched.pollTask();
+ assert.match(launched.ids.get('task-native').textContent,/Waiting for a server GPU slot/);
+ liveFamily.tasks[handle]={taskId:handle,status:'failed',error:{data:{
+  taskCode:'simulation_retention_pending',details:{run,backgroundFailure:'deviceUnavailable'}
+ }}};
+ liveFamily.statuses[run]={run,state:'failed',execution:'background',canRetryRetention:true,backgroundFailure:'deviceUnavailable'};
+ await launched.pollTask();
+ assert.equal(launched.ids.get('task-status').textContent,'Background device unavailable');
+ assert.match(launched.ids.get('task-native').textContent,/no compatible WebGPU device/);
+ assert.doesNotMatch(launched.ids.get('task-native').textContent,/GPU slot/);
+ assert.equal(launched.ids.get('task-report').textContent,'Retry report publication');
+ for(const id of ['cancel','live-moves','nexus-live','earth-live'])assert.equal(launched.ids.get(id).hidden,true);
+ assert.equal(launched.calls.includes('retry_run_retention'),false);
+ launched.sendNotification('ui/resource-teardown',{});
+
+ const navigate=[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}];
+ for(const [status,expected] of [
+  [{run,state:'running',execution:'background',observations,serverGpu:'busy'},'Waiting for a server GPU slot'],
+  [liveFamily.statuses[run],'no compatible WebGPU device'],
+  [{run,state:'failed',execution:'background',backgroundFailure:'unexpected raw message'},''],
+ ]){
+  const reopened=fixture('motion',{...options,liveFamily:{statuses:{[run]:status}},beforeInitialize:navigate});
+  await settle();
+  if(expected)assert.ok(reopened.ids.get('task-native').textContent.includes(expected));
+  else {
+   assert.equal(reopened.ids.get('task-status').textContent,'Failed');
+   assert.equal(reopened.ids.get('task-native').hidden,true);
+   assert.equal(reopened.ids.get('task-report').hidden,true);
+  }
+  reopened.sendNotification('ui/resource-teardown',{});
+ }
 });

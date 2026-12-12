@@ -2,7 +2,10 @@
 use super::{InputDigests, browser, fork, live::RunLease, physics, verify};
 use crate::{
     admission::digest,
-    api::{RunCall, RunExecution, live::ForkFailure},
+    api::{
+        RunCall, RunExecution,
+        live::{BackgroundFailure, ForkFailure},
+    },
     relationships::{self, ParentRun},
     retention::{self, Access, ArtifactUpload},
     work::{ExecutionUnavailable, Work},
@@ -83,15 +86,45 @@ pub(super) fn execution(report: &serde_json::Value) -> Result<RunExecution> {
         })
 }
 
-fn failed_mission(report: ResourceUri, fork_failure: Option<ForkFailure>) -> TaskFailure {
+fn failed_mission(
+    report: ResourceUri,
+    fork_failure: Option<ForkFailure>,
+    background_failure: Option<BackgroundFailure>,
+) -> TaskFailure {
     let mut details = json!({"report":report});
     let message = if let Some(failure) = fork_failure {
         details["forkFailure"] = json!(failure);
+        failure.to_string()
+    } else if let Some(failure) = background_failure {
+        details["backgroundFailure"] = json!(failure);
         failure.to_string()
     } else {
         "The physical mission did not complete with its evidence".into()
     };
     let mut failure = TaskFailure::new("mission_failed", message);
+    failure.details = Some(details);
+    failure
+}
+
+fn background_device_failure(
+    execution: RunExecution,
+    error: &anyhow::Error,
+) -> Option<BackgroundFailure> {
+    if execution != RunExecution::Background {
+        return None;
+    }
+    error.downcast_ref::<BackgroundFailure>().copied()
+}
+
+fn retention_pending(task: TaskId, background_failure: Option<BackgroundFailure>) -> TaskFailure {
+    let mut failure = TaskFailure::new(
+        RETENTION_PENDING,
+        "The simulation stopped and report publication can be retried",
+    );
+    let mut details = json!({"run": task});
+    if let Some(diagnostic) = background_failure {
+        details["backgroundFailure"] = json!(diagnostic);
+    }
     failure.details = Some(details);
     failure
 }
@@ -319,6 +352,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     let mut infrastructure_error = None;
     let mut browser_failure = None;
     let mut fork_failure = None;
+    let mut background_failure = None;
     let mut continuation_id = None;
     let mut executing_page = None;
     match result {
@@ -352,8 +386,11 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         }
         Err(error) => {
             fork_failure = error.downcast_ref::<ForkFailure>().copied();
+            background_failure = background_device_failure(execution, &error);
             if let Some(failure) = fork_failure {
                 tracing::warn!(?failure, "Stepped fork refused before physical execution");
+            } else if let Some(failure) = background_failure {
+                tracing::warn!(?failure, "Background device request failed");
             } else if execution == RunExecution::Browser {
                 browser_failure = error.downcast_ref::<browser::Failure>().copied();
                 tracing::warn!(?browser_failure, "Browser simulation failed");
@@ -362,7 +399,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
             }
             infrastructure_error = Some(if fork_failure.is_some() {
                 "Incompatible fork continuation"
-            } else if error.is::<physics::BackgroundGpuUnavailable>() {
+            } else if background_failure.is_some() {
                 "Background WebGPU device unavailable"
             } else if execution == RunExecution::Browser {
                 "Browser physical execution failed"
@@ -391,6 +428,9 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
     }
     if let Some(diagnostic) = fork_failure {
         report["forkFailure"] = json!(diagnostic);
+    }
+    if let Some(diagnostic) = background_failure {
+        report["backgroundFailure"] = json!(diagnostic);
     }
     if let Some(parent) = &nexus.parent_report {
         report["parentReport"] = serde_json::to_value(parent)?;
@@ -431,12 +471,10 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         Ok(retained) => retained,
         Err(error) if error.is::<tokio::time::error::Elapsed>() => {
             ctx.checkpoint().await?;
-            let mut failure = TaskFailure::new(
-                RETENTION_PENDING,
-                "The simulation stopped and report publication can be retried",
-            );
-            failure.details = Some(json!({"run": task}));
-            return Ok(TaskTransition::Failed(failure));
+            return Ok(TaskTransition::Failed(retention_pending(
+                task,
+                background_failure,
+            )));
         }
         Err(error) => return Err(error),
     };
@@ -445,6 +483,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         return Ok(TaskTransition::Failed(failed_mission(
             retained.product.report_uri,
             fork_failure,
+            background_failure,
         )));
     }
     let product = Product::new(
@@ -474,7 +513,11 @@ mod tests {
     fn incompatible_fork_keeps_the_authorized_failed_report_link_and_diagnostic() {
         let report =
             ResourceUri::new("artifact://artifacts/00000000-0000-0000-0000-000000000001").unwrap();
-        let failure = failed_mission(report.clone(), Some(ForkFailure::IncompatibleContinuation));
+        let failure = failed_mission(
+            report.clone(),
+            Some(ForkFailure::IncompatibleContinuation),
+            None,
+        );
         assert_eq!(failure.code, "mission_failed");
         assert!(failure.message.contains("choose Run again"));
         assert_eq!(
@@ -482,8 +525,65 @@ mod tests {
             Some(json!({"report":report,"forkFailure":"incompatibleContinuation"}))
         );
         assert_eq!(
-            failed_mission(report.clone(), None).details,
+            failed_mission(report.clone(), None, None).details,
             Some(json!({"report":report}))
+        );
+    }
+
+    #[test]
+    fn unavailable_background_device_is_distinct_from_other_execution_failures() {
+        let reason = BackgroundFailure::DeviceUnavailable;
+        let device = anyhow::Error::new(reason);
+        assert_eq!(
+            background_device_failure(RunExecution::Background, &device),
+            Some(reason)
+        );
+        assert_eq!(
+            background_device_failure(RunExecution::Browser, &device),
+            None
+        );
+        for error in [
+            anyhow::anyhow!("device unavailable"),
+            anyhow::Error::new(ForkFailure::IncompatibleContinuation),
+        ] {
+            assert_eq!(
+                background_device_failure(RunExecution::Background, &error),
+                None
+            );
+        }
+        let task = TaskId::new();
+        let pending = retention_pending(task, Some(reason));
+        assert_eq!(pending.code, RETENTION_PENDING);
+        assert_eq!(
+            pending.details,
+            Some(json!({"run":task,"backgroundFailure":"deviceUnavailable"}))
+        );
+        assert_eq!(
+            retention_pending(task, None).details,
+            Some(json!({"run":task}))
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "run explicitly on Linux with no GPU or software WebGPU adapter"]
+    async fn background_without_a_device_classifies_the_real_webgpu_request() {
+        let error = physics::background_device()
+            .await
+            .err()
+            .expect("test environment exposed a usable WebGPU device");
+        let diagnostic = background_device_failure(RunExecution::Background, &error.into());
+        assert_eq!(diagnostic, Some(BackgroundFailure::DeviceUnavailable));
+        let report =
+            ResourceUri::new("artifact://artifacts/00000000-0000-0000-0000-000000000001").unwrap();
+        let failure = failed_mission(report.clone(), None, diagnostic);
+        assert_eq!(failure.code, "mission_failed");
+        assert_eq!(
+            failure.message,
+            "The server has no compatible WebGPU device for background simulation."
+        );
+        assert_eq!(
+            failure.details,
+            Some(json!({"report":report,"backgroundFailure":"deviceUnavailable"}))
         );
     }
 

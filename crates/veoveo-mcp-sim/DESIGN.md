@@ -145,6 +145,20 @@ closed `deviceUnavailable` handshake. Sim can then finish the Task with
 its device diagnostic and the page can show the terminal status and any
 readable report. A missing WebGPU API requires no Wasm load.
 
+For Background execution, `serverGpu: "busy"` appears in authorized Task
+and run status only while the live run is waiting for its solver slot. Sim
+requests the native WebGPU adapter and device after obtaining that slot and
+reauthorizing the inputs. If the request fails, the background Task and its
+report carry the closed `backgroundFailure: "deviceUnavailable"` diagnostic.
+The stopped Task has no measured frame or new native receipt. Report
+publication and retry follow the ordinary stopped-Task path. Authorized
+Task and report views show the device diagnostic without driver details,
+retaining access to any readable parent or derived reports. From the readable
+failed report, a caller with browser execution available can choose **Run
+again in browser**. The normal rerun checks the pinned inputs again and starts
+from tick zero without continuing a fork or reapplying its actions. No Task
+changes its execution location in place.
+
 ### Scenario input and Rhai
 
 Admission records the SHA-256 of each exact input. Task execution uses its own

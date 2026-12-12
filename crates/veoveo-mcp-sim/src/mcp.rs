@@ -50,6 +50,7 @@ pub struct SimMcp {
     hub: url::Url,
     http: reqwest::Client,
     app_origin: Option<String>,
+    browser_execution: bool,
     live: Option<crate::nexus::live::LiveRoutes>,
 }
 impl SimMcp {
@@ -58,11 +59,16 @@ impl SimMcp {
             hub,
             http,
             app_origin: None,
+            browser_execution: false,
             live: None,
         }
     }
     pub fn with_app_origin(mut self, origin: Option<String>) -> Self {
         self.app_origin = origin;
+        self
+    }
+    pub(crate) fn with_browser_execution(mut self, available: bool) -> Self {
+        self.browser_execution = available;
         self
     }
     pub(crate) fn with_live(mut self, live: crate::nexus::live::LiveRoutes) -> Self {

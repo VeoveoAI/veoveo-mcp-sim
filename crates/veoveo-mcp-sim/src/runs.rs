@@ -419,6 +419,11 @@ pub(crate) fn retained_outcome(report: &Value) -> Option<&str> {
         .pointer("/physical/mission/status")
         .and_then(Value::as_str)
         .or_else(|| {
+            crate::api::live::BackgroundFailure::from_report(report)
+                .is_some()
+                .then_some("failed")
+        })
+        .or_else(|| {
             (report["physical"].is_null()
                 && report["sourcePlan"].is_object()
                 && report["workerDispatchAttempted"] == false

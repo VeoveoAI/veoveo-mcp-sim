@@ -14,8 +14,8 @@ use super::{
 };
 use crate::api::assembly::PartLayout;
 use crate::api::live::{
-    AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame, REROUTES_PER_SOURCE,
-    RerouteVehicle,
+    AppliedReroute, BackgroundFailure, GeographicAnchor, NEXUS_FRAME, ObservationFrame,
+    REROUTES_PER_SOURCE, RerouteVehicle,
 };
 use crate::api::{
     Digest as SimDigest, RunExecution,
@@ -37,9 +37,17 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, thiserror::Error)]
-#[error("the background simulator has no compatible WebGPU device")]
-pub(super) struct BackgroundGpuUnavailable;
+pub(super) async fn background_device() -> Result<WebGpu, BackgroundFailure> {
+    WebGpu::new(
+        wgpu::Features::default(),
+        wgpu::Limits {
+            max_compute_workgroup_storage_size: WORKGROUP_STORAGE_BYTES,
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|_| BackgroundFailure::DeviceUnavailable)
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -313,14 +321,7 @@ impl Simulation {
                     Some(compatibility),
                 )
             } else {
-                let webgpu = pollster::block_on(WebGpu::new(
-                    wgpu::Features::default(),
-                    wgpu::Limits {
-                        max_compute_workgroup_storage_size: WORKGROUP_STORAGE_BYTES,
-                        ..Default::default()
-                    },
-                ))
-                .map_err(|_| BackgroundGpuUnavailable)?;
+                let webgpu = pollster::block_on(background_device())?;
                 let compatibility = physical_fork::continuation_id(&webgpu);
                 let world =
                     physical_fork::open_for_device(fork_device, compatibility.as_ref(), || {

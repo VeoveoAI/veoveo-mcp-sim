@@ -37,6 +37,7 @@ struct NexusApp {
     origin: String,
     can_run: bool,
     app_origin: Option<String>,
+    browser_execution: bool,
 }
 
 fn document(nexus: Option<&NexusApp>) -> std::io::Result<AppHtml> {
@@ -57,6 +58,13 @@ fn document(nexus: Option<&NexusApp>) -> std::io::Result<AppHtml> {
                 &format!(r#"data-nexus-app-origin="{origin}""#),
                 1,
             );
+            if nexus.can_run && nexus.browser_execution {
+                html = html.replacen(
+                    r#"data-nexus-browser-run="false""#,
+                    r#"data-nexus-browser-run="true""#,
+                    1,
+                );
+            }
         }
     }
     AppHtml::new(html)
@@ -72,6 +80,7 @@ fn nexus_app(
         .then(|| NexusApp {
             origin: domain.hub.origin().ascii_serialization(),
             can_run: identity.grants(&crate::api::SimPermission::RunsRun.name()),
+            browser_execution: domain.browser_execution,
             app_origin: domain
                 .app_origin
                 .as_deref()
@@ -94,6 +103,34 @@ pub fn register(routes: RoutesBuilder<SimMcp>) -> RoutesBuilder<SimMcp> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn browser_launch_requires_permission_a_viewer_kernel_and_an_app_origin() {
+        for (can_run, browser_execution, app_origin, expected) in [
+            (true, true, Some("https://sim.apps.example"), true),
+            (false, true, Some("https://sim.apps.example"), false),
+            (true, false, Some("https://sim.apps.example"), false),
+            (true, true, None, false),
+        ] {
+            let html = super::document(Some(&super::NexusApp {
+                origin: "https://hub.example".to_owned(),
+                can_run,
+                app_origin: app_origin.map(str::to_owned),
+                browser_execution,
+            }))
+            .unwrap();
+            assert!(
+                html.as_str()
+                    .contains(&format!(r#"data-nexus-browser-run="{expected}""#))
+            );
+            if let Some(origin) = app_origin {
+                assert!(
+                    html.as_str()
+                        .contains(&format!(r#"data-nexus-app-origin="{origin}""#))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn launcher_has_no_origin_in_the_default_or_full_review_document() {
         assert!(
             super::document(None)
@@ -106,6 +143,7 @@ mod tests {
                 origin: "https://hub.example".to_owned(),
                 can_run,
                 app_origin: None,
+                browser_execution: false,
             }))
             .unwrap();
             assert!(admitted.as_str().contains(&format!(

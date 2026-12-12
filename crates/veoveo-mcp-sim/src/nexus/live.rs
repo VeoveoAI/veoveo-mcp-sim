@@ -27,7 +27,7 @@ use veoveo_mcp_artifact::{
     client::ArtifactClient,
     contract::{ArtifactId, ArtifactResource},
 };
-use veoveo_task::{TaskOwner, TaskRuntime, TaskSnapshot, TaskStatus};
+use veoveo_task::{TaskFailure, TaskOwner, TaskRuntime, TaskSnapshot, TaskStatus};
 use veoveo_types::{ResourceAddress, TaskId};
 
 const INBOX: usize = 16;
@@ -170,7 +170,19 @@ impl LiveRuns {
             .clone()
     }
 
-    pub(crate) fn waiting_for_gpu(&self, run: TaskId) -> bool {
+    pub(crate) fn server_gpu(
+        &self,
+        run: TaskId,
+        execution: RunExecution,
+        status: TaskStatus,
+    ) -> Option<ServerGpuState> {
+        (execution == RunExecution::Background
+            && status == TaskStatus::Running
+            && self.waiting_for_gpu(run))
+        .then_some(ServerGpuState::Busy)
+    }
+
+    pub(super) fn waiting_for_gpu(&self, run: TaskId) -> bool {
         self.active(run).is_some_and(|active| {
             active
                 .window
@@ -512,6 +524,8 @@ impl LiveRoutes {
         let mut current = None;
         let execution = super::browser::placement(&task)
             .ok_or_else(|| refused("invalid execution location"))?;
+        let mut background_failure =
+            task_background_failure(task.status, execution, task.error.as_ref());
         let mut compatibility_id = self.runs.compatibility(run);
         if task.is_terminal() {
             let mut candidate = retained_report(&task);
@@ -534,6 +548,10 @@ impl LiveRoutes {
                     )
                     .ok();
                     fork_failure = retained_fork_failure(task.status, &readable.document);
+                    if task.status == TaskStatus::Failed && execution == RunExecution::Background {
+                        background_failure = background_failure
+                            .or_else(|| BackgroundFailure::from_report(&readable.document));
+                    }
                     report = Some(readable.report);
                 }
             }
@@ -562,6 +580,8 @@ impl LiveRoutes {
             execution,
             compatibility_id,
             fork_failure,
+            background_failure,
+            server_gpu: self.runs.server_gpu(run, execution, task.status),
             can_retry_retention,
         })
     }
@@ -888,6 +908,24 @@ fn retained_fork_failure(status: TaskStatus, document: &serde_json::Value) -> Op
     serde_json::from_value(document["forkFailure"].clone()).ok()
 }
 
+fn task_background_failure(
+    status: TaskStatus,
+    execution: RunExecution,
+    failure: Option<&TaskFailure>,
+) -> Option<BackgroundFailure> {
+    let failure = failure?;
+    if status != TaskStatus::Failed
+        || execution != RunExecution::Background
+        || !matches!(
+            failure.code.as_str(),
+            "mission_failed" | task::RETENTION_PENDING
+        )
+    {
+        return None;
+    }
+    serde_json::from_value(failure.details.as_ref()?.get("backgroundFailure")?.clone()).ok()
+}
+
 fn retained_report(task: &TaskSnapshot) -> Option<ArtifactId> {
     let uri = task
         .result_uri
@@ -935,6 +973,69 @@ impl ResourceSubscriptions for LiveRoutes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_queue_and_terminal_failure_have_distinct_status_boundaries() {
+        let running = TaskStatus::Running;
+        let failed = TaskStatus::Failed;
+        let background = RunExecution::Background;
+        let browser = RunExecution::Browser;
+        let runs = Arc::new(LiveRuns::default());
+        let run = TaskId::new();
+        let lease = runs.start(run).unwrap();
+        assert_eq!(runs.server_gpu(run, background, running), None);
+        lease.set_waiting_for_gpu(true);
+        assert_eq!(
+            runs.server_gpu(run, background, running),
+            Some(ServerGpuState::Busy)
+        );
+        assert_eq!(runs.server_gpu(run, browser, running), None);
+        assert_eq!(runs.server_gpu(run, background, failed), None);
+        drop(lease);
+        assert_eq!(runs.server_gpu(run, background, running), None);
+
+        let mut task_failure = TaskFailure::new(task::RETENTION_PENDING, "stopped");
+        task_failure.details = Some(serde_json::json!({"backgroundFailure":"deviceUnavailable"}));
+        assert_eq!(
+            task_background_failure(failed, background, Some(&task_failure)),
+            Some(BackgroundFailure::DeviceUnavailable)
+        );
+        assert_eq!(
+            task_background_failure(running, background, Some(&task_failure)),
+            None
+        );
+        assert_eq!(
+            task_background_failure(failed, browser, Some(&task_failure)),
+            None
+        );
+        task_failure.code = "task_error".to_owned();
+        assert_eq!(
+            task_background_failure(failed, background, Some(&task_failure)),
+            None
+        );
+        task_failure.code = "mission_failed".to_owned();
+        task_failure.details = Some(serde_json::json!({"backgroundFailure":"driver error"}));
+        assert_eq!(
+            task_background_failure(failed, background, Some(&task_failure)),
+            None
+        );
+    }
+
+    #[test]
+    fn only_a_report_without_physical_evidence_can_describe_unavailable_background_gpu() {
+        let mut report = serde_json::json!({"backend":"nexus","execution":"background","physical":null,
+            "backgroundFailure":"deviceUnavailable","outputs":{}});
+        assert_eq!(
+            BackgroundFailure::from_report(&report),
+            Some(BackgroundFailure::DeviceUnavailable)
+        );
+        assert_eq!(crate::runs::retained_outcome(&report), Some("failed"));
+        report["outputs"]["recording"] = serde_json::json!({"artifact":"unexpected"});
+        assert_eq!(BackgroundFailure::from_report(&report), None);
+        report["outputs"] = serde_json::json!({});
+        report["execution"] = serde_json::json!("browser");
+        assert_eq!(BackgroundFailure::from_report(&report), None);
+    }
 
     #[test]
     fn fork_status_exposes_only_the_closed_refusal_from_a_failed_report() {

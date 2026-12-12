@@ -148,6 +148,38 @@ pub enum ForkFailure {
     IncompatibleContinuation,
 }
 
+/// A server-authored refusal before the background solver starts.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum BackgroundFailure {
+    #[error("The server has no compatible WebGPU device for background simulation.")]
+    DeviceUnavailable,
+}
+
+#[cfg(feature = "server")]
+impl BackgroundFailure {
+    pub(crate) fn from_report(report: &serde_json::Value) -> Option<Self> {
+        if report["backend"] != "nexus"
+            || report["execution"] != "background"
+            || !report["physical"].is_null()
+            || report.pointer("/outputs/recording").is_some()
+            || report.pointer("/outputs/semanticSnapshot").is_some()
+        {
+            return None;
+        }
+        serde_json::from_value(report["backgroundFailure"].clone()).ok()
+    }
+}
+
+/// The admitted background run is queued for a live solver slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ServerGpuState {
+    Busy,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunStatus {
@@ -166,6 +198,10 @@ pub struct RunStatus {
     pub compatibility_id: Option<super::Digest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_failure: Option<ForkFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_failure: Option<BackgroundFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_gpu: Option<ServerGpuState>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_retry_retention: bool,
 }

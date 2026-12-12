@@ -118,7 +118,8 @@ async fn serve(
         registration
             .app_origin()
             .map(|origin| origin.as_str().to_owned()),
-    );
+    )
+    .with_browser_execution(work.browser_kernel.is_some());
     let domain = domain.with_live(live.clone());
     let playback = crate::playback::routes(
         args.hub_issuer.clone().context("Hub issuer is required")?,
