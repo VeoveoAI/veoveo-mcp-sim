@@ -1,7 +1,8 @@
 //! A validated consumer projection of a retained Nexus pose recording.
-use super::assembly::{PartLayout, recording_fits, valid_layout};
-use super::live::{
-    AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame, REROUTES_PER_SOURCE,
+use super::{
+    RunExecution,
+    assembly::{PartLayout, recording_fits, valid_layout},
+    live::{AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame, REROUTES_PER_SOURCE},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,7 @@ pub struct Replay {
     format: String,
     frame: String,
     pub invocation: TaskId,
+    pub execution: Option<RunExecution>,
     pub ticks_per_second: u32,
     pub geographic_anchor: Option<GeographicAnchor>,
     pub vehicles: Vec<ReplayVehicle>,

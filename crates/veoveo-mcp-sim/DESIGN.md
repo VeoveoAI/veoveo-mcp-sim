@@ -2632,8 +2632,13 @@ provenance edge on the child report.
 The shared tick stops at the earlier recording's end. The Compare tick button
 and Enter in the labeled tick input request the same comparison through the
 App bridge, after validating a whole tick within the shared window. Each side
-also shows its own final and delivery ticks. For articulated vehicles the trajectory
-uses the actual delivery link; other vehicles use their measured root poses.
+shows its execution location from the verified recording and retained report.
+Missing, invalid or conflicting placement refuses the comparison.
+The App identifies browser measurements as caller-supplied and explains that
+trajectory differences across execution locations can include device effects.
+Each side also shows its own final and delivery ticks. The trajectory uses
+the actual delivery link for articulated vehicles and the measured root pose
+for other vehicles.
 The comparison opens the existing Earth viewer held at the same shared tick
 for each geographic recording, or offers the ordinary authorized pose file
 for the desktop viewer. Native point links use the normal Timeline inspector

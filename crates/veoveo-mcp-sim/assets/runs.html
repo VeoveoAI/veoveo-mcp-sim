@@ -2037,12 +2037,16 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick){
   if(generation!==openGeneration||selected?.report!==value.report)return;
   const shared=comparison.commonLastTick,sample=comparison.tick;
   const sides=[['Parent',comparison.parent,parent],['Child',comparison.child,value.report]];
+  const executionLabels={background:'Background execution',browser:'Browser execution · caller-supplied physics measurements'};
   if(!Number.isSafeInteger(shared)||!Number.isSafeInteger(sample)||sample<0||sample>shared
     ||comparison.forkTick!==origin.tick||(tick!==undefined&&sample!==tick)||!Array.isArray(comparison.tracks)
     ||sides.some(([,side,expected])=>side?.report!==expected||!uuidPattern.test(side.recording)
+     ||typeof side.execution!=='string'||!Object.hasOwn(executionLabels,side.execution)
      ||!Number.isSafeInteger(side.lastTick)||side.lastTick<shared||!Array.isArray(side.deliveries)))
    throw Error('The comparison does not match these retained runs.');
   panel.replaceChildren(node('h2','Parent and child'),node('p',`Shared tick ${sample} of ${shared} · fork at tick ${origin.tick}`));
+  if(comparison.parent.execution!==comparison.child.execution)
+   panel.append(node('p','Trajectory differences can include effects from different devices.','source-note'));
   const controls=node('div'),label=node('label','Shared tick '),seek=node('input'),load=node('button','Compare tick');
   const invalid=node('p',undefined,'error');invalid.setAttribute('role','alert');
   invalid.hidden=true;load.type='button';
@@ -2058,7 +2062,7 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick){
   label.append(seek);controls.append(label,load,invalid);panel.append(controls);
   const pair=node('div',undefined,'comparison-grid');
   for(const [name,side] of sides){
-   const section=node('section');section.append(node('h3',name),node('p',`Final tick ${side.lastTick}`));
+   const section=node('section');section.append(node('h3',name),node('p',executionLabels[side.execution],'source-note'),node('p',`Final tick ${side.lastTick}`));
    const output=side.geographic?earthApp('recording',side.recording,sample):'/view/artifact/'+encodeURIComponent(side.recording);
    if(output)section.append(link(side.geographic?`Replay ${name.toLowerCase()} at tick ${sample} ↗`:'Open pose file ↗',output));
    const native=side.native;

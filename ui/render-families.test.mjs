@@ -2416,8 +2416,8 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
   forkOrigin:{point:root,tick:0},parentReport:parent,nexusDeliveries:[],document:{frames:[{}]},
   comparison:{forkTick:0,tick:18,commonLastTick:18,tracks:[{entity:'cart',deliveryLink:'cargo',
    parentXzM:[1,0],childXzM:[2,0],separationM:1,peakSeparationM:1,firstDivergingTick:18}],
-   parent:{report:parent,recording:parentRecording,lastTick:18,geographic:true,deliveries:[]},
-   child:{report,recording:childRecording,lastTick:24,geographic:true,deliveries:[],
+   parent:{report:parent,recording:parentRecording,execution:'background',lastTick:18,geographic:true,deliveries:[]},
+   child:{report,recording:childRecording,execution:'browser',lastTick:24,geographic:true,deliveries:[],
     native:{point:childPoint,deliveries:[],moves:[{point:childPoint,tick:1}]}}}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
   nexusRecording:childRecording,nexusOrigin:'https://hub.example'});
@@ -2455,6 +2455,49 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
  assert.equal(find('Replay parent at tick 18 ↗'),undefined);
  assert.match(panel.textContent,/the retained comparison is unavailable or not readable/);
  assert.match(panel.textContent,/Timeline/);
+});
+
+test('Nexus comparison labels each verified executor after seeking and refuses unknown placement',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
+ const childRecording='019a5b30-0000-7000-8000-000000000003',parentRecording='019a5b30-0000-7000-8000-000000000004';
+ const root='run-'+'a'.repeat(32)+':0',childPoint='run-'+'b'.repeat(32)+':1';
+ const labels={background:'Background execution',browser:'Browser execution · caller-supplied physics measurements'};
+ for(const [parentExecution,childExecution] of [['background','browser'],['browser','background'],
+  ['background','background'],['browser','browser']]){
+  const comparison={forkTick:0,tick:18,commonLastTick:18,tracks:[],
+   parent:{report:parent,recording:parentRecording,execution:parentExecution,lastTick:18,geographic:true,deliveries:[]},
+   child:{report,recording:childRecording,execution:childExecution,lastTick:24,geographic:true,deliveries:[]}};
+  const nexusTimeline={point:childPoint,recordedPoint:childPoint,ancestors:[root,childPoint],
+   forkOrigin:{point:root,tick:0},parentReport:parent,nexusDeliveries:[],document:{frames:[{}]},comparison};
+  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
+   nexusRecording:childRecording});
+  await settle();
+  const panel=app.ids.get('inspection');
+  await panel.querySelectorAll('button').find(button=>button.textContent==='Compare with parent').onclick();
+  const details=panel.querySelector('.comparison-pane');
+  const assertPlacement=()=>{
+   const sections=details.querySelector('.comparison-grid').children;
+   assert.deepEqual(sections.map(section=>section.querySelector('p').textContent),
+    [labels[parentExecution],labels[childExecution]]);
+   assert.equal(details.textContent.includes('Trajectory differences can include effects from different devices.'),
+    parentExecution!==childExecution);
+  };
+  const seek=tick=>{
+   const button=details.querySelectorAll('button').find(button=>button.textContent==='Compare tick');
+   button.parentElement.querySelector('input').value=String(tick);
+   return button.onclick();
+  };
+  assertPlacement();
+  comparison.tick=7;
+  await seek(7);
+  assert.match(details.textContent,/Shared tick 7 of 18/);
+  assertPlacement();
+  comparison.tick=6;
+  comparison.child.execution='unknown';
+  await seek(6);
+  assert.equal(details.querySelector('.comparison-grid'),null);
+  assert.match(details.textContent,/The comparison does not match these retained runs/);
+ }
 });
 
 test('the parent reopens an owned live child and applies to its refreshed native point',async()=>{

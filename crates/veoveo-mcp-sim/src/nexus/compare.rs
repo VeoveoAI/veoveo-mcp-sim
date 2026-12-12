@@ -2,17 +2,16 @@
 use super::{InputDigests, fork};
 use crate::{
     api::{
-        NexusTimelineDelivery, NexusTimelineMove, RunInspection, SimProvider,
+        NexusTimelineDelivery, NexusTimelineMove, RunExecution, RunInspection, SimProvider,
         replay::{Replay, ReplayVehicle},
     },
     relationships::ParentRun,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use veoveo_hub_sdk::hosting::ToolError;
 use veoveo_mcp_artifact::{client::ArtifactClient, contract::ArtifactId};
-use veoveo_types::TaskId;
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -39,6 +38,7 @@ pub(crate) struct Comparison {
 struct Side {
     report: ArtifactId,
     recording: ArtifactId,
+    execution: RunExecution,
     last_tick: u32,
     geographic: bool,
     deliveries: Vec<Delivery>,
@@ -102,11 +102,11 @@ pub(crate) async fn compare(
         || child.document["backend"] != "nexus"
         || original_input != child_input
         || original.document["taskId"] != binding.parent_task.to_string()
+        || original.pose_recording.is_none()
+        || child.pose_recording.is_none()
     {
         return Err(unavailable());
     }
-    let source = |report: &RunInspection| report.pose_recording.ok_or_else(unavailable);
-    let (parent_recording, child_recording) = (source(&original)?, source(&child)?);
     let (original_bytes, child_bytes) = tokio::try_join!(
         crate::runs::read_nexus_recording(&original, artifacts),
         crate::runs::read_nexus_recording(&child, artifacts),
@@ -117,17 +117,16 @@ pub(crate) async fn compare(
         crate::history::nexus::inspect(child.clone(), None, artifacts),
     );
     tokio::task::spawn_blocking(move || -> Result<Comparison, ToolError> {
-        let original_replay = Replay::read(&original_bytes).map_err(|_| unavailable())?;
-        let child_replay = Replay::read(&child_bytes).map_err(|_| unavailable())?;
-        if !matches_report(&original, &original_replay) || !matches_report(&child, &child_replay) {
-            return Err(unavailable());
-        }
         if native_child
             .as_ref()
             .is_ok_and(|native| !native.ancestors.contains(&binding.point))
         {
             return Err(unavailable());
         }
+        let (original_replay, parent) =
+            side(&original, &original_bytes, native_parent.ok()).map_err(|_| unavailable())?;
+        let (child_replay, child) =
+            side(&child, &child_bytes, native_child.ok()).map_err(|_| unavailable())?;
         let common_last_tick = original_replay.last_tick().min(child_replay.last_tick());
         let tick = request.tick.unwrap_or(common_last_tick);
         if tick > common_last_tick {
@@ -137,18 +136,6 @@ pub(crate) async fn compare(
         }
         let tracks = compare_tracks(&original_replay, &child_replay, binding.tick, tick)
             .map_err(|_| unavailable())?;
-        let parent = side(
-            &original_replay,
-            original.report,
-            parent_recording,
-            native_parent.ok(),
-        );
-        let child = side(
-            &child_replay,
-            child.report,
-            child_recording,
-            native_child.ok(),
-        );
         Ok(Comparison {
             fork_tick: binding.tick,
             tick,
@@ -162,21 +149,26 @@ pub(crate) async fn compare(
     .map_err(|_| unavailable())?
 }
 
-fn matches_report(report: &RunInspection, replay: &Replay) -> bool {
-    serde_json::from_value::<TaskId>(report.document["taskId"].clone()).ok()
-        == Some(replay.invocation)
-        && report.document["physical"]["mission"]["lastTick"] == replay.last_tick()
-}
-
 fn side(
-    replay: &Replay,
-    report: ArtifactId,
-    recording: ArtifactId,
+    report: &RunInspection,
+    bytes: &[u8],
     native: Option<crate::api::RunTimeline>,
-) -> Side {
-    Side {
-        report,
-        recording,
+) -> Result<(Replay, Side)> {
+    let replay = crate::runs::parse_nexus_recording(report, bytes)?;
+    let execution = replay
+        .execution
+        .context("the recording has no execution location")?;
+    let reported: RunExecution = serde_json::from_value(report.document["execution"].clone())?;
+    ensure!(
+        execution == reported,
+        "the recording execution differs from the report"
+    );
+    let side = Side {
+        report: report.report,
+        recording: report
+            .pose_recording
+            .context("the recording is unavailable")?,
+        execution,
         last_tick: replay.last_tick(),
         geographic: replay.geographic_anchor.is_some(),
         deliveries: replay
@@ -192,7 +184,8 @@ fn side(
             deliveries: native.nexus_deliveries.unwrap_or_default(),
             moves: native.nexus_moves.unwrap_or_default(),
         }),
-    }
+    };
+    Ok((replay, side))
 }
 
 pub(super) fn compare_tracks(
@@ -295,24 +288,102 @@ fn distance(parent: [f32; 2], child: [f32; 2]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
+    use veoveo_types::TaskId;
 
-    fn observed(run: TaskId, cargo_x: &[f32]) -> Replay {
+    fn recording(run: TaskId, cargo_x: &[f32]) -> Value {
         let transform = |x| json!({"translationM":[x,0.5,0.0],"rotationXyzw":[0.0,0.0,0.0,1.0]});
         let frames = cargo_x.iter().enumerate().map(|(tick, x)| json!({
             "tick":tick,
             "poses":[{"entity":"cart","translationM":[0.0,0.5,0.0],"rotationXyzw":[0.0,0.0,0.0,1.0],"velocityMps":[0.0,0.0,0.0]}],
             "partPoses":[transform(*x)],
         })).collect::<Vec<_>>();
-        let bytes = serde_json::to_vec(&json!({
+        json!({
             "format":crate::api::replay::RECORDING_FORMAT,"frame":crate::api::live::NEXUS_FRAME,
             "invocation":run,"ticksPerSecond":60,
             "vehicles":[{"entity":"cart","halfExtentsM":[0.2,0.2,0.2],"startXzM":[0.0,0.0],"destinationXzM":[8.0,0.0],
                 "deliveryLink":"cargo","parts":[{"link":"cargo","geometry":{"cuboid":{"halfExtentsM":[0.2,0.2,0.2]}},
                    "colliderPose":transform(0.0)}]}],
             "frames":frames,"deliveries":[],"reroutes":[],
-        })).unwrap();
-        Replay::read(&bytes).unwrap()
+        })
+    }
+
+    fn observed(run: TaskId, cargo_x: &[f32]) -> Replay {
+        Replay::read(&serde_json::to_vec(&recording(run, cargo_x)).unwrap()).unwrap()
+    }
+
+    fn report(run: TaskId) -> RunInspection {
+        RunInspection {
+            report: ArtifactId::new(),
+            name: String::new(),
+            created_at: String::new(),
+            sha256: crate::admission::digest(b"retained report"),
+            document: json!({"backend":"nexus","taskId":run,"physical":{"mission":{"lastTick":1}}}),
+            replay_arguments: None,
+            pose_recording: Some(ArtifactId::new()),
+            review_uri: None,
+        }
+    }
+
+    #[test]
+    fn retains_each_verified_execution_location_in_the_comparison() {
+        use RunExecution::{Background, Browser};
+
+        for (parent, child) in [
+            (Background, Browser),
+            (Browser, Background),
+            (Background, Background),
+            (Browser, Browser),
+        ] {
+            let checked = |execution| {
+                let run = TaskId::new();
+                let mut recording = recording(run, &[0.0, 0.25]);
+                recording["execution"] = json!(execution);
+                let mut report = report(run);
+                report.document["execution"] = json!(execution);
+                let bytes = serde_json::to_vec(&recording).unwrap();
+                side(&report, &bytes, None).unwrap()
+            };
+            let (parent_replay, parent_side) = checked(parent);
+            let (child_replay, child_side) = checked(child);
+            assert!(compare_tracks(&parent_replay, &child_replay, 0, 1).is_ok());
+            assert_eq!(
+                serde_json::to_value(parent_side).unwrap()["execution"],
+                json!(parent)
+            );
+            assert_eq!(
+                serde_json::to_value(child_side).unwrap()["execution"],
+                json!(child)
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_missing_invalid_or_mismatched_comparison_locations() {
+        let run = TaskId::new();
+        for (in_recording, in_report) in [
+            (None, None),
+            (None, Some("browser")),
+            (Some("browser"), None),
+            (Some("browser"), Some("background")),
+            (Some("background"), Some("browser")),
+            (Some("browser"), Some("unknown")),
+            (Some("unknown"), Some("background")),
+        ] {
+            let mut recording = recording(run, &[0.0, 0.25]);
+            if let Some(execution) = in_recording {
+                recording["execution"] = json!(execution);
+            }
+            let bytes = serde_json::to_vec(&recording).unwrap();
+            let mut report = report(run);
+            if let Some(execution) = in_report {
+                report.document["execution"] = json!(execution);
+            }
+            assert!(side(&report, &bytes, None).is_err());
+            if in_recording.is_none() {
+                assert_eq!(Replay::read(&bytes).unwrap().execution, None);
+            }
+        }
     }
 
     #[test]
