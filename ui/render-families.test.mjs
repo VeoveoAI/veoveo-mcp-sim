@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, refuseFirstRerun = false, liveFamily = null } = {}) {
+function fixture(family, { ownOrigin = true, appLocation = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, refuseFirstRerun = false, liveFamily = null } = {}) {
   const heldTimelineReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
@@ -187,7 +187,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
   const parent={postMessage(message){
     if(message.id===undefined)return;
     const respond=result=>queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,result}}));
-    if(message.method==='ui/initialize'){for(const notification of beforeInitialize)messageHandler({source:parent,data:{jsonrpc:'2.0',...notification}});respond({});return;}
+    if(message.method==='ui/initialize'){for(const notification of beforeInitialize)messageHandler({source:parent,data:{jsonrpc:'2.0',...notification}});respond(appLocation?{hostCapabilities:{experimental:{'ai.veoveo/app-location':{}}}}:{});return;}
     if(message.method==='tasks/cancel'){
      nativeCalls.push(message);if(cancelPermanent||cancelPending-->0){queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,error:{code:-32603,message:cancelPermanent?'Current owner refused':'retention pending',data:cancelPermanent?{}:{reason:'simulation_retention_pending'}}}}));return;}respond({});return;
     }
@@ -213,7 +213,7 @@ function fixture(family, { ownOrigin = true, paired = false, deniedAssets = fals
       return;
      }
      respond({taskId:message.params.taskId,status:'cancelled',statusMessage:'exact Artifact name: simulation-019a5b30-0000-7000-8000-000000000001-report.json'});return;}
-    if(message.method!=='tools/call'){if(message.method==='ui/open-link')nativeCalls.push(message);respond({});return;}
+    if(message.method!=='tools/call'){if(['ui/open-link','ai.veoveo/app-location'].includes(message.method))nativeCalls.push(message);respond({});return;}
     const {name}=message.params;calls.push(name);readRequests.push({name,args:message.params.arguments});let value;
     if(name==='list_projects'){
       const args=message.params.arguments;projectCalls.push({name,args});
@@ -2169,8 +2169,9 @@ test('the Nexus App selects a verified delivery point without assuming pose reco
  const button=panel.querySelectorAll('button').find(item=>item.textContent==='Inspect rover-east delivery · tick 299');
  assert.ok(button);
  await button.onclick();await settle();
- assert.equal(app.readRequests.filter(request=>request.name==='inspect_timeline').at(-1).args.point,ancestors[1]);
- assert.equal(app.selectedHistories.at(-1).point,ancestors[1]);
+ assert.equal(app.readRequests.filter(request=>request.name==='inspect_timeline').at(-1).args.point,null);
+ assert.equal(app.selectedHistories.at(-1).point,ancestors[2]);
+ assert.equal(app.selectedHistories.at(-1).focusStep,1);
  assert.match(panel.querySelectorAll('p').find(item=>item.attributes['aria-live']==='polite').textContent,/rover-east delivered at tick 299/);
  assert.equal(app.calls.includes('run'),false);
  assert.equal(app.calls.includes('inspect_assets'),false);
@@ -2236,6 +2237,7 @@ test('a native selection reopens in Sim and seeks Earth only at its matching rec
   assert.equal(opened(app).searchParams.get('recording'),recording);
   assert.equal(opened(app).searchParams.get('tick'),tick);
  }
+ assert.equal(app.nativeCalls.some(call=>call.method==='ai.veoveo/app-location'),false);
  assert.match(app.ids.get('inspection').textContent,/no matching recorded physics tick/);
  app.chooseNative(0,{point:delivery,step:1});
  action(app,'Open this run ↗').onclick();
@@ -2246,8 +2248,8 @@ test('a native selection reopens in Sim and seeks Earth only at its matching rec
  const beforeInitialize=[{method:'ui/notifications/tool-input',params:{arguments:args}}];
  const reopened=fixture('motion',{...options,beforeInitialize});
  await settle();
- assert.equal(reopened.readRequests.find(request=>request.name==='inspect_timeline').args.point,delivery);
- assert.equal(reopened.selectedHistories[0].point,delivery);
+ assert.equal(reopened.readRequests.find(request=>request.name==='inspect_timeline').args.point,null);
+ assert.equal(reopened.selectedHistories[0].point,other);
  assert.equal(reopened.selectedHistories[0].focusStep,1);
  await action(reopened,'Replay in Earth').onclick();
  assert.equal(opened(reopened).searchParams.get('tick'),'299');
@@ -2255,6 +2257,49 @@ test('a native selection reopens in Sim and seeks Earth only at its matching rec
  await settle();
  action(refused,'Open this run ↗').onclick();
  assert.equal(opened(refused).searchParams.has('point'),false);
+});
+
+test('Hub replay replaces the current Runs entry and Back restores its cursor in the full Timeline',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const root='run-'+'a'.repeat(32)+':0',first='run-'+'b'.repeat(32)+':1',last='run-'+'b'.repeat(32)+':2';
+ const nexusTimeline={point:last,recordedPoint:last,ancestors:[root,first,last],document:{frames:[{},{}]},
+  nexusDeliveries:[{entity:'rover-west',tick:414,point:first},{entity:'rover-east',tick:471,point:last}]};
+ const options={ownOrigin:false,nexusTimeline,nexusReportId:report,nexusRecording:recording,appLocation:true};
+ const app=fixture('motion',{...options,explicitReport:true});
+ await settle();
+ const action=(app,text)=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent===text);
+ const address=new URL('https://hub.example/apps/sim/runs?model=unrelated&derived=1&other=keep');
+ for(const [label,point,step,tick] of [['Replay in 3D',root,0,'0'],['Replay in Earth',first,1,'414']]){
+  app.chooseNative(0,{point,step});
+  const previous=app.nativeCalls.length;
+  await action(app,label).onclick();
+  const [replace,open]=app.nativeCalls.slice(previous);
+  assert.equal(app.nativeCalls.length,previous+2);
+  assert.equal(replace.method,'ai.veoveo/app-location');
+  const params=JSON.parse(JSON.stringify(replace.params));
+  assert.deepEqual(params,{action:'replace',arguments:{view:'runs',report,point}});
+  for(const [key,value] of Object.entries(params.arguments))address.searchParams.set(key,value);
+  assert.equal(open.method,'ui/open-link');
+  const destination=new URL(open.params.url,address.origin);
+  assert.equal(destination.pathname,label==='Replay in 3D'?`/review/${report}/3d`:'/apps/earth/globe');
+  assert.equal(destination.searchParams.get('tick'),tick);
+ }
+ assert.equal(address.searchParams.get('other'),'keep');
+ assert.equal(address.searchParams.get('model'),'unrelated');
+ const notification={method:'ui/notifications/tool-input',params:{arguments:Object.fromEntries(address.searchParams)}};
+ const reopened=fixture('motion',{...options,beforeInitialize:[notification]});
+ await settle();
+ assert.equal(reopened.openedReports[0],report);
+ assert.equal(reopened.selectedHistories[0].focusStep,1);
+ assert.equal(reopened.selectedHistories[0].point,last);
+ assert.equal(reopened.selectedHistories[0].document.frames.length,2);
+ assert.match(reopened.ids.get('inspection').textContent,/rover-west delivered at tick 414/);
+ assert.equal(reopened.readRequests.some(call=>call.name==='list_runs'&&call.args.parentReport),false);
+ assert.deepEqual(reopened.nativeCalls,[]);
+
+ await action(reopened,'Inspect rover-east delivery · tick 471').onclick();
+ assert.equal(reopened.selectedHistories.at(-1).focusStep,2);
+ assert.match(reopened.ids.get('inspection').textContent,/rover-east delivered at tick 471/);
 });
 
 test('Run again uses only the current report and accepts a fresh explicit URL after refusal',async()=>{

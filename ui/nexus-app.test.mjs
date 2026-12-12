@@ -18,6 +18,9 @@ const dashboard = () => ({
 const node = (tag, text) => ({ tag, text, setAttribute() {}, ...dashboard() });
 const timeline = {
   activeHistory: null,
+  closed: false,
+  hostAppLocation: false,
+  requestedProjects: false,
   nexusFamily: () => node('section'),
   historyFor: () => ({ status: node('p'), element: node('div') }),
   updateNexusTimeline() {},
@@ -136,7 +139,10 @@ test('primary 3D replay uses the current bound App-origin link and actual native
   const app = vm.createContext({ URL, URLSearchParams, ...timeline, activeHistory: history, fullReview: false,
     $: () => root, human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}`,
     node: (tag, text, style) => ({ ...node(tag, text), style }), selected: visible, openGeneration: 1,
-    render: () => app.renderNexus(app.selected), request: async (_, args) => opened.push(args.url),
+    render: () => app.renderNexus(app.selected), request: async (method, args) => {
+      assert.equal(method, 'ui/open-link', 'hosts without the location capability only get the original link');
+      opened.push(args.url);
+    },
     tool: (...args) => { reads.push(args); return new Promise(resolve => { finish = () => resolve(current); }); },
   });
   vm.runInContext(logic + renderer, app);
@@ -158,6 +164,41 @@ test('primary 3D replay uses the current bound App-origin link and actual native
   assert.equal(opened.length, 2);
   assert.equal(app.nexusRecordingLink({ ...visible, reviewUri: reviewUri.replace(report, recording) }, '3d', 309), null);
   assert.equal(app.nexusRecordingLink({ ...visible, reviewUri: reviewUri.replace('https://', 'http://') }, '3d', 309), null);
+});
+
+test('replay does not open after its selected point changes while the host is replacing the address', async () => {
+  const root = dashboard(), requests = [], errors = [];
+  const point = `run-${'ab'.repeat(16)}:1`, initial = `run-${'ab'.repeat(16)}:0`;
+  const visible = { ...run, poseRecording: recording, reviewUri: `https://sim.apps.example/review/${report}/3d` };
+  const history = { report, query: 1, nexusSelectedPoint: point,
+    data: { ancestors: [initial, point], nexusDeliveries: [{ point, tick: 309 }] } };
+  let finishReplace;
+  const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, activeHistory: history,
+    hostAppLocation: true, fullReview: false, $: () => root, human: text => text, link: node,
+    error: failure => errors.push(failure.message), selected: visible, openGeneration: 1,
+    tool: async () => visible, request: async (method, args) => {
+      requests.push([method, JSON.parse(JSON.stringify(args))]);
+      if (method === 'ai.veoveo/app-location') return new Promise((resolve, reject) => { finishReplace = { resolve, reject }; });
+    },
+  });
+  vm.runInContext(logic + nativePoint + renderer, app);
+  app.renderNexus(visible);
+  const action = root.children.flatMap(item => item.children).find(child => child.text === 'Replay in Earth');
+  let click = action.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, [['ai.veoveo/app-location', { action: 'replace', arguments: {view: 'runs', report, point} }]]);
+  history.nexusSelectedPoint = initial;
+  finishReplace.resolve({});
+  await click;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(errors, []);
+
+  click = action.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  finishReplace.reject(Error('The App address could not be changed.'));
+  await click;
+  assert.equal(requests.length, 2);
+  assert.deepEqual(errors, ['The App address could not be changed.']);
 });
 
 test('same-title retained reruns and forks have distinct actions, and only a current fork can select its parent point', async () => {
@@ -199,13 +240,13 @@ test('refusal of a selected retained fork parent point clears the previously sho
   const history = { report, data: { point }, nexusSelectedPoint: point, query: 0,
     retry: node('button'), message: node('p'), status: node('p'), element: node('div') };
   const app = vm.createContext({ node, derivedState: state, activeHistory: history, selected: run,
-    rowTitle: value => value.scenario, when: () => 'same date', updateNexusTick() {}, updateNexusTimeline() {},
+    fullReview: false, rowTitle: value => value.scenario, when: () => 'same date', updateNexusTick() {}, updateNexusTimeline() {},
     window: { SimNativeHistory: { close: element => historyCalls.push(element) } },
     tool: async (...args) => { calls.push(args); throw Error('not readable'); } });
   vm.runInContext(nativePoint + family + nativeRead, app);
   app.drawDerivedRuns(state);
   await panel.children.find(item => item.text === 'Select parent point').onclick();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['inspect_timeline', { report, point }]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['inspect_timeline', { report, point: null }]]);
   assert.deepEqual(historyCalls, [history.element]);
   assert.equal(history.data, null);
   assert.equal(history.nexusSelectedPoint, null);

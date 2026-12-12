@@ -24,20 +24,27 @@ links. The caller also needs access to each linked vehicle publisher.
 ## Start and follow a Task
 
 Call `sim__run` with native MCP Task support and the scenario URL. In the Sim
-App, start from the URL form or choose the pinned scenario in a readable
-project and use its Nexus launch action. Keep the selected input visible to
-the person. Any preflight inspection uses the caller's existing read grants.
+App, enter a **Scenario URL** or open a pinned scenario in **Projects** and
+choose **Use this pinned scenario with Nexus**. Check the URL before selecting
+**Run Nexus scenario**. Preflight inspection uses the caller's existing read
+grants.
 
 ```json
 {"scenarioUrl":"https://example.com/scenarios/delivery.rhai"}
 ```
 
-Choose **This browser** or **Background server** in the signed Sim App when
-starting, rerunning or forking a run. Keep the executor page open for browser
-runs. Background runs keep going if you close the page. Tools that omit
+Choose **In this browser** or **On the server in background** when starting,
+rerunning or forking in the signed Sim App. Keep the executor tab open while
+it runs physics. Background runs keep going if you close the page. Tools that omit
 `execution` use the background server. A fork after the initial point must
 use a compatible execution location and GPU profile. Use **Run again** to
 start from tick zero on another device.
+
+For either execution location, use **Watch live in 3D** in the Task panel to
+open the read-only Bevy WebGPU viewer in the browser. You can hold an observed
+tick or follow the latest one while physics advances. Closing the observer
+does not stop the executor. Use **Follow in Earth** for a geographically
+anchored run on a paired Earth deployment.
 
 Use the returned Hub Task handle as `taskId` for `tasks/get` and `tasks/cancel`.
 Keep it separate from the native run UUID in the observation URI and its
@@ -74,23 +81,31 @@ in the Task error if supplied. Call `sim__inspect_run` with `{"report":"<report-
 and use its currently authorized `poseRecording` when present. The completed
 Task can also include `result.structuredContent.metadata.poseRecording`.
 
-In the Sim App, open the report in **Runs** and pick a point in the native
-TimelineTree, or use the delivery's **Inspect** button. Read the native
-exchange, receipt and account changes at the point. Through MCP, call
+In the Sim App, open the report from **Recent runs**. Pick a point in the native
+TimelineTree or select **Inspect [vehicle] delivery · tick [tick]**. Read its
+native exchange, receipt and account changes. Choose **Replay in 3D** to open
+the browser Bevy viewer at the verified point's measured tick. Use the
+playback controls to hold, seek or play the recorded motion. In Hub, browser
+Back returns to the same report and verified native point. **Open this run ↗**
+opens a link to the selected point in the Runs workspace.
+
+Through MCP, call
 `sim__inspect_timeline` with `{"report":"<report-id>"}` and pass a returned
 native `point` to inspect that exact selection. `nexusDeliveries` maps delivery
 points to measured ticks and `nexusMoves` maps points for recorded actions.
-A miss still has a real root and can have a recording, with no delivery
-receipt. The Sim App can reopen a verified selection with the report and point
-in its link. Some history points have no captured physics tick.
+The initial point maps to tick zero, including on a run with no delivery
+receipt. Some native points have no matching physical tick. Use the
+`reviewUri` from the authorized `sim__inspect_run` result to open web replay
+as the caller. Add `?tick=<verified-tick>` only for a point with a measured
+tick. Omit it to open at the start.
 
-On a paired Earth deployment, a scenario with a geographic anchor can use
-`earth__open_simulation` with `{"run":"…"}` for live viewing or
-`{"recording":"…","tick":0}` to hold a retained recording at an exact tick.
-Supply the recording's Artifact ID and the verified selected tick. Omit `tick`
-to open ordinary playback. Open the returned Earth App link as the caller.
-For a local metre view, download the authorized recording and open those
-bytes in the `nexus-replay` Bevy viewer from the Sim checkout.
+Use **Replay in Earth** for a geographically anchored recording on a paired
+Earth deployment. Through MCP, call `earth__open_simulation` with `{"run":"…"}`
+for live viewing or `{"recording":"…","tick":0}` for a retained recording held
+at a verified tick. Open the returned Earth App link as the caller.
+
+For optional desktop replay, download the authorized recording and open it
+with `nexus-replay` from the Sim checkout.
 
 ```sh
 cargo run --locked --no-default-features --features replay-viewer --bin nexus-replay -- /path/to/recording.json

@@ -1178,6 +1178,7 @@ function updateNexusLaunch(){$('nexus-start').disabled=startingTask||!!currentTa
 let activeFamily=null,requestedNexusTask=null,liveMoveState=null;
 let derivedState=null,requestedDerivedReport=null,modelRunsState=null,requestedModelRuns=null,requestedProjects=!fullReview;
 let selectedTrial=fullReview?.trial||null,requestedTrial=null,pushedScenario=null,requestedSource=null,acceptScenarioResult=true,sourceEntryRead=false,sourceLinkStarted=null,nativeInput=null,nativeEntry=null,requestedPoint=null;
+let hostAppLocation=false;
 let next=1,closed=false,cursor=null,selected=null,assets=null,currentTask=null,pollTimer=null,openGeneration=0,initialized=false,pushedReport=fullReview?.report?.report||null,activeHistory=null,activePlayer=null,retentionEpoch=0,retentionTimer=null;
 function post(message){if(fullReview)return;parent.postMessage({jsonrpc:'2.0',...message},'*')}
 function notify(method,params){if(!closed)post({method,params})}
@@ -1402,7 +1403,17 @@ function selectToolInput(args){
   if(currentTask?.nexus)clearNexusTask();
   if(initialized)$('view-projects').onclick();return;
  }
- if(typeof args?.report==='string'){const model=args.model==null?null:modelRunSource(args.model);if(args.model!=null&&!model)return;if(args.derived==='1')requestedDerivedReport=args.report;if(args.point!=null&&!nativePointId(args.point))return;const input={...args,report:args.report,trial:args.trial,point:args.point??null};selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point,reviewIntent:args.view!=='runs'&&args.derived!=='1'&&!model});requestedModelRuns=model;return}
+ if(typeof args?.report==='string'){
+  if(args.point!=null&&!nativePointId(args.point))return;
+  const workspacePoint=args.view==='runs'&&uuidPattern.test(args.report)&&typeof args.point==='string';
+  const model=workspacePoint||args.model==null?null:modelRunSource(args.model);
+  if(!workspacePoint&&args.model!=null&&!model)return;
+  if(workspacePoint)requestedDerivedReport=null;
+  else if(args.derived==='1')requestedDerivedReport=args.report;
+  const input={...(workspacePoint?{view:'runs'}:args),report:args.report,trial:args.trial,point:args.point??null};
+  selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point,reviewIntent:args.view!=='runs'&&args.derived!=='1'&&!model});
+  requestedModelRuns=model;return;
+ }
  const fromLink=args?.view==='projects',source=sourcePin(args);
  const fields=fromLink?['view','repository','revision','scenario']:['repository','revision','scenario'];
  if(!source||Object.keys(args).some(key=>!fields.includes(key)))return;
@@ -1945,21 +1956,29 @@ function nexusRecordingActions(value){
   const button=node('button',label,target==='3d'?'primary':undefined);
   button.onclick=async()=>{
    const generation=openGeneration;
-   const history=activeHistory?.report===value.report?activeHistory:null;
-   if(target==='3d'&&history?.nexusPending)return;
+   const currentHistory=()=>activeHistory?.report===value.report?activeHistory:null;
+   const history=currentHistory();
+   const replay=target!=='artifact';
+   if(replay&&history?.nexusPending)return;
    const query=history?.query,point=history?.nexusSelectedPoint;
    const tick=nexusTick(history);
+   const current=()=>!closed&&generation===openGeneration&&selected?.report===value.report
+    &&(!replay||(!requestedProjects&&currentHistory()===history
+     &&history?.query===query&&history?.nexusSelectedPoint===point&&!history?.nexusPending));
    button.disabled=true;
    try{
     const fresh=await tool('inspect_run',{report:value.report});
-    if(generation!==openGeneration||selected?.report!==value.report)return;
-    const liveHistory=activeHistory?.report===value.report?activeHistory:null;
-    if(target!=='artifact'&&(liveHistory!==history||history?.query!==query||history?.nexusSelectedPoint!==point))return;
+    if(!current())return;
     if(fresh.report!==value.report)throw Error('The report read belongs to another selection.');
     const url=nexusRecordingLink(fresh,target,tick);
     if(!url){selected=fresh;render();return;}
+    if(replay&&hostAppLocation&&!fullReview&&uuidPattern.test(fresh.report)
+     &&point&&nativePointId(point)===point&&history?.data?.ancestors?.includes(point)){
+     await request('ai.veoveo/app-location',{action:'replace',arguments:{view:'runs',report:fresh.report,point}});
+     if(!current())return;
+    }
     await request('ui/open-link',{url});
-   }catch(failure){if(generation===openGeneration)error(failure)}
+   }catch(failure){if(current())error(failure)}
    finally{button.disabled=false}
   };
   actions.append(button);
@@ -2142,18 +2161,21 @@ async function loadHistory(value,history,point=null){
   if(value.document?.backend==='nexus'){
    history.status.hidden=false;
    history.nexusPending=true;updateNexusTick(history);
-   const data=await tool('inspect_timeline',{report:value.report,point});
+   const data=await tool('inspect_timeline',{report:value.report,point:fullReview?point:null});
    if(activeHistory!==history||history.query!==query)return;
    const validTick=fact=>nativePointId(fact.point)&&Number.isSafeInteger(fact.tick)&&fact.tick>0;
    if(data.report!==value.report||!nativePointId(data.recordedPoint)||!nativePointId(data.point)
-    ||(point&&data.point!==point)||!Array.isArray(data.ancestors)||data.ancestors.at(-1)!==data.point
+    ||(fullReview?point&&data.point!==point:data.point!==data.recordedPoint)
+    ||!Array.isArray(data.ancestors)||data.ancestors.at(-1)!==data.point||(point&&!data.ancestors.includes(point))
     ||!data.ancestors.every(ancestor=>nativePointId(ancestor)===ancestor)||!Array.isArray(data.nexusDeliveries)
     ||!data.nexusDeliveries.every(fact=>validTick(fact)&&typeof fact.entity==='string')
     ||(data.nexusMoves!==undefined&&(!Array.isArray(data.nexusMoves)||!data.nexusMoves.every(validTick))))
     throw Error('The native Timeline does not belong to this report.');
-   history.data=data;history.nexusSelectedPoint=data.point;history.nexusPending=false;
+   const focused=point??data.point;
+   if(history.data?.point===data.point&&history.nexusSelectedPoint!==focused)window.SimNativeHistory.close(history.element);
+   history.data=data;history.nexusSelectedPoint=focused;history.nexusPending=false;
    updateNexusTimeline(value,history);
-   window.SimNativeHistory.show(history.element,{...data,focusStep:data.ancestors.length-1},
+   window.SimNativeHistory.show(history.element,{...data,focusStep:data.ancestors.indexOf(focused)},
     next=>loadHistory(value,history,next),event=>{
      if(activeHistory!==history||history.query!==query||!data.ancestors.includes(event.point))return;
      history.nexusSelectedPoint=event.point;
@@ -2877,7 +2899,17 @@ $('refresh').onclick=()=>projects?.state.active?projects.repositories():listing(
 if(!fullReview){comparisonButton=node('button','Compare selected runs (0/2)','comparison-start');comparisonButton.disabled=true;comparisonButton.onclick=openComparison;document.querySelector('.sidebar').append(comparisonButton)}
 if(fullReview){document.querySelector('.sidebar').hidden=true;document.querySelector('.layout').style.gridTemplateColumns='1fr';$('refresh').textContent='Reload recording';$('refresh').onclick=()=>location.reload();const back=node('button','Back to runs');back.onclick=()=>location.assign(new URL(runsWorkspaceUrl(),fullReview.hubOrigin).href);document.querySelector('.app-nav').append(back)}
 new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.body.scrollHeight})).observe(document.body);
-(async()=>{try{await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});notify('ui/notifications/initialized',{});initialized=true;if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}if(requestedNexusTask){void listing(false,false);await openNexusTask(requestedNexusTask);return;}if(requestedSource)openSourceEntry();else if(requestedProjects){projects.mode(true);projects.repositories();}const initialSelectionGeneration=openGeneration;await listing(false,!requestedSource&&!requestedProjects);if(pushedReport&&openGeneration===initialSelectionGeneration)await open(pushedReport,nativeEntry)}catch(e){error(e)}})();
+(async()=>{try{
+ const host=await request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'simulation-runs',version:'0.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}});
+ hostAppLocation=Boolean(host?.hostCapabilities?.experimental?.['ai.veoveo/app-location']);
+ notify('ui/notifications/initialized',{});initialized=true;
+ if(fullReview?.comparison||fullReview?.trialsGrid){$('refresh').textContent=fullReview.trialsGrid?'Reload trials':'Reload comparison';renderComparison();return}
+ if(requestedNexusTask){void listing(false,false);await openNexusTask(requestedNexusTask);return;}
+ if(requestedSource)openSourceEntry();else if(requestedProjects){projects.mode(true);projects.repositories();}
+ const initialSelectionGeneration=openGeneration;
+ await listing(false,!requestedSource&&!requestedProjects);
+ if(pushedReport&&openGeneration===initialSelectionGeneration)await open(pushedReport,nativeEntry);
+}catch(e){error(e)}})();
 })();
 </script>
 </body>

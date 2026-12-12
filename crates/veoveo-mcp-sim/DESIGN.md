@@ -964,6 +964,14 @@ The viewer opens held at the measured tick of the selected native point,
 including tick zero. An unmapped point has no physical tick. If there is no
 mapped selection, the viewer opens at the initial state. Pending or changed
 selection cannot apply an older navigation response.
+For either replay action, a Hub host advertising `ai.veoveo/app-location`
+replaces `view`, `report` and a verified `point` on the current Runs entry
+before opening the viewer. The replacement preserves unrelated query keys and
+makes no history entry of its own. Back opens the report through its normal
+authorized reads and focuses the saved point on the full retained ancestry.
+An explicit Runs point takes precedence over other App intents in the query.
+Later deliveries remain selectable. Without the host capability or a verified
+point, the replay action uses the normal open-link behavior.
 The recording actions sit directly under the selected tick and above the
 expanded TimelineTree. Changing native points updates the tick and tree
 without rebuilding or rebinding the recording actions.
