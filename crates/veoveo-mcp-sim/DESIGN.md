@@ -1003,6 +1003,22 @@ device and render failures without internal details and keeps Bevy's stop and
 exit behavior. Reloading retries replay through the same authorized read and
 never starts a Task.
 
+In a held browser recording, **Inspect vehicle** selects one named link and
+reports its propagated pose in simulation metres and XYZW order. The shared
+link binding samples the Bevy hierarchy after transforms and visibility
+propagate. It can express the same sample in a host-supplied coordinate frame.
+For the selected link it identifies an instantiated visible GLB, a visible
+collision primitive or absent geometry. Collider and visual heights above
+the simulation floor are separate measurements. The sampler also keeps each
+lowest point's horizontal coordinates for hosts that measure a surface there.
+Visual height comes from
+the loaded mesh vertices in their propagated instances, including authored
+node transforms. This is geometric evidence, with no inference about solver
+contact or screen pixels. An unavailable visual never provides a visual
+height. Work is limited to the selected held tick and its current appearance.
+Closing inspection, resuming playback or losing the source clears its readout.
+The browser viewer uses its existing authorized recording and visual reads.
+
 **Replay in Earth** is a separate geographic action using normal cross-App
 navigation. The pose recording action opens the authenticated Hub Artifact
 item root, where Artifact resolves its stored filename and checks the caller

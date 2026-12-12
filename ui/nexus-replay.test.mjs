@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 const script = await readFile(new URL('../crates/veoveo-mcp-sim/assets/nexus-replay.js', import.meta.url));
 const page = await readFile(new URL('../crates/veoveo-mcp-sim/assets/nexus-replay.html', import.meta.url), 'utf8');
-const { browserFailureText, liveAdmissionRefused, liveRequest, openExecution, prepareReplay, recordingRequest, selectedTick, waitForReplayFrame } = await import(`data:text/javascript;base64,${script.toString('base64')}`);
+const { browserFailureText, liveAdmissionRefused, liveRequest, openExecution, prepareReplay, recordingRequest, selectedTick, vehicleInspection, waitForReplayFrame } = await import(`data:text/javascript;base64,${script.toString('base64')}`);
 
 test('preserves the exact selected tick including zero for the shared Bevy viewer', () => {
   assert.equal(selectedTick(new URLSearchParams()), 0);
@@ -98,6 +98,81 @@ test('only requests the recording of the selected report on its own authenticate
   });
   assert.throws(() => recordingRequest(origin + review + '?recording=https://example.com/recording'));
   assert.throws(() => recordingRequest(origin + review + '/recording?tick=309'));
+});
+
+test('vehicle inspection requests only the selected held tick and clears old readings', () => {
+  const nodes = new Map();
+  const newNode = () => ({
+    hidden: true, open: false, disabled: false, textContent: '', children: [], events: {},
+    append(child) { this.children.push(child); },
+    addEventListener(name, action) { this.events[name] = action; },
+  });
+  const element = id => {
+    if (!nodes.has(id)) nodes.set(id, newNode());
+    return nodes.get(id);
+  };
+  const requests = [];
+  let reply;
+  const wasm = {
+    replay_inspection_parts: () => JSON.stringify([['rover-east', 'base_link'], ['rover-west', 'front_wheel']]),
+    replay_inspect: (index, tick) => requests.push([index, tick]),
+    replay_inspection: () => { const result = reply; reply = undefined; return JSON.stringify(result); },
+  };
+  const inspection = vehicleInspection(wasm, {getElementById: element, createElement: newNode});
+  const panel = element('vehicle-inspection');
+  const select = element('inspection-link');
+  const values = element('inspection-values');
+  const sample = {
+    translationM: [1, 2, 3], rotationXyzw: [0, 0, 0, 1], geometry: 'glb',
+    colliderLowestM: [1, 0.01, 3], visualLowestM: [1, -0.005, 3],
+  };
+  assert.equal(panel.hidden, false);
+  assert.deepEqual(select.children.map(child => child.textContent), ['rover-east · base_link', 'rover-west · front_wheel']);
+  inspection.update({ tick: 0, playing: false });
+  assert.deepEqual(requests, []);
+  panel.open = true;
+  panel.events.toggle();
+  assert.deepEqual(requests, [[0, 0]]);
+  reply = { index: 0, tick: 0, sample };
+  inspection.update();
+  assert.equal(values.hidden, false);
+  assert.equal(element('inspection-position').textContent, '1.0000, 2.0000, 3.0000 m');
+  assert.equal(element('inspection-visual').textContent, '-0.0050 m');
+  assert.equal(element('inspection-collider').textContent, '0.0100 m');
+  assert.equal(element('inspection-geometry').textContent, 'Loaded GLB');
+  assert.deepEqual(requests, [[0, 0]]);
+
+  select.value = '1';
+  select.events.change();
+  assert.equal(values.hidden, true);
+  assert.equal(element('inspection-visual').textContent, '');
+  reply = { index: 0, tick: 0, sample };
+  inspection.update();
+  assert.equal(values.hidden, true);
+  inspection.update({ tick: 414, playing: false });
+  assert.deepEqual(requests.at(-1), [1, 414]);
+  reply = { index: 1, tick: 414, sample: {...sample, geometry: 'collider', visualLowestM: null} };
+  inspection.update();
+  assert.equal(element('inspection-visual').textContent, 'Unavailable');
+  assert.equal(element('inspection-geometry').textContent, 'Collision primitive');
+  inspection.update({ tick: 415, playing: true });
+  assert.deepEqual(requests.at(-1), [undefined, 0]);
+  assert.equal(values.hidden, true);
+  assert.match(element('inspection-status').textContent, /Pause playback/);
+  assert.equal(select.disabled, true);
+  inspection.update({ tick: 415, playing: false });
+  reply = { index: 1, tick: 415, sample: null };
+  inspection.update();
+  assert.equal(values.hidden, true);
+  assert.match(element('inspection-status').textContent, /unavailable at tick 415/);
+  inspection.stop();
+  assert.equal(panel.hidden, true);
+  assert.equal(element('inspection-position').textContent, '');
+});
+
+test('root-only recordings leave the link inspector unopened', () => {
+  const wasm = { replay_inspection_parts: () => '[]' };
+  assert.equal(vehicleInspection(wasm, {getElementById() { assert.fail('no articulated links'); }}), null);
 });
 
 test('browser execution diagnostics accept only closed codes and include the expected tick zero', () => {

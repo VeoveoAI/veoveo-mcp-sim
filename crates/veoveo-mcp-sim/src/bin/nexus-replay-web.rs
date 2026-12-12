@@ -13,7 +13,9 @@ mod observe;
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use bevy::{
+        camera::visibility::VisibilitySystems,
         core_pipeline::core_3d::Opaque3d,
+        math::Affine3A,
         prelude::*,
         render::{
             Render, RenderApp, RenderSystems,
@@ -24,13 +26,17 @@ mod browser {
             view::{ExtractedView, RenderVisibleEntities, ViewTarget},
         },
         shader::ShaderCacheError,
+        transform::TransformSystems,
     };
     use std::{cell::RefCell, collections::VecDeque};
     use veoveo_mcp_sim::{
         api::replay::Replay,
-        link_visuals::{LinkVisualSource, LinkVisualStatus},
+        link_visuals::{
+            LinkAppearance, LinkInspector, LinkSample, LinkVisualSource, LinkVisualStatus,
+        },
         replay_viewer::{
-            Display, PlaybackControl, PlaybackStatus, ReplayCamera, ReplayFrame, ReplayScene,
+            Display, PlaybackControl, PlaybackStatus, ReplayCamera, ReplayFrame, ReplayLink,
+            ReplayScene,
         },
     };
     use wasm_bindgen::{JsError, prelude::wasm_bindgen};
@@ -50,6 +56,24 @@ mod browser {
         controls: VecDeque<Control>,
         status: Option<PlaybackStatus>,
         pending_status: Option<String>,
+        inspection_parts: Option<String>,
+        inspection_request: Option<InspectionRequest>,
+        inspection_epoch: u32,
+        inspection_update: Option<String>,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct InspectionRequest {
+        index: u32,
+        tick: u32,
+        epoch: u32,
+    }
+
+    #[derive(serde::Serialize)]
+    struct InspectionUpdate {
+        index: u32,
+        tick: u32,
+        sample: Option<LinkSample>,
     }
 
     thread_local! {
@@ -60,6 +84,12 @@ mod browser {
     pub fn start_replay(bytes: &[u8], tick: u32) -> Result<(), JsError> {
         let display = Display::recording(Replay::read(bytes)?, tick)?;
         begin_canvas()?;
+        let parts: Vec<_> = display
+            .recording_parts()
+            .map(|(vehicle, part)| (vehicle, part.link.as_str()))
+            .collect();
+        CANVAS
+            .with_borrow_mut(|canvas| canvas.inspection_parts = serde_json::to_string(&parts).ok());
         let mut app = App::new();
         LinkVisualSource::register_browser(&mut app);
         app.add_plugins(DefaultPlugins.set(canvas_window()))
@@ -69,6 +99,12 @@ mod browser {
                 deferred_display: false,
             })
             .add_systems(Update, canvas_systems())
+            .add_systems(
+                PostUpdate,
+                inspect_link
+                    .after(TransformSystems::Propagate)
+                    .after(VisibilitySystems::VisibilityPropagate),
+            )
             .add_systems(Last, stop_failed_pipeline)
             .insert_resource(RenderErrorHandler(stop_failed_renderer));
         app.sub_app_mut(RenderApp).add_systems(
@@ -233,6 +269,67 @@ mod browser {
     #[wasm_bindgen]
     pub fn replay_status() -> Option<String> {
         CANVAS.with_borrow_mut(|canvas| canvas.pending_status.take())
+    }
+
+    #[wasm_bindgen]
+    pub fn replay_inspection_parts() -> Option<String> {
+        CANVAS.with_borrow_mut(|canvas| canvas.inspection_parts.take())
+    }
+
+    #[wasm_bindgen]
+    pub fn replay_inspect(index: Option<u32>, tick: u32) {
+        CANVAS.with_borrow_mut(|canvas| {
+            canvas.inspection_epoch = canvas.inspection_epoch.wrapping_add(1);
+            canvas.inspection_request = index.map(|index| InspectionRequest {
+                index,
+                tick,
+                epoch: canvas.inspection_epoch,
+            });
+            canvas.inspection_update = None;
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn replay_inspection() -> Option<String> {
+        CANVAS.with_borrow_mut(|canvas| canvas.inspection_update.take())
+    }
+
+    fn inspect_link(
+        display: Res<Display>,
+        links: Query<(Entity, &ReplayLink)>,
+        inspector: LinkInspector,
+        mut last: Local<Option<(InspectionRequest, LinkAppearance)>>,
+    ) {
+        let request = CANVAS.with_borrow(|canvas| canvas.inspection_request);
+        let Some(request) =
+            request.filter(|request| display.held_recording_tick() == Some(request.tick))
+        else {
+            *last = None;
+            CANVAS.with_borrow_mut(|canvas| canvas.inspection_update = None);
+            return;
+        };
+        let index = request.index as usize;
+        let binding = links.iter().find(|(_, link)| link.index == index);
+        let appearance = binding
+            .map(|(link, binding)| inspector.appearance(link, binding.collider))
+            .unwrap_or_default();
+        let key = (request, appearance);
+        if *last == Some(key) {
+            return;
+        }
+        *last = Some(key);
+        let sample = display.recording_parts().nth(index).and_then(|(_, part)| {
+            let (link, binding) = binding?;
+            inspector.sample(link, binding.collider, &part.geometry, Affine3A::IDENTITY)
+        });
+        let update = InspectionUpdate {
+            index: request.index,
+            tick: request.tick,
+            sample,
+        };
+        CANVAS.with_borrow_mut(|canvas| {
+            canvas.inspection_update = serde_json::to_string(&update).ok()
+        });
     }
 
     fn enqueue(control: Control) {

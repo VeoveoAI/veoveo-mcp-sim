@@ -49,6 +49,19 @@
       <dl id="vehicles" class="vehicles" aria-label="Vehicles and delivery status" hidden></dl>
       <p id="vehicle-appearance" class="shortcuts" role="status" hidden></p>
       <div id="deliveries" class="deliveries" aria-label="Delivery ticks"></div>
+      <details id="vehicle-inspection" hidden>
+        <summary>Inspect vehicle</summary>
+        <label for="inspection-link">Vehicle link</label>
+        <select id="inspection-link"></select>
+        <p id="inspection-status" role="status"></p>
+        <dl id="inspection-values" hidden>
+          <div><dt>Position XYZ</dt><dd id="inspection-position"></dd></div>
+          <div><dt>Rotation XYZW</dt><dd id="inspection-rotation"></dd></div>
+          <div><dt>Scene geometry</dt><dd id="inspection-geometry"></dd></div>
+          <div><dt>Lowest collider point above floor</dt><dd id="inspection-collider"></dd></div>
+          <div><dt>Lowest visual point above floor</dt><dd id="inspection-visual"></dd></div>
+        </dl>
+      </details>
       <p class="shortcuts">Space plays or pauses. Left and right step a tick. Home and End jump to either end.</p>
     </section>
   </main>

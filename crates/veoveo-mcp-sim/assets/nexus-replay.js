@@ -19,8 +19,7 @@ export function recordingRequest(page) {
   return { recording, tick };
 }
 
-function listen(canvas, wasm, seek, play) {
-  const control = (action, value = 0) => wasm.replay_control(action, value);
+function listen(canvas, wasm, seek, play, control) {
   play.addEventListener('click', () => control('toggle'));
   seek.addEventListener('input', () => control('seek', seek.valueAsNumber));
   document.getElementById('zoom-in').addEventListener('click', () => wasm.replay_zoom(-100));
@@ -66,6 +65,82 @@ async function viewer() {
   return wasm;
 }
 
+export function vehicleInspection(wasm, doc) {
+  const parts = JSON.parse(wasm.replay_inspection_parts() ?? '[]');
+  if (!parts.length) return null;
+  const panel = doc.getElementById('vehicle-inspection');
+  const select = doc.getElementById('inspection-link');
+  const notice = doc.getElementById('inspection-status');
+  const values = doc.getElementById('inspection-values');
+  const fields = Object.fromEntries(['position', 'rotation', 'geometry', 'collider', 'visual']
+    .map(key => [key, doc.getElementById('inspection-' + key)]));
+  for (const [index, [vehicle, link]] of parts.entries()) {
+    const option = doc.createElement('option');
+    option.value = String(index);
+    option.textContent = `${vehicle} · ${link}`;
+    select.append(option);
+  }
+  select.value = '0';
+  panel.hidden = false;
+  let view, requested;
+  function clear(message) {
+    if (notice.textContent !== message) notice.textContent = message;
+    if (values.hidden) return;
+    values.hidden = true;
+    for (const field of Object.values(fields)) field.textContent = '';
+  }
+  function invalidate() {
+    if (!requested) return;
+    requested = undefined;
+    wasm.replay_inspect(undefined, 0);
+    clear('');
+  }
+  function choose() {
+    if (panel.hidden) return;
+    const disabled = !view || view.playing;
+    if (select.disabled !== disabled) select.disabled = disabled;
+    if (!panel.open || select.disabled) {
+      invalidate();
+      clear(panel.open ? 'Pause playback to inspect a link.' : '');
+      return;
+    }
+    const index = Number(select.value);
+    if (requested?.index === index && requested.tick === view.tick) return;
+    requested = { index, tick: view.tick };
+    clear(`Reading link at tick ${view.tick}…`);
+    wasm.replay_inspect(index, view.tick);
+  }
+  panel.addEventListener('toggle', choose);
+  select.addEventListener('change', choose);
+  return {
+    invalidate,
+    stop() { invalidate(); panel.hidden = true; },
+    update(status) {
+      if (status) view = status;
+      choose();
+      if (!requested) return;
+      const result = wasm.replay_inspection();
+      if (!result) return;
+      const { index, tick, sample } = JSON.parse(result);
+      if (index !== requested.index || tick !== requested.tick) return;
+      if (!sample) {
+        clear(`Link unavailable at tick ${tick}.`);
+        return;
+      }
+      const format = (values, digits) => values.map(value => value.toFixed(digits)).join(', ');
+      const height = point => point ? `${point[1].toFixed(4)} m` : 'Unavailable';
+      fields.position.textContent = format(sample.translationM, 4) + ' m';
+      fields.rotation.textContent = format(sample.rotationXyzw, 6);
+      fields.geometry.textContent = { glb: 'Loaded GLB', collider: 'Collision primitive', absent: 'No visible geometry' }[sample.geometry];
+      fields.collider.textContent = height(sample.colliderLowestM);
+      fields.visual.textContent = height(sample.visualLowestM);
+      const held = `Held at tick ${tick}`;
+      if (notice.textContent !== held) notice.textContent = held;
+      values.hidden = false;
+    },
+  };
+}
+
 function replayPanel(wasm, live = false, observer = false, renderFailed) {
   const message = document.getElementById('load-state');
   const canvas = document.getElementById('view');
@@ -78,7 +153,12 @@ function replayPanel(wasm, live = false, observer = false, renderFailed) {
   const controls = ['camera', 'camera-help', 'vehicles', 'transport'].map(id => document.getElementById(id));
   let ready = false;
   let stopped = false;
-  listen(canvas, wasm, seek, play);
+  const inspection = live ? null : vehicleInspection(wasm, document);
+  const control = (action, value = 0) => {
+    inspection?.invalidate();
+    wasm.replay_control(action, value);
+  };
+  listen(canvas, wasm, seek, play, control);
   const rows = new Map();
   const renderUi = () => {
     if (stopped) return;
@@ -121,7 +201,7 @@ function replayPanel(wasm, live = false, observer = false, renderFailed) {
           row.jump = document.createElement('button');
           row.jump.type = 'button';
           row.jump.textContent = `${vehicle.entity} · tick ${vehicle.deliveryTick}`;
-          row.jump.addEventListener('click', () => wasm.replay_control('seek', vehicle.deliveryTick));
+          row.jump.addEventListener('click', () => control('seek', vehicle.deliveryTick));
           deliveries.append(row.jump);
         }
         const { value, jump } = row;
@@ -130,11 +210,14 @@ function replayPanel(wasm, live = false, observer = false, renderFailed) {
           : status.stopped && status.tick === status.lastTick ? (observer ? 'No delivery observed' : 'No delivery') : 'En route';
         if (jump) jump.setAttribute('aria-current', String(vehicle.deliveryTick === status.tick));
       }
+      inspection?.update(status);
+    } else {
+      inspection?.update();
     }
     window.requestAnimationFrame(renderUi);
   };
   window.requestAnimationFrame(renderUi);
-  return { ready: () => ready, stop: () => { stopped = true; } };
+  return { ready: () => ready, stop: () => { stopped = true; inspection?.stop(); } };
 }
 
 const replayLoadMessages = {

@@ -1,4 +1,7 @@
 //! Bevy binding for authorized, measured link visuals.
+mod inspection;
+pub use inspection::{LinkAppearance, LinkInspector, LinkSample, VisibleGeometry};
+
 use crate::api::assembly::PartVisual;
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState, io::AssetSourceBuilder},

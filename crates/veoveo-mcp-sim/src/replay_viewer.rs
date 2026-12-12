@@ -268,6 +268,23 @@ impl Display {
         }
     }
 
+    pub fn held_recording_tick(&self) -> Option<u32> {
+        (!self.playing && matches!(self.source, Source::Recording(_))).then(|| self.tick())
+    }
+
+    pub fn recording_parts(&self) -> impl Iterator<Item = (&str, &PartLayout)> {
+        let vehicles = match &self.source {
+            Source::Recording(replay) => replay.vehicles.as_slice(),
+            Source::Live(_) => &[],
+        };
+        vehicles.iter().flat_map(|vehicle| {
+            vehicle
+                .parts
+                .iter()
+                .map(|part| (vehicle.entity.as_str(), part))
+        })
+    }
+
     fn tick(&self) -> u32 {
         match &self.source {
             Source::Recording(_) => self.sample.floor() as u32,
@@ -331,6 +348,12 @@ impl Display {
 enum RenderPose {
     Chassis(usize),
     Link(usize),
+}
+
+#[derive(Component)]
+pub struct ReplayLink {
+    pub index: usize,
+    pub collider: Entity,
 }
 
 impl RenderPose {
@@ -526,6 +549,12 @@ fn setup(
                     .id();
                 if let Some(visual) = &part.visual {
                     link_visuals::attach(&mut commands, model_assets, run, visual, link, shape);
+                }
+                if matches!(&display.source, Source::Recording(_)) {
+                    commands.entity(link).insert(ReplayLink {
+                        index: part_index,
+                        collider: shape,
+                    });
                 }
                 part_index += 1;
             }
