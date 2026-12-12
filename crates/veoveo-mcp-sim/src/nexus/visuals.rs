@@ -269,12 +269,19 @@ fn number(value: &Value, key: &str) -> Result<u64> {
 mod tests {
     use super::*;
     use crate::{api::vehicle::ModelDescriptor, physics_kernel::assembly};
-    use axum::{Router, routing::get};
+    use axum::{
+        Router,
+        extract::Request,
+        http::{StatusCode, header},
+        middleware::{self, Next},
+        response::IntoResponse as _,
+        routing::get,
+    };
     use serde_json::json;
     use std::{
         net::Ipv4Addr,
         sync::{
-            Arc,
+            Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
         },
     };
@@ -318,54 +325,91 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repeated_husky_packages_share_reads_and_bind_the_same_browser_layout() {
+    async fn admitted_husky_visuals_reread_the_hub_source_after_access_changes() {
+        enum BodySource {
+            Available,
+            Forbidden,
+            Changed,
+        }
+
         veoveo_hub_sdk::tls::install().unwrap();
+        let body_source = Arc::new(Mutex::new(BodySource::Available));
         let body_reads = Arc::new(AtomicUsize::new(0));
         let wheel_reads = Arc::new(AtomicUsize::new(0));
+        let body_access = body_source.clone();
         let body = body_reads.clone();
         let wheel = wheel_reads.clone();
+        let package = format!(
+            "/lore/repositories/{}/files/@{}/package",
+            "34".repeat(16),
+            "ab".repeat(32)
+        );
+        let canonical_module = format!("{package}/husky.wasm");
         let app = Router::new()
-            .route("/package/husky.wasm", get(|| async { "module" }))
             .route(
-                "/package/visual/body.glb",
+                "/linked/husky.wasm",
+                get(move || {
+                    let location = canonical_module.clone();
+                    async move { ([(header::CONTENT_LOCATION, location)], "module") }
+                }),
+            )
+            .route(
+                &format!("{package}/visual/body.glb"),
                 get(move || {
                     let reads = body.clone();
+                    let access = body_access.clone();
                     async move {
-                        let count = reads.fetch_add(1, Ordering::Relaxed);
-                        let mut bytes = BODY.to_vec();
-                        if count > 0 {
-                            *bytes.last_mut().unwrap() ^= 0x01;
+                        reads.fetch_add(1, Ordering::Relaxed);
+                        match *access.lock().unwrap() {
+                            BodySource::Available => BODY.into_response(),
+                            BodySource::Forbidden => (
+                                StatusCode::FORBIDDEN,
+                                [(header::CONTENT_LOCATION, "/private/source/body.glb")],
+                                "private publisher refusal detail",
+                            )
+                                .into_response(),
+                            BodySource::Changed => {
+                                let mut bytes = BODY.to_vec();
+                                *bytes.last_mut().unwrap() ^= 0x01;
+                                bytes.into_response()
+                            }
                         }
-                        bytes
                     }
                 }),
             )
             .route(
-                "/package/visual/wheel.glb",
+                &format!("{package}/visual/wheel.glb"),
                 get(move || {
                     wheel.fetch_add(1, Ordering::Relaxed);
-                    async { WHEEL.to_vec() }
+                    async { WHEEL }
                 }),
-            );
+            )
+            .layer(middleware::from_fn(
+                |request: Request, next: Next| async move {
+                    if request
+                        .headers()
+                        .get(header::AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        != Some("Bearer fixture-caller")
+                    {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    next.run(request).await
+                },
+            ));
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
-        let location = format!(
-            "http://{}/package/husky.wasm",
-            listener.local_addr().unwrap()
-        );
+        let hub = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
         let endpoint = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let hub = Url::parse("http://unused.invalid/").unwrap();
         let caller = HubClient::new(
             hub.join("mcp/testing").unwrap(),
             reqwest::Client::new(),
-            StaticBearer::new("unused"),
+            StaticBearer::new("fixture-caller"),
         );
+        let location = hub.join("linked/husky.wasm").unwrap();
         let reader = crate::nexus::fetch::Reader::new(hub, caller).unwrap();
-        let module = reader
-            .get(Url::parse(&location).unwrap(), 128)
-            .await
-            .unwrap();
+        let module = reader.get(location, 128).await.unwrap();
         let model: ModelDescriptor =
             serde_json::from_str(include_str!("../../../../examples/nexus-husky/model.json"))
                 .unwrap();
@@ -391,20 +435,46 @@ mod tests {
         assert_eq!(browser.description().parts, west.description().parts);
         let sources = admission.sources();
         assert_eq!(sources.len(), 2);
-        let chassis = &east_digests["base_link"];
-        assert!(
-            sources[chassis.as_str()]
-                .read(&reader, chassis)
-                .await
-                .is_err()
-        );
+        let chassis_digest = &east_digests["base_link"];
+        let chassis = &sources[chassis_digest.as_str()];
+        assert_eq!(chassis.read(&reader, chassis_digest).await.unwrap(), BODY);
         assert_eq!(body_reads.load(Ordering::Relaxed), 2);
+
+        *body_source.lock().unwrap() = BodySource::Forbidden;
+        let denied = chassis.read(&reader, chassis_digest).await.unwrap_err();
+        assert_eq!(
+            format!("{denied:#}"),
+            "simulation input is unavailable or unreadable"
+        );
+        assert_eq!(body_reads.load(Ordering::Relaxed), 3);
         let tire = &east_digests["front_left_wheel_link"];
         assert_eq!(
             sources[tire.as_str()].read(&reader, tire).await.unwrap(),
             WHEEL
         );
         assert_eq!(wheel_reads.load(Ordering::Relaxed), 2);
+
+        *body_source.lock().unwrap() = BodySource::Available;
+        assert_eq!(chassis.read(&reader, chassis_digest).await.unwrap(), BODY);
+        assert_eq!(body_reads.load(Ordering::Relaxed), 4);
+
+        *body_source.lock().unwrap() = BodySource::Changed;
+        let changed = chassis.read(&reader, chassis_digest).await.unwrap_err();
+        assert_eq!(
+            changed.to_string(),
+            "vehicle visual changed after admission"
+        );
+        assert_eq!(body_reads.load(Ordering::Relaxed), 5);
+
+        *body_source.lock().unwrap() = BodySource::Available;
+        let unknown = crate::admission::digest(b"unadmitted visual");
+        assert!(!sources.contains_key(unknown.as_str()));
+        let mismatch = chassis.read(&reader, &unknown).await.unwrap_err();
+        assert_eq!(
+            mismatch.to_string(),
+            "vehicle visual changed after admission"
+        );
+        assert_eq!(body_reads.load(Ordering::Relaxed), 6);
         endpoint.abort();
     }
 }
