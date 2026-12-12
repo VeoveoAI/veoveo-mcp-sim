@@ -26,6 +26,21 @@ impl Source {
             .try_into()
             .expect("SHA-256")
     }
+
+    pub fn package_file(&self, relative: &str) -> Result<Url> {
+        let mut base = self.url.clone();
+        base.set_query(None);
+        if let Some(lore) = &self.native_lore {
+            base.path_segments_mut()
+                .map_err(|_| anyhow::anyhow!("invalid native vehicle URL"))?
+                .clear()
+                .extend(["lore", "repositories", lore.repository.as_str(), "files"])
+                .push(&format!("@{}", lore.revision.as_str()))
+                .extend(lore.path.split('/'));
+        }
+        checked(&base)?;
+        Ok(base.join(relative)?)
+    }
 }
 
 impl Reader {
@@ -53,6 +68,14 @@ impl Reader {
     }
 
     pub async fn get(&self, url: Url, limit: usize) -> Result<Source> {
+        self.read(url, limit, true).await
+    }
+
+    pub async fn get_exact(&self, url: Url, limit: usize) -> Result<Source> {
+        self.read(url, limit, false).await
+    }
+
+    async fn read(&self, url: Url, limit: usize, allow_redirect: bool) -> Result<Source> {
         checked(&url)?;
         let on_hub = url.origin() == self.hub.origin();
         let request = if on_hub {
@@ -61,8 +84,10 @@ impl Reader {
                     anyhow::anyhow!("the Hub did not grant authority for this input")
                 })?;
             self.trusted.get(url).bearer_auth(token.expose())
-        } else {
+        } else if allow_redirect {
             self.public.get(url)
+        } else {
+            self.trusted.get(url)
         };
         let mut response = request
             .send()

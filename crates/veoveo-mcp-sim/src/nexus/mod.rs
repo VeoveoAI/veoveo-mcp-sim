@@ -11,6 +11,7 @@ mod model;
 mod physics;
 pub(crate) mod script;
 mod task;
+mod visuals;
 pub(crate) use task::{Admitted, AdmittedNexus, run};
 
 use crate::api::{
@@ -45,6 +46,8 @@ pub(crate) struct InputDigests {
     scenario: Digest,
     vehicles: Vec<Digest>,
     setup_data: Vec<Digest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    visuals: Vec<Digest>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -246,6 +249,7 @@ struct Prepared {
     digests: InputDigests,
     economics: Option<economy::Authored>,
     browser_inputs: Vec<browser::VehicleModule>,
+    visual_sources: visuals::Sources,
 }
 
 #[derive(Clone)]
@@ -392,13 +396,14 @@ async fn setup(
     .await?
 }
 
-async fn compiled(reader: &fetch::Reader, url: url::Url) -> Result<(model::Compiled, Vec<u8>)> {
+async fn compiled(
+    reader: &fetch::Reader,
+    url: url::Url,
+) -> Result<(model::Compiled, fetch::Source)> {
     let source = reader.get(url, vehicle::MAX_MODULE_BYTES).await?;
-    tokio::task::spawn_blocking(move || {
-        Ok::<_, anyhow::Error>((model::compile(&source)?, source.bytes))
-    })
-    .await?
-    .map_err(|_| anyhow::anyhow!("vehicle module failed descriptor and WebAssembly validation"))
+    tokio::task::spawn_blocking(move || Ok::<_, anyhow::Error>((model::compile(&source)?, source)))
+        .await?
+        .map_err(|_| anyhow::anyhow!("vehicle module failed descriptor and WebAssembly validation"))
 }
 
 async fn load(
@@ -441,18 +446,25 @@ async fn load(
     let mut models = Vec::with_capacity(scenario.vehicles.len());
     let mut browser_inputs = Vec::new();
     let mut vehicle_digests = Vec::with_capacity(scenario.vehicles.len());
+    let mut visual_digests = Vec::new();
+    let mut visual_sources = visuals::Sources::new();
     for input in &scenario.vehicles {
         let url = urls
             .base
             .join(&input.vehicle_url)
             .map_err(|_| anyhow::anyhow!("invalid vehicle URL"))?;
-        let (model, module) = compiled(&urls.reader, url).await?;
+        let (mut model, module) = compiled(&urls.reader, url).await?;
+        if let Some(ground) = &mut model.ground {
+            let (sources, digests) = visuals::admit(&urls.reader, &module, ground).await?;
+            visual_digests.extend(digests);
+            visual_sources.extend(sources);
+        }
         vehicle_digests.push(model.info.sha256.clone());
         let properties = model::effective(&model.info.descriptor, &input.properties)?;
         if request.execution == crate::api::RunExecution::Browser {
             browser_inputs.push(browser::VehicleModule::new(
                 input.physical_config(),
-                module,
+                module.bytes,
                 model.info.sha256.clone(),
                 properties,
             ));
@@ -472,6 +484,7 @@ async fn load(
         scenario: scenario_sha256,
         vehicles: vehicle_digests,
         setup_data,
+        visuals: visual_digests,
     };
     ensure!(
         expected.is_none_or(|input| *input == digests),
@@ -484,6 +497,7 @@ async fn load(
         digests,
         economics,
         browser_inputs,
+        visual_sources,
     })
 }
 
@@ -643,6 +657,7 @@ where
         Ok::<_, anyhow::Error>(AdmittedNexus {
             request,
             input: prepared.digests,
+            visual_sources: prepared.visual_sources,
             fork: parent
                 .as_ref()
                 .and_then(|(_, _, fork)| fork.as_ref().map(|fork| fork.binding.clone())),
@@ -754,6 +769,7 @@ async fn verify(
         digests,
         economics,
         browser_inputs,
+        ..
     } = load(hub, caller, input, Some(admitted)).await?;
     tokio::task::spawn_blocking(move || {
         let rovers = models
@@ -877,6 +893,7 @@ mod rerun_tests {
                 crate::admission::digest(b"second"),
             ],
             setup_data: vec![crate::admission::digest(b"setup data")],
+            visuals: Vec::new(),
         };
         let stored = Admitted {
             nexus: AdmittedNexus {
@@ -888,6 +905,7 @@ mod rerun_tests {
                     fork_move: None,
                 },
                 input: expected.clone(),
+                visual_sources: Default::default(),
                 parent_report: None,
                 fork: None,
             },

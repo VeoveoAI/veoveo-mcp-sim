@@ -1,6 +1,7 @@
 //! Admit a bounded, caller-owned URDF before giving it to the Rapier converter.
 use crate::api::{
-    assembly::{PartGeometry, PartLayout, PartTransform},
+    Digest,
+    assembly::{PartGeometry, PartLayout, PartTransform, PartVisual},
     vehicle::{
         AssemblyBindings, AssemblyDescription, AssemblyJoint, AssemblyJointKind, ObservationSource,
         VehicleObservation,
@@ -42,11 +43,36 @@ pub(crate) struct GroundAssembly {
     description: AssemblyDescription,
     pub mass_kg: f32,
     link_names: Vec<String>,
+    pub(crate) visuals: BTreeMap<String, DeclaredVisual>,
+}
+
+pub(crate) struct DeclaredVisual {
+    pub file: String,
+    pub origin: PartTransform,
 }
 
 impl GroundAssembly {
     pub fn description(&self) -> &AssemblyDescription {
         &self.description
+    }
+
+    pub(crate) fn bind_visuals(&mut self, digests: &BTreeMap<String, Digest>) -> Result<()> {
+        ensure!(
+            digests.len() == self.visuals.len(),
+            "wrong vehicle visual table"
+        );
+        for part in &mut self.description.parts {
+            if let Some(visual) = self.visuals.get(&part.link) {
+                part.visual = Some(PartVisual {
+                    sha256: digests
+                        .get(&part.link)
+                        .context("missing vehicle visual digest")?
+                        .clone(),
+                    origin: visual.origin,
+                });
+            }
+        }
+        Ok(())
     }
 
     pub fn root_extents(&self) -> [f32; 3] {
@@ -369,7 +395,11 @@ pub(crate) fn parse(bytes: &[u8], bindings: &AssemblyBindings) -> Result<GroundA
     let mut parsed = urdf_rs::read_from_string(text)
         .map_err(|_| anyhow::anyhow!("vehicle URDF is malformed"))?;
     let root = check_robot(&parsed, bindings)?.to_owned();
+    let mut visuals = BTreeMap::new();
     for link in &mut parsed.links {
+        if let Some(visual) = take_visual(link)? {
+            visuals.insert(link.name.clone(), visual);
+        }
         normalize_rotation(&mut link.inertial.origin);
         normalize_rotation(&mut link.collision[0].origin);
     }
@@ -422,6 +452,7 @@ pub(crate) fn parse(bytes: &[u8], bindings: &AssemblyBindings) -> Result<GroundA
                 link: source.name.clone(),
                 geometry: geometry(&source.collision[0].geometry)?,
                 collider_pose: transform(collider.collider.position()),
+                visual: None,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -440,7 +471,43 @@ pub(crate) fn parse(bytes: &[u8], bindings: &AssemblyBindings) -> Result<GroundA
             parts,
             joints,
         },
+        visuals,
     })
+}
+
+fn take_visual(link: &mut urdf_rs::Link) -> Result<Option<DeclaredVisual>> {
+    let mut entries = std::mem::take(&mut link.visual);
+    ensure!(entries.len() <= 1, "each link accepts at most one visual");
+    let Some(mut visual) = entries.pop() else {
+        return Ok(None);
+    };
+    let Geometry::Mesh {
+        filename,
+        scale: None,
+    } = visual.geometry
+    else {
+        bail!("a link visual must be a static GLB in link-local metres");
+    };
+    ensure!(
+        filename.len() <= 256
+            && filename.ends_with(".glb")
+            && filename
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-/.".contains(&byte)),
+        "a link visual must use a package-relative GLB path"
+    );
+    crate::source_path::safe_relative(&filename)?;
+    check_origin(&visual.origin)?;
+    normalize_rotation(&mut visual.origin);
+    let [roll, pitch, yaw] = visual.origin.rpy.0.map(|value| value as f32);
+    let pose = Pose::from_parts(
+        Vector::from_array(visual.origin.xyz.0.map(|value| value as f32)),
+        Rotation::from_euler(EulerRot::ZYX, yaw, pitch, roll),
+    );
+    Ok(Some(DeclaredVisual {
+        file: filename,
+        origin: transform(&pose),
+    }))
 }
 
 pub(crate) fn transform(pose: &Pose) -> PartTransform {
@@ -768,7 +835,7 @@ fn check_xml(text: &str) -> Result<()> {
                 let name = start.name();
                 let allowed: &[&[u8]] = match name.as_ref() {
                     b"robot" => &[b"name", b"version"],
-                    b"link" | b"collision" => &[b"name"],
+                    b"link" | b"collision" | b"visual" => &[b"name"],
                     b"joint" => &[b"name", b"type"],
                     b"origin" => &[b"xyz", b"rpy"],
                     b"parent" | b"child" => &[b"link"],
@@ -777,6 +844,7 @@ fn check_xml(text: &str) -> Result<()> {
                     b"inertia" => &[b"ixx", b"ixy", b"ixz", b"iyy", b"iyz", b"izz"],
                     b"box" => &[b"size"],
                     b"cylinder" => &[b"radius", b"length"],
+                    b"mesh" => &[b"filename"],
                     b"axis" => &[b"xyz"],
                     b"limit" => &[b"lower", b"upper", b"effort", b"velocity"],
                     _ => bail!("URDF contains an unsupported element"),
@@ -884,6 +952,46 @@ mod tests {
     }
 
     #[test]
+    fn admitted_visual_is_link_local_and_never_reaches_the_collider_converter() {
+        let visual = r#"<visual><origin xyz="0 0 0.2"/><geometry><mesh filename="visual/body.glb"/></geometry></visual>"#;
+        let source = URDF.replace(
+            r#"<link name="cart">"#,
+            &format!(r#"<link name="cart">{visual}"#),
+        );
+        let mut assembly = parse(source.as_bytes(), &bindings()).unwrap();
+        assert_eq!(assembly.visuals["cart"].file, "visual/body.glb");
+        let sha256 = "12".repeat(32).try_into().unwrap();
+        assembly
+            .bind_visuals(&BTreeMap::from([("cart".to_owned(), sha256)]))
+            .unwrap();
+        let cart = assembly
+            .description
+            .parts
+            .iter()
+            .find(|part| part.link == "cart")
+            .unwrap();
+        assert_eq!(
+            cart.visual.as_ref().unwrap().origin.translation_m,
+            [0., 0., 0.2]
+        );
+        assert!(matches!(cart.geometry, PartGeometry::Cuboid { .. }));
+        for bad in [
+            "../body.glb",
+            "https://outside.test/body.glb",
+            "visual/body.obj",
+            "visual/%2e.glb",
+        ] {
+            assert!(
+                parse(
+                    source.replace("visual/body.glb", bad).as_bytes(),
+                    &bindings()
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn rejects_unsupported_resources_and_invalid_physics_before_conversion() {
         let bindings = bindings();
         for (source, expected) in [
@@ -892,7 +1000,7 @@ mod tests {
                     "<box size=\"0.85 0.48 0.24\"/>",
                     "<mesh filename=\"file:///private.obj\"/>",
                 ),
-                "unsupported element",
+                "unsupported URDF collision primitive",
             ),
             (
                 format!(

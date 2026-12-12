@@ -1,5 +1,5 @@
 //! One Nexus rigid world with bounded Wasmi control and asynchronous GPU observations.
-mod assembly;
+pub(crate) mod assembly;
 #[cfg(all(feature = "browser-physics", target_arch = "wasm32"))]
 pub mod browser;
 pub mod measurements;

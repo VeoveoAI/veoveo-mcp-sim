@@ -314,9 +314,9 @@ inertial moments must satisfy the physical triangle inequality after the
 solver's precision conversion. Normalize equivalent finite RPY rotations
 before conversion. Passive joint speed and effort fields are nonnegative
 model data; actuator effort and velocity bounds apply to explicitly declared
-motor targets. Meshes, visual resources, external references, DTD and
-entity declarations, simulation extensions, mimic joints and imported
-transmissions are outside this profile. Bound XML nesting before the existing
+motor targets. Collision meshes, DTD and entity declarations, simulation
+extensions, mimic joints and imported transmissions are outside this profile.
+Bound XML nesting before the existing
 URDF parser builds its tree. Pressure on a limit or an invalid configuration
 produces an admission error before requesting a GPU or starting the Task.
 
@@ -326,8 +326,8 @@ document. After validating the parsed tree, pass it to
 example. This preserves the validated document as the input to conversion.
 The loader's direct string and file helpers combine parsing and conversion,
 and mesh-enabled conversion can open paths relative to its supplied directory.
-Compile without mesh features, reject mesh or visual references during
-admission, and give the primitive converter no resource directory. Preserve
+Compile without mesh features, remove visual declarations before conversion,
+and give the primitive converter no resource directory. Preserve
 link names and positions by disabling link squeezing. The host rotates each
 authored inertia into its link frame with Rapier's mass-property transform
 and applies it with zero-density colliders. The pinned URDF converter handles
@@ -341,6 +341,39 @@ just above the ground. The host inserts the converted links and joints using
 Nexus's existing pre-finalization APIs and keeps the named link-to-body mapping.
 Same-assembly primitive contact is suppressed for this profile, while wheel
 contact with the ground and contact between assemblies remain enabled.
+
+#### Package-owned link visuals
+
+An ABI 2 link may declare one URDF `visual` with a finite local `origin` and
+a relative `.glb` `geometry/mesh`. Sim accepts static GLBs in the admitted
+vehicle package only. Geometry, materials and images are self-contained in
+the GLB, with bounded object counts, file sizes and decoded workloads. No
+external buffers, images, scene code, lights, cameras, skinning or animations
+are part of this profile. A visual is independent of the link's collision
+primitive, inertia and measured pose.
+
+Sim reads and verifies each declared visual as the caller at admission. The
+admitted input digests pin the bytes for a run, retry and physical fork. A
+native Lore file is resolved by its immutable revision when available. The
+admitted Task keeps the exact package locator privately. View-facing part
+layouts name the visual digest and the link-local origin. Missing visuals
+leave the existing primitive-only shape and recording valid.
+
+The typed `sim://runs/{run}/visuals/{sha256}` resource serves the same admitted
+bytes during a live run and after it stops. A read checks `sim.runs.read`, the
+current Task owner, deployment and run type, the requested digest's membership
+in that Task, and current source access. It verifies the source and byte digest
+again. A pose recording and a report confer no visual read on their own. No
+source locator, guest module or transferable storage URL reaches the viewer.
+
+Bevy's AssetServer decodes the admitted bytes, instantiates the GLB's rigid
+mesh and material scene, and tracks recursive dependencies. The standard link
+transform multiplies the authored visual origin once, using the measured pose
+for that link and tick. Sim's browser and desktop and Earth's host use the
+same binding. Pending and refused materials are reported. A viewer that can
+read the poses but no longer read the visual can show the admitted collision
+geometry with that limitation. Historical recordings retain their original
+shape and meaning.
 
 The descriptor binds up to four wheel motor names and integer slots to
 declared continuous or revolute joints. Each publishes its target angular

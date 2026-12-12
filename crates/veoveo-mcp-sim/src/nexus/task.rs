@@ -32,6 +32,8 @@ pub(crate) struct Admitted {
 pub(crate) struct AdmittedNexus {
     pub request: RunCall,
     pub input: InputDigests,
+    #[serde(default, skip_serializing_if = "super::visuals::Sources::is_empty")]
+    pub(super) visual_sources: super::visuals::Sources,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_report: Option<ParentRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -21,6 +21,16 @@ pub struct PartLayout {
     pub link: String,
     pub geometry: PartGeometry,
     pub collider_pose: PartTransform,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<PartVisual>,
+}
+
+/// The separately authorized GLB and its transform in the measured link frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PartVisual {
+    pub sha256: super::Digest,
+    pub origin: PartTransform,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -63,6 +73,10 @@ pub(crate) fn valid_layout(parts: &[PartLayout]) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
                 && part.collider_pose.valid()
+                && part
+                    .visual
+                    .as_ref()
+                    .is_none_or(|visual| visual.origin.valid())
                 && match part.geometry {
                     PartGeometry::Cuboid { half_extents_m } => half_extents_m
                         .into_iter()

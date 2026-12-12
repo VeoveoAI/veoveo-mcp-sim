@@ -213,6 +213,14 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
                 .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
         )
+        .template::<crate::api::live::ReadVehicleVisual, _, _>(
+            veoveo_hub_sdk::hosting::ResourceBuilder::new("Admitted simulation link visual")
+                .reader(|domain: SimMcp, request: crate::api::live::ReadVehicleVisual, context| async move {
+                    domain.live()?.read_visual(domain.hub.clone(), request, &context).await
+                })
+                .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
+                .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
+        )
         .tool::<crate::api::live::RetryRunRetention, _, _>(
             "Retry publication of your stopped Nexus simulation report using its exact retained evidence. This does not start a run or change the original Task outcome.",
             RoutePolicy::permission(SimPermission::RunsRun).expect("simulation run permission"),

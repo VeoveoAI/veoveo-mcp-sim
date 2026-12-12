@@ -37,6 +37,57 @@ pub struct ReadObservations {
 }
 
 #[veoveo_types::resource_address(routes(LiveAddresses), schema = derived, wire, parse = borrowed, display)]
+pub enum VisualResource {
+    #[resource(template = "sim://runs/{run}/visuals/{sha256}")]
+    Visual {
+        #[resource(variable = "run", error = |_| ResourceRouteError::Field)]
+        run: TaskId,
+        #[resource(variable = "sha256", codec = VisualDigestCodec, error = |_| ResourceRouteError::Field)]
+        sha256: super::Digest,
+    },
+}
+
+#[doc(hidden)]
+pub struct VisualDigestCodec;
+
+impl veoveo_types::ResourceFieldCodec<super::Digest> for VisualDigestCodec {
+    type Error = &'static str;
+
+    fn parse(value: &str) -> Result<super::Digest, Self::Error> {
+        value.to_owned().try_into()
+    }
+
+    fn text(value: &super::Digest) -> std::borrow::Cow<'_, str> {
+        value.as_str().into()
+    }
+
+    fn encoded_pattern(
+        _: veoveo_types::ResourcePatternContext,
+    ) -> Option<veoveo_types::ResourceEncodedPattern> {
+        Some(veoveo_types::ResourceEncodedPattern {
+            pattern: "[0-9a-f]{64}".into(),
+            allows_empty: false,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+#[veoveo_hub_sdk::resource_read(provider = SimProvider, address_type = VisualResource, content = VehicleVisual,
+    template = "sim://runs/{run}/visuals/{sha256}", address = VisualResource::Visual { run: self.run, sha256: self.sha256.clone() },
+    parse = |address| match address { VisualResource::Visual { run, sha256 } => Some(Self { run: *run, sha256: sha256.clone() }) })]
+pub struct ReadVehicleVisual {
+    pub run: TaskId,
+    pub sha256: super::Digest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VehicleVisual {
+    pub sha256: super::Digest,
+    pub glb_base64: String,
+}
+
+#[veoveo_types::resource_address(routes(LiveAddresses), schema = derived, wire, parse = borrowed, display)]
 pub enum StatusResource {
     #[resource(template = "sim://runs/{run}")]
     Run(#[resource(variable = "run", error = |_| ResourceRouteError::Field)] TaskId),

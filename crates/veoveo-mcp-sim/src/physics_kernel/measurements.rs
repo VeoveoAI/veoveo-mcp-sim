@@ -453,6 +453,7 @@ mod tests {
                     half_extents_m: [0.2; 3],
                 },
                 collider_pose: transform(0., 0., 0.),
+                visual: None,
             })
             .collect();
         let admitted = ObservedVehicle {

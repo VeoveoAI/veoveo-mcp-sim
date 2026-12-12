@@ -592,6 +592,35 @@ impl LiveRoutes {
         self.runs.observations(task.task_id, task.is_terminal())
     }
 
+    pub(crate) async fn read_visual(
+        &self,
+        hub: url::Url,
+        request: ReadVehicleVisual,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<VehicleVisual, ErrorData> {
+        use base64::Engine as _;
+        let task = self
+            .observer_task(&hub_identity(context)?, request.run)
+            .await?;
+        let unavailable = || refused("the vehicle visual is unavailable");
+        let super::task::Admitted { nexus } =
+            serde_json::from_value(task.request).map_err(|_| unavailable())?;
+        let source = nexus
+            .visual_sources
+            .get(request.sha256.as_str())
+            .ok_or_else(unavailable)?;
+        let reader =
+            super::fetch::Reader::new(hub, context.client()?).map_err(|_| unavailable())?;
+        let bytes = source
+            .read(&reader, &request.sha256)
+            .await
+            .map_err(|_| unavailable())?;
+        Ok(VehicleVisual {
+            sha256: request.sha256,
+            glb_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        })
+    }
+
     pub(crate) async fn reroute(
         &self,
         request: RerouteVehicle,

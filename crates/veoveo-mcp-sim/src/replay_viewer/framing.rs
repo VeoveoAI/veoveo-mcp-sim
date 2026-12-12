@@ -148,6 +148,7 @@ mod tests {
                 translation_m: [-0.9, 0.2, 0.0],
                 rotation_xyzw: Quat::from_rotation_y(0.5).to_array(),
             },
+            visual: None,
         }];
         let layouts = [Layout {
             entity: "cart",
