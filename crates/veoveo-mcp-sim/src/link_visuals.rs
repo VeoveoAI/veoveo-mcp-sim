@@ -3,6 +3,7 @@ use crate::api::assembly::PartVisual;
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState, io::AssetSourceBuilder},
     camera::visibility::{RenderLayers, VisibilitySystems},
+    ecs::system::SystemParam,
     gltf::{GltfAssetLabel, GltfLoaderSettings, convert_coordinates::GltfConvertCoordinates},
     prelude::*,
     world_serialization::{InstanceId, WorldInstanceReady},
@@ -103,14 +104,19 @@ fn ready(event: On<WorldInstanceReady>, mut bindings: Query<&mut Binding>) {
     }
 }
 
+#[derive(SystemParam)]
+struct InstanceLayers<'w, 's> {
+    spawner: Option<Res<'w, WorldInstanceSpawner>>,
+    layers: Query<'w, 's, &'static RenderLayers>,
+    meshes: Query<'w, 's, (), With<Mesh3d>>,
+}
+
 fn show_available(
     mut status: ResMut<LinkVisualStatus>,
     assets: Res<AssetServer>,
     mut bindings: Query<(Entity, &mut Binding, Option<&WorldAssetRoot>)>,
     mut visibility: Query<&mut Visibility>,
-    spawner: Option<Res<WorldInstanceSpawner>>,
-    layers: Query<&RenderLayers>,
-    meshes: Query<(), With<Mesh3d>>,
+    instances: InstanceLayers,
     mut commands: Commands,
 ) {
     let mut next = LinkVisualStatus::default();
@@ -136,12 +142,12 @@ fn show_available(
             next.unavailable += 1;
             false
         };
-        if let (Some(instance), Some(spawner)) = (binding.instance, spawner.as_deref()) {
-            let desired = layers.get(binding.collider).ok();
+        if let (Some(instance), Some(spawner)) = (binding.instance, instances.spawner.as_deref()) {
+            let desired = instances.layers.get(binding.collider).ok();
             if binding.layers.as_ref() != desired {
                 for mesh in spawner
                     .iter_instance_entities(instance)
-                    .filter(|child| meshes.contains(*child))
+                    .filter(|child| instances.meshes.contains(*child))
                 {
                     if let Some(layer) = desired {
                         commands.entity(mesh).insert(layer.clone());
