@@ -914,6 +914,17 @@ pair. A client without WebGPU sees an explicit unavailable state. The same
 native TimelineTree and its independently authorized snapshot remain available
 if recording access is refused.
 
+Replay loads the authorized recording and the matched Wasm bundle concurrently.
+The page reports those loads and Bevy WebGPU startup separately. A delayed or
+backgrounded page can still open when Bevy finishes. The loading notice yields
+after Bevy prepares the scene's opaque draw pipelines and submits a window
+frame with the ground and a recorded vehicle mesh. The ECS playhead status
+alone does not dismiss the notice. A failed read, bundle or renderer has a
+stage-specific message. During startup and playback, replay reports Bevy's
+device and render failures without internal details and keeps Bevy's stop and
+exit behavior. Reloading retries replay through the same authorized read and
+never starts a Task.
+
 **Replay in Earth** is a separate geographic action using normal cross-App
 navigation. The pose recording action opens the authenticated Hub Artifact
 item root, where Artifact resolves its stored filename and checks the caller

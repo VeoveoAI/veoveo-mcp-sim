@@ -66,7 +66,7 @@ async function viewer() {
   return wasm;
 }
 
-function replayPanel(wasm, live = false, observer = false) {
+function replayPanel(wasm, live = false, observer = false, renderFailed) {
   const message = document.getElementById('load-state');
   const canvas = document.getElementById('view');
   const play = document.getElementById('play');
@@ -81,6 +81,8 @@ function replayPanel(wasm, live = false, observer = false) {
   const rows = new Map();
   const renderUi = () => {
     if (stopped) return;
+    const failure = renderFailed ? wasm.replay_render_failure() : null;
+    if (failure) return renderFailed(failure);
     const current = wasm.replay_status();
     if (current) {
       const status = JSON.parse(current);
@@ -129,40 +131,134 @@ function replayPanel(wasm, live = false, observer = false) {
   return { ready: () => ready, stop: () => { stopped = true; } };
 }
 
+const replayLoadMessages = {
+  inputs: 'Reading the authorized recording and loading the Bevy viewer…',
+  recording: 'Reading the authorized recording…',
+  bundle: 'Loading the Bevy WebAssembly viewer…',
+};
+
+class ReplayOpenFailure extends Error {
+  constructor(stage) {
+    super('Replay startup failed');
+    this.stage = stage;
+  }
+}
+
+export async function prepareReplay(loadRecording, loadBundle, notice) {
+  notice(replayLoadMessages.inputs);
+  let pending = 2;
+  const load = async (source, failure, remaining) => {
+    try {
+      const result = await source();
+      if (--pending === 1) notice(replayLoadMessages[remaining]);
+      return result;
+    } catch (error) {
+      pending = 0;
+      throw error instanceof ReplayOpenFailure ? error : new ReplayOpenFailure(failure);
+    }
+  };
+  return Promise.all([load(loadRecording, 'recording', 'bundle'), load(loadBundle, 'bundle', 'recording')]);
+}
+
+// Animation-frame delivery can pause in a hidden tab. A slow notice never ends this wait.
+export function waitForReplayFrame(frameReady, onReady, onFailure, schedule) {
+  let cancelled = false;
+  const poll = () => {
+    if (cancelled) return;
+    try {
+      if (frameReady()) onReady();
+      else schedule(poll);
+    } catch (error) { onFailure(error); }
+  };
+  schedule(poll);
+  return () => { cancelled = true; };
+}
+
 async function openReplay() {
   const message = document.getElementById('load-state');
+  const reload = document.getElementById('reload-replay');
   if (!navigator.gpu) {
     message.textContent = '3D replay requires WebGPU.';
     return;
   }
-  let panel;
-  let expired = false;
-  const timer = window.setTimeout(() => {
-    if (panel?.ready()) return;
-    expired = true;
-    panel?.stop();
-    message.textContent = 'The Bevy WebGPU viewer could not start.';
-  }, 45_000);
-
+  reload.onclick = () => window.location.reload();
+  window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
+  let failure = 'recording';
   try {
     const { recording, tick } = recordingRequest(window.location.href);
-    const response = await fetch(recording, {
-      credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) {
-      window.clearTimeout(timer);
-      message.textContent = 'This recording or tick is unavailable to the current caller.';
-      return;
-    }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const wasm = await viewer();
-    if (expired) return;
+    const [bytes, wasm] = await prepareReplay(async () => {
+      const response = await fetch(recording, {
+        credentials: 'same-origin', cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) throw new ReplayOpenFailure(liveAdmissionRefused(response) ? 'denied' : 'recording');
+      return new Uint8Array(await response.arrayBuffer());
+    }, viewer, text => { message.textContent = text; });
+    failure = 'renderer';
+    let slow = false;
+    let panel;
+    const startupNotice = () => {
+      message.textContent = document.hidden ? 'Return to this tab to see the Bevy view when it is ready.'
+        : slow ? 'Bevy WebGPU is still preparing its first frame…' : 'Starting Bevy WebGPU…';
+    };
+    startupNotice();
     wasm.start_replay(bytes, tick);
-    panel = replayPanel(wasm);
-  } catch {
-    window.clearTimeout(timer);
-    message.textContent = 'The Bevy WebGPU viewer could not open this recording.';
+    const stop = waitForReplayFrame(() => {
+      const failed = wasm.replay_render_failure();
+      if (failed) throw new ReplayOpenFailure(failed);
+      return wasm.replay_frame_ready();
+    }, () => {
+      finishLoading();
+      reload.hidden = true;
+      panel = replayPanel(wasm, false, false, fail);
+    }, error => fail(error instanceof ReplayOpenFailure ? error.stage : 'renderer'),
+    callback => window.requestAnimationFrame(callback));
+    const timer = window.setTimeout(() => {
+      slow = true;
+      reload.hidden = false;
+      startupNotice();
+    }, 15_000);
+    const runtimeError = event => {
+      if (!((event.error ?? event.reason) instanceof WebAssembly.RuntimeError)) return;
+      fail('renderer');
+    };
+    const finishLoading = () => {
+      stop();
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', startupNotice);
+    };
+    const cleanup = () => {
+      finishLoading();
+      panel?.stop();
+      window.removeEventListener('error', runtimeError);
+      window.removeEventListener('unhandledrejection', runtimeError);
+      window.removeEventListener('pagehide', cleanup);
+    };
+    const fail = stage => {
+      cleanup();
+      for (const id of ['camera', 'camera-help', 'vehicles', 'transport', 'view']) document.getElementById(id).hidden = true;
+      replayFailure(message, reload, stage);
+    };
+    document.addEventListener('visibilitychange', startupNotice);
+    window.addEventListener('error', runtimeError);
+    window.addEventListener('unhandledrejection', runtimeError);
+    window.addEventListener('pagehide', cleanup);
+  } catch (error) {
+    replayFailure(message, reload, error instanceof ReplayOpenFailure ? error.stage : failure);
   }
+}
+
+function replayFailure(message, reload, stage) {
+  message.hidden = false;
+  message.textContent = {
+    denied: 'This recording or tick is unavailable to the current caller.',
+    recording: 'The recording could not be read.',
+    bundle: 'The Bevy WebAssembly viewer could not load.',
+    pipeline: 'Bevy WebGPU could not prepare the replay scene.',
+    'device-lost': 'The WebGPU device was disconnected or reset.',
+    'out-of-memory': 'WebGPU ran out of memory while rendering this recording.',
+    validation: 'WebGPU refused a rendering operation for this recording.',
+  }[stage] ?? 'Bevy WebGPU could not render this recording.';
+  reload.hidden = false;
 }
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;

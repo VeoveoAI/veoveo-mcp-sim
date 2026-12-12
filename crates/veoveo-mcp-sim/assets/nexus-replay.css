@@ -135,6 +135,9 @@ h1 {
   border-radius: .45rem;
   text-align: center;
 }
+.message:not(:has(> :not([hidden]))) { display: none; }
+.message p { margin: 0; }
+.message button { margin-top: .6rem; }
 .camera {
   position: absolute;
   top: .8rem;

@@ -12,7 +12,19 @@ mod observe;
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use bevy::prelude::*;
+    use bevy::{
+        core_pipeline::core_3d::Opaque3d,
+        prelude::*,
+        render::{
+            Render, RenderApp, RenderSystems,
+            camera::ExtractedCamera,
+            error_handler::{ErrorType, RenderError, RenderErrorHandler, RenderErrorPolicy},
+            render_phase::ViewBinnedRenderPhases,
+            render_resource::{CachedPipelineState, PipelineCache},
+            view::{ExtractedView, RenderVisibleEntities, ViewTarget},
+        },
+        shader::ShaderCacheError,
+    };
     use std::{cell::RefCell, collections::VecDeque};
     use veoveo_mcp_sim::{
         api::replay::Replay,
@@ -32,6 +44,8 @@ mod browser {
     #[derive(Default)]
     struct Canvas {
         started: bool,
+        replay_frame_ready: bool,
+        replay_failure: Option<&'static str>,
         controls: VecDeque<Control>,
         status: Option<PlaybackStatus>,
         pending_status: Option<String>,
@@ -45,16 +59,110 @@ mod browser {
     pub fn start_replay(bytes: &[u8], tick: u32) -> Result<(), JsError> {
         let display = Display::recording(Replay::read(bytes)?, tick)?;
         begin_canvas()?;
-        App::new()
-            .add_plugins(DefaultPlugins.set(canvas_window()))
+        let mut app = App::new();
+        app.add_plugins(DefaultPlugins.set(canvas_window()))
             .insert_resource(display)
             .add_plugins(ReplayScene {
                 canvas_hud: false,
                 deferred_display: false,
             })
             .add_systems(Update, canvas_systems())
-            .run();
+            .add_systems(Last, stop_failed_pipeline)
+            .insert_resource(RenderErrorHandler(stop_failed_renderer));
+        app.sub_app_mut(RenderApp).add_systems(
+            Render,
+            observe_replay_frame
+                .after(RenderSystems::Render)
+                .before(RenderSystems::Cleanup),
+        );
+        app.run();
         Ok(())
+    }
+
+    #[wasm_bindgen]
+    pub fn replay_frame_ready() -> bool {
+        CANVAS.with_borrow(|canvas| canvas.replay_frame_ready)
+    }
+
+    #[wasm_bindgen]
+    pub fn replay_render_failure() -> Option<String> {
+        CANVAS.with_borrow(|canvas| canvas.replay_failure.map(str::to_owned))
+    }
+
+    fn stop_failed_renderer(
+        error: &RenderError,
+        main: &mut World,
+        _: &mut World,
+    ) -> RenderErrorPolicy {
+        let code = match error.ty {
+            ErrorType::DeviceLost => "device-lost",
+            ErrorType::OutOfMemory => "out-of-memory",
+            ErrorType::Validation => "validation",
+            _ => "renderer",
+        };
+        CANVAS.with_borrow_mut(|canvas| {
+            canvas.replay_failure.get_or_insert(code);
+        });
+        main.write_message(AppExit::error());
+        RenderErrorPolicy::StopRendering
+    }
+
+    fn stop_failed_pipeline(mut exit: MessageWriter<AppExit>) {
+        if CANVAS.with_borrow(|canvas| canvas.replay_failure == Some("pipeline")) {
+            exit.write(AppExit::error());
+        }
+    }
+
+    fn observe_replay_frame(
+        camera: Single<
+            (&ExtractedView, &ViewTarget, &RenderVisibleEntities),
+            With<ExtractedCamera>,
+        >,
+        phases: Res<ViewBinnedRenderPhases<Opaque3d>>,
+        pipelines: Res<PipelineCache>,
+    ) {
+        if CANVAS.with_borrow(|canvas| canvas.replay_frame_ready || canvas.replay_failure.is_some())
+        {
+            return;
+        }
+        let (view, target, visible) = camera.into_inner();
+        let Some(opaque) = phases.get(&view.retained_view_entity) else {
+            return;
+        };
+        let draws = opaque
+            .multidrawable_meshes
+            .keys()
+            .chain(opaque.batchable_meshes.keys().map(|(batch, _)| batch))
+            .chain(opaque.unbatchable_meshes.keys().map(|(batch, _)| batch));
+        let mut all_draws_ready = true;
+        for batch in draws {
+            match pipelines.get_render_pipeline_state(batch.pipeline) {
+                CachedPipelineState::Ok(_) => {}
+                CachedPipelineState::Err(
+                    ShaderCacheError::ProcessShaderError(_)
+                    | ShaderCacheError::CreateShaderModule(_),
+                ) => {
+                    CANVAS.with_borrow_mut(|canvas| canvas.replay_failure = Some("pipeline"));
+                    return;
+                }
+                _ => all_draws_ready = false,
+            }
+        }
+        let direct_draws = opaque.batchable_meshes.len() + opaque.unbatchable_meshes.len();
+        let has_course_and_vehicle = direct_draws >= 2
+            || (!opaque.multidrawable_meshes.is_empty()
+                && visible
+                    .get::<Mesh3d>()
+                    .is_some_and(|meshes| meshes.iter_visible().take(2).count() == 2));
+        // The window attachment is also acquired by the output blit. Wait for
+        // that pipeline as well as the opaque draws before announcing the frame.
+        if all_draws_ready
+            && has_course_and_vehicle
+            && pipelines.waiting_pipelines().next().is_none()
+            && target.needs_present()
+        {
+            CANVAS.with_borrow_mut(|canvas| canvas.replay_frame_ready = true);
+        }
     }
 
     pub(super) fn begin_canvas() -> Result<(), JsError> {
