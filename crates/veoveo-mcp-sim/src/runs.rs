@@ -946,6 +946,29 @@ pub(crate) async fn read_nexus_recording(
     .context("reading the retained recording timed out")?
 }
 
+/// Decode only a recording that matches the authorized report's run and final tick.
+pub(crate) fn parse_nexus_recording(
+    report: &RunInspection,
+    bytes: &[u8],
+) -> anyhow::Result<crate::api::replay::Replay> {
+    use anyhow::{Context as _, ensure};
+
+    ensure!(
+        report.document["backend"] == "nexus" && report.pose_recording.is_some(),
+        "the recording is unavailable"
+    );
+    let task = report.document["taskId"]
+        .as_str()
+        .context("missing run ID")?;
+    let replay = crate::api::replay::Replay::read(bytes)?;
+    ensure!(
+        replay.invocation == veoveo_types::TaskId::parse(task)?
+            && report.document["physical"]["mission"]["lastTick"] == replay.last_tick(),
+        "recording differs from the report"
+    );
+    Ok(replay)
+}
+
 /// Defaults in a saved report are established by its own admitted identity, never
 /// by the current release's authored default or by a current branch tip.
 pub(crate) fn recorded_scenario_path(document: &Value) -> Option<&str> {

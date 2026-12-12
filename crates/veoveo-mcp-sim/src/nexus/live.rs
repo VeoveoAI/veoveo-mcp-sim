@@ -617,14 +617,52 @@ impl LiveRoutes {
     pub(crate) async fn read(
         &self,
         run: TaskId,
+        http: reqwest::Client,
         context: &RequestContext<RoleServer>,
     ) -> Result<RunObservations, ErrorData> {
         let task = self.observer_task(&hub_identity(context)?, run).await?;
-        Ok(self.observations(&task))
+        Ok(self
+            .observations(&task, || {
+                Some(ArtifactClient::new(context.client().ok()?, http))
+            })
+            .await)
     }
 
-    pub(crate) fn observations(&self, task: &TaskSnapshot) -> RunObservations {
-        self.runs.observations(task.task_id, task.is_terminal())
+    pub(crate) async fn observations(
+        &self,
+        task: &TaskSnapshot,
+        artifacts: impl FnOnce() -> Option<ArtifactClient>,
+    ) -> RunObservations {
+        let run = task.task_id;
+        let stopped = task.is_terminal();
+        let view = self.runs.observations(run, stopped);
+        if !stopped {
+            return view;
+        }
+        let candidate = match retained_report(task) {
+            Some(id) => Some(id),
+            None => retention::receipt(&self.root.join(run.to_string()))
+                .await
+                .ok()
+                .flatten(),
+        };
+        let Some(candidate) = candidate else {
+            return view;
+        };
+        let Some(artifacts) = artifacts() else {
+            return view;
+        };
+        let Some(report) = readable_report(candidate, run, &artifacts).await else {
+            return view;
+        };
+        let Ok(bytes) = crate::runs::read_nexus_recording(&report, &artifacts).await else {
+            return view;
+        };
+        tokio::task::spawn_blocking(move || terminal_window(run, &report, &bytes))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(view)
     }
 
     pub(crate) async fn read_visual(
@@ -750,6 +788,65 @@ impl LiveRoutes {
         }
         self.runs.apply_move(request).await
     }
+}
+
+fn terminal_window(
+    run: TaskId,
+    report: &crate::api::RunInspection,
+    bytes: &[u8],
+) -> Option<RunObservations> {
+    let replay = crate::runs::parse_nexus_recording(report, bytes).ok()?;
+    if replay.invocation != run {
+        return None;
+    }
+    let last = replay.last_tick();
+    let first = last.saturating_sub(LIVE_WINDOW_FRAMES as u32 - 1);
+    let frames = (first..=last)
+        .map(|tick| replay.frame(tick).clone())
+        .collect();
+    let vehicles = replay
+        .vehicles
+        .iter()
+        .map(|vehicle| ObservedVehicle {
+            entity: vehicle.entity.clone(),
+            half_extents_m: vehicle.half_extents_m,
+            start_xz_m: vehicle.start_xz_m,
+            destination_xz_m: replay.destination(vehicle, last),
+            delivered_tick: replay
+                .deliveries
+                .iter()
+                .find(|delivery| delivery.entity == vehicle.entity)
+                .map(|delivery| delivery.tick),
+            parts: vehicle.parts.clone(),
+            delivery_link: vehicle.delivery_link.clone(),
+        })
+        .collect();
+    let routes = replay
+        .vehicles
+        .iter()
+        .map(|vehicle| ObservedRoute {
+            entity: vehicle.entity.clone(),
+            effective_tick: 0,
+            destination_xz_m: vehicle.destination_xz_m,
+        })
+        .chain(replay.reroutes.iter().map(|change| ObservedRoute {
+            entity: change.entity.clone(),
+            effective_tick: change.effective_tick,
+            destination_xz_m: change.destination_xz_m,
+        }))
+        .collect();
+    Some(RunObservations {
+        run,
+        frame: NEXUS_FRAME.to_owned(),
+        state: ObservationState::Stopped,
+        ticks_per_second: replay.ticks_per_second,
+        geographic_anchor: replay.geographic_anchor,
+        vehicles,
+        first_tick: Some(first),
+        last_tick: Some(last),
+        frames,
+        routes,
+    })
 }
 
 async fn readable_report(
@@ -950,5 +1047,102 @@ mod tests {
             );
         }
         assert_eq!(runs.window_ticks(run), Some((80, 199)));
+    }
+
+    #[test]
+    fn terminal_window_keeps_bound_measured_frames_delivery_and_fork_routes() {
+        use serde_json::json;
+
+        let run = TaskId::new();
+        let parent = TaskId::new();
+        let member = ArtifactId::new();
+        let last = 417_u32;
+        let frames = (0..=last)
+            .map(|tick| {
+                let x = f64::from(tick) / 60.;
+                let poses = [("west", 1.), ("east", -1.)].map(|(entity, z)| {
+                    json!({
+                        "entity":entity,"translationM":[x,0.3,z],
+                        "rotationXyzw":[0.0,0.0,0.0,1.0],"velocityMps":[0.0,0.0,0.0]
+                    })
+                });
+                json!({
+                    "tick":tick, "poses":poses,
+                    "partPoses":[{"translationM":[x,0.2,1.0],
+                        "rotationXyzw":[0.0,0.0,0.0,1.0]}]
+                })
+            })
+            .collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&json!({
+            "format": crate::api::replay::RECORDING_FORMAT,
+            "frame": NEXUS_FRAME,
+            "invocation": run, "ticksPerSecond": TICKS_PER_SECOND,
+            "geographicAnchor": {"latitude":59.0, "longitude":18.0, "ellipsoidHeightM":30.0},
+            "vehicles": [
+                {"entity":"west","halfExtentsM":[0.4,0.3,0.2],"startXzM":[0.0,1.0],
+                    "destinationXzM":[4.0,1.0],"deliveryLink":"front-wheel","parts":[{
+                        "link":"front-wheel",
+                        "geometry":{"cylinder":{"radiusM":0.2,"halfLengthM":0.1}},
+                        "colliderPose":{"translationM":[0.0,0.0,0.0],"rotationXyzw":[0.0,0.0,0.0,1.0]}
+                    }]},
+                {"entity":"east","halfExtentsM":[0.4,0.3,0.2],"startXzM":[0.0,-1.0],
+                    "destinationXzM":[4.0,-1.0]}
+            ],
+            "frames": frames,
+            "deliveries":[{"tick":last,"entity":"west","event":"delivery/west"}],
+            "routeAncestors":[{"run":parent,"throughTick":325}],
+            "reroutes":[
+                {"run":parent,"commandId":uuid::Uuid::new_v4(),"entity":"west",
+                    "destinationXzM":[5.0,1.0],"effectiveTick":313},
+                {"run":run,"commandId":uuid::Uuid::new_v4(),"entity":"west",
+                    "destinationXzM":[6.0,1.0],"effectiveTick":361}
+            ]
+        }))
+        .unwrap();
+        let mut report = crate::api::RunInspection {
+            report: ArtifactId::new(),
+            name: "fixture".into(),
+            created_at: String::new(),
+            sha256: crate::admission::digest(b"report"),
+            document: json!({"backend":"nexus","taskId":run,
+                "physical":{"mission":{"lastTick":last}},
+                "outputs":{"recording":{"artifact":member}}}),
+            replay_arguments: None,
+            pose_recording: Some(member),
+            review_uri: None,
+        };
+        let final_window = terminal_window(run, &report, &bytes).unwrap();
+        assert_eq!(final_window.state, ObservationState::Stopped);
+        assert!(final_window.valid_window(run));
+        assert_eq!(
+            (final_window.first_tick, final_window.last_tick),
+            (Some(298), Some(last))
+        );
+        assert_eq!(final_window.frames.len(), LIVE_WINDOW_FRAMES);
+        assert_eq!(final_window.frames.last().unwrap().part_poses.len(), 1);
+        assert_eq!(
+            final_window
+                .geographic_anchor
+                .as_ref()
+                .unwrap()
+                .ellipsoid_height_m,
+            30.
+        );
+        let west = &final_window.vehicles[0];
+        assert_eq!(west.entity, "west");
+        assert_eq!(west.delivered_tick, Some(last));
+        assert_eq!(final_window.vehicles[1].entity, "east");
+        assert_eq!(final_window.vehicles[1].delivered_tick, None);
+        assert_eq!(final_window.destination(west, 312), Some([4., 1.]));
+        assert_eq!(final_window.destination(west, 313), Some([5., 1.]));
+        assert_eq!(final_window.destination(west, 361), Some([6., 1.]));
+        assert_eq!(final_window.destination(west, last), Some([6., 1.]));
+
+        assert!(terminal_window(parent, &report, &bytes).is_none());
+        report.document["physical"]["mission"]["lastTick"] = json!(416);
+        assert!(terminal_window(run, &report, &bytes).is_none());
+        report.document["physical"]["mission"]["lastTick"] = json!(last);
+        report.pose_recording = None;
+        assert!(terminal_window(run, &report, &bytes).is_none());
     }
 }

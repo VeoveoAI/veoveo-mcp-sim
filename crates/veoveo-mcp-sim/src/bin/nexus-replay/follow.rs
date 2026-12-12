@@ -18,8 +18,7 @@ use veoveo_hub_sdk_cli::{
     hub::{HubAccess, HubAuthentication},
 };
 use veoveo_mcp_sim::api::live::{
-    LIVE_RESOURCE_META, LiveResource, NEXUS_FRAME, ObservationState, ReadObservations,
-    RunObservations,
+    LIVE_RESOURCE_META, LiveResource, ObservationState, ReadObservations, RunObservations,
 };
 use veoveo_mcp_sim::replay_viewer::Display;
 
@@ -142,22 +141,27 @@ async fn watch_run(
             break;
         };
         let observation = next?;
-        if !initialized && observation.state == ObservationState::Stopped {
-            anyhow::bail!("the simulation has already stopped; open its recording to replay");
-        }
-        if observation.frames.is_empty() && observation.state != ObservationState::Stopped {
-            continue;
-        }
-        if observation.state != ObservationState::Stopped
-            && (observation.frame != NEXUS_FRAME
-                || !(1..=4).contains(&observation.vehicles.len())
-                || !observation.part_frames_are_valid())
-        {
+        if !observation.valid_window(run) {
             anyhow::bail!("the live view has unsupported simulation observations");
         }
         let stopped = observation.state == ObservationState::Stopped;
+        if observation.frames.is_empty() {
+            if !stopped {
+                continue;
+            }
+            if !initialized {
+                anyhow::bail!("the stopped simulation has no readable observation window");
+            }
+        }
         if initialized {
-            *inbox.lock().expect("desktop observation inbox") = Some(observation);
+            let mut pending = inbox.lock().expect("desktop observation inbox");
+            if let Some(window) = &mut *pending {
+                if !window.update_window(observation) {
+                    anyhow::bail!("the live view changed its simulation observations");
+                }
+            } else {
+                *pending = Some(observation);
+            }
         } else {
             started
                 .send(Ok(observation))

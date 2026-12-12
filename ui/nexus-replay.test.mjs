@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 const script = await readFile(new URL('../crates/veoveo-mcp-sim/assets/nexus-replay.js', import.meta.url));
 const page = await readFile(new URL('../crates/veoveo-mcp-sim/assets/nexus-replay.html', import.meta.url), 'utf8');
-const { browserFailureText, liveAdmissionRefused, liveRequest, openExecution, prepareReplay, recordingRequest, selectedTick, vehicleInspection, waitForReplayFrame } = await import(`data:text/javascript;base64,${script.toString('base64')}`);
+const { browserFailureText, liveAdmissionRefused, liveRequest, openExecution, openObserver, prepareReplay, recordingRequest, selectedTick, vehicleInspection, waitForReplayFrame } = await import(`data:text/javascript;base64,${script.toString('base64')}`);
 
 test('preserves the exact selected tick including zero for the shared Bevy viewer', () => {
   assert.equal(selectedTick(new URLSearchParams()), 0);
@@ -32,6 +32,100 @@ test('a sign-in redirect or explicit refusal ends the observer instead of reconn
   for (const status of [302, 401, 403, 404]) assert.equal(liveAdmissionRefused({ status }), true);
   for (const status of [200, 429, 503]) assert.equal(liveAdmissionRefused({ status }), false);
 });
+
+function observerPage(t, responses) {
+  const run = '00000000-0000-0000-0000-000000000001';
+  const href = `https://sim.example/live/${run}/3d`;
+  const nodes = new Map();
+  const frame = [];
+  const newNode = () => ({
+    hidden: false, textContent: '', dataset: {}, children: [], value: '',
+    addEventListener() {}, setAttribute() {},
+    append(...children) { this.children.push(...children); },
+    replaceChildren() { this.children = []; },
+  });
+  const element = id => {
+    if (!nodes.has(id)) nodes.set(id, newNode());
+    return nodes.get(id);
+  };
+  const calls = [];
+  let refused = false;
+  let status;
+  const environment = {
+    location: {href},
+    navigator: {gpu: {}},
+    document: {getElementById: element, createElement: newNode, addEventListener() {}},
+    window: {
+      addEventListener() {},
+      requestAnimationFrame(callback) { frame.push(callback); },
+      setTimeout(callback) { queueMicrotask(callback); },
+    },
+    fetch: async (url, options) => {
+      if (calls.length > 0) frame.shift()?.();
+      const response = responses[calls.length];
+      calls.push([url.href, options.redirect]);
+      return !response || response === 403 ? {status: 403} : {ok: true, text: async () => response};
+    },
+  };
+  for (const [key, value] of Object.entries(environment)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, {configurable: true, value});
+    t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]);
+  }
+  const wasm = {
+    start_observer(id) { assert.equal(id, run); },
+    observer_update(mode) {
+      if (mode === 'invalid') throw Error('does not match the validated window');
+      if (mode === 'advancing' || mode === 'retained') {
+        const lastTick = mode === 'retained' ? 417 : 416;
+        status = {tick: lastTick, firstTick: 400, lastTick, playing: mode === 'advancing',
+          stopped: mode === 'retained', vehicles: [{entity: 'rover', deliveryTick: lastTick === 417 ? 417 : null}]};
+      }
+      return mode;
+    },
+    observer_refuse() { refused = true; },
+    replay_status: () => JSON.stringify(status),
+  };
+  return {element, open: () => openObserver(async () => wasm),
+    draw: () => frame.shift()?.(), calls: () => {
+      assert.ok(calls.every(([url, redirect]) => url === href + '/observations' && redirect === 'manual'));
+      return calls.length;
+    }, refused: () => refused};
+}
+
+test('a retained terminal first read waits for Bevy and shows its final delivery without polling again', async t => {
+  const app = observerPage(t, ['retained']);
+  await app.open();
+  assert.equal(app.calls(), 1);
+  assert.match(app.element('observer-status').textContent, /Showing recorded observations/);
+  assert.match(app.element('load-state').textContent, /Starting the Bevy WebGPU viewer/);
+  app.draw();
+  assert.equal(app.element('tick').value, 'Tick 417 / 417');
+  assert.equal(app.element('deliveries').children[0].textContent, 'rover · tick 417');
+  assert.equal(app.element('load-state').hidden, true);
+});
+
+test('an empty terminal read stops polling without claiming recorded observations', async t => {
+  const app = observerPage(t, ['stopped']);
+  await app.open();
+  assert.equal(app.calls(), 1);
+  assert.doesNotMatch(app.element('observer-status').textContent, /Showing recorded/);
+  assert.match(app.element('load-state').textContent, /No final observation window/);
+  assert.equal(app.element('deliveries').children.length, 0);
+});
+
+for (const refused of [403, 'invalid']) {
+  test(`an unusable live read clears the previously rendered window (${refused})`, async t => {
+    const app = observerPage(t, ['advancing', refused]);
+    await app.open();
+    assert.equal(app.calls(), 2);
+    assert.equal(app.refused(), true);
+    assert.equal(app.element('tick').value, '');
+    assert.equal(app.element('vehicles').children.length, 0);
+    assert.equal(app.element('view').hidden, true);
+    assert.match(app.element('load-state').textContent, /unavailable to the current caller/);
+  });
+}
 
 test('recording and Wasm load together and the remaining stage stays actionable after a long wait', async () => {
   for (const first of ['recording', 'bundle']) {

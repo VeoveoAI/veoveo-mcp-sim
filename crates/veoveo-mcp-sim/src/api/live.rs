@@ -3,6 +3,7 @@ use super::SimProvider;
 use super::assembly::{PartLayout, PartTransform};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use veoveo_hub_sdk::definition::Product;
 use veoveo_mcp_artifact::contract::ArtifactId;
 use veoveo_types::{ResourceProfile, ResourceProfileSpec, ResourceRouteError, ResourceUri, TaskId};
@@ -177,6 +178,14 @@ pub struct GeographicAnchor {
     pub ellipsoid_height_m: f64,
 }
 
+impl GeographicAnchor {
+    pub(super) fn valid(&self) -> bool {
+        (-90.0..=90.0).contains(&self.latitude)
+            && (-180.0..=180.0).contains(&self.longitude)
+            && (-11_000.0..=100_000_000.0).contains(&self.ellipsoid_height_m)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ObservationFrame {
@@ -194,6 +203,19 @@ pub struct PoseObservation {
     pub translation_m: [f32; 3],
     pub rotation_xyzw: [f32; 4],
     pub velocity_mps: [f32; 3],
+}
+
+impl PoseObservation {
+    pub(super) fn valid_for(&self, entity: &str) -> bool {
+        let norm: f32 = self.rotation_xyzw.iter().map(|part| part * part).sum();
+        self.entity == entity
+            && (0.999..=1.001).contains(&norm)
+            && self
+                .translation_m
+                .into_iter()
+                .chain(self.velocity_mps)
+                .all(f32::is_finite)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -243,6 +265,115 @@ pub struct RunObservations {
 }
 
 impl RunObservations {
+    /// Both advancing and retained windows must contain bounded measured poses.
+    pub fn valid_window(&self, run: TaskId) -> bool {
+        if self.run != run || self.frame != NEXUS_FRAME || self.ticks_per_second != TICKS_PER_SECOND
+        {
+            return false;
+        }
+        if self.frames.is_empty() {
+            return self.state != ObservationState::Advancing
+                && self.first_tick.is_none()
+                && self.last_tick.is_none()
+                && self.geographic_anchor.is_none()
+                && self.vehicles.is_empty()
+                && self.routes.is_empty();
+        }
+        let (Some(first), Some(last)) = (self.first_tick, self.last_tick) else {
+            return false;
+        };
+        let count = self.frames.len();
+        let mut names = BTreeSet::new();
+        self.state != ObservationState::Waiting
+            && (1..=LIVE_WINDOW_FRAMES).contains(&count)
+            && first.checked_add(count as u32 - 1) == Some(last)
+            && last <= super::replay::MAX_TICK
+            && self
+                .geographic_anchor
+                .as_ref()
+                .is_none_or(GeographicAnchor::valid)
+            && (1..=4).contains(&self.vehicles.len())
+            && self.vehicles.iter().all(|vehicle| {
+                super::replay::valid_entity(&vehicle.entity)
+                    && names.insert(vehicle.entity.as_str())
+                    && vehicle
+                        .half_extents_m
+                        .iter()
+                        .all(|v| v.is_finite() && *v > 0.0)
+                    && super::replay::valid_location(vehicle.start_xz_m)
+                    && super::replay::valid_location(vehicle.destination_xz_m)
+                    && vehicle
+                        .delivered_tick
+                        .is_none_or(|tick| (1..=last).contains(&tick))
+            })
+            && self.routes.len() <= self.vehicles.len() + 2 * REROUTES_PER_SOURCE
+            && self
+                .routes
+                .windows(2)
+                .all(|pair| pair[0].effective_tick <= pair[1].effective_tick)
+            && self.routes.iter().all(|route| {
+                names.contains(route.entity.as_str())
+                    && route.effective_tick <= last
+                    && super::replay::valid_location(route.destination_xz_m)
+            })
+            && self.part_frames_are_valid()
+            && self.frames.iter().enumerate().all(|(offset, sample)| {
+                sample.tick == first + offset as u32
+                    && sample.poses.len() == self.vehicles.len()
+                    && sample
+                        .poses
+                        .iter()
+                        .zip(&self.vehicles)
+                        .all(|(pose, vehicle)| pose.valid_for(&vehicle.entity))
+            })
+    }
+
+    /// Keep an admitted window through waiting and empty stopped responses.
+    pub fn update_window(&mut self, next: Self) -> bool {
+        if !next.valid_window(self.run) {
+            return false;
+        }
+        if next.frames.is_empty() {
+            if next.state == ObservationState::Stopped {
+                self.state = ObservationState::Stopped;
+            }
+            return true;
+        }
+        if self.state == ObservationState::Stopped && next.state != ObservationState::Stopped {
+            return false;
+        }
+        if self.frames.is_empty() {
+            *self = next;
+            return true;
+        }
+        let first = next.frames[0].tick;
+        if next.last_tick < self.last_tick
+            || next.geographic_anchor != self.geographic_anchor
+            || !next.same_part_layout(self)
+            || next
+                .vehicles
+                .iter()
+                .zip(&self.vehicles)
+                .any(|(next, previous)| {
+                    next.half_extents_m != previous.half_extents_m
+                        || next.start_xz_m != previous.start_xz_m
+                        || previous.delivered_tick.is_some()
+                            && next.delivered_tick != previous.delivered_tick
+                })
+            || self.frames.iter().any(|frame| {
+                frame
+                    .tick
+                    .checked_sub(first)
+                    .and_then(|index| next.frames.get(index as usize))
+                    .is_some_and(|next| next != frame)
+            })
+        {
+            return false;
+        }
+        *self = next;
+        true
+    }
+
     /// Validate the shape/tick table before a viewer assigns persistent part meshes.
     pub fn part_frames_are_valid(&self) -> bool {
         let part_count = self
@@ -359,6 +490,88 @@ pub struct AppliedReroute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_or_advancing_view_accepts_the_exact_terminal_window() {
+        let run = TaskId::new();
+        let waiting = RunObservations {
+            run,
+            frame: NEXUS_FRAME.to_owned(),
+            state: ObservationState::Waiting,
+            ticks_per_second: TICKS_PER_SECOND,
+            geographic_anchor: None,
+            vehicles: Vec::new(),
+            first_tick: None,
+            last_tick: None,
+            frames: Vec::new(),
+            routes: Vec::new(),
+        };
+        let mut stopped = waiting.clone();
+        stopped.state = ObservationState::Stopped;
+        let mut terminal = stopped.clone();
+        terminal.geographic_anchor = Some(GeographicAnchor {
+            latitude: 59.,
+            longitude: 18.,
+            ellipsoid_height_m: 30.,
+        });
+        terminal.vehicles = vec![ObservedVehicle {
+            entity: "rover".into(),
+            half_extents_m: [0.5; 3],
+            start_xz_m: [0., 1.],
+            destination_xz_m: [5., 1.],
+            delivered_tick: Some(417),
+            parts: Vec::new(),
+            delivery_link: None,
+        }];
+        terminal.first_tick = Some(416);
+        terminal.last_tick = Some(417);
+        terminal.frames = (416..=417)
+            .map(|tick| ObservationFrame {
+                tick,
+                poses: vec![PoseObservation {
+                    entity: "rover".into(),
+                    translation_m: [4.9, 0.5, 1.],
+                    rotation_xyzw: [0., 0., 0., 1.],
+                    velocity_mps: [0.; 3],
+                }],
+                part_poses: Vec::new(),
+            })
+            .collect();
+        let mut view = waiting;
+        assert!(view.update_window(terminal.clone()));
+        assert_eq!(view.last_tick, Some(417));
+
+        let mut advancing = terminal.clone();
+        advancing.state = ObservationState::Advancing;
+        advancing.last_tick = Some(416);
+        advancing.frames.pop();
+        advancing.vehicles[0].delivered_tick = None;
+        let mut view = advancing.clone();
+        let mut mismatch = terminal.clone();
+        mismatch.frames[0].poses[0].translation_m[0] = 4.;
+        assert!(!view.update_window(mismatch));
+        let mut other_anchor = terminal.clone();
+        other_anchor.geographic_anchor = None;
+        assert!(!view.update_window(other_anchor));
+        let mut other_layout = terminal.clone();
+        other_layout.vehicles[0].half_extents_m[0] = 1.;
+        assert!(!view.update_window(other_layout));
+        let mut malformed = terminal.clone();
+        malformed.frames[1].poses[0].rotation_xyzw = [0.; 4];
+        assert!(!view.update_window(malformed));
+        let mut foreign = terminal.clone();
+        foreign.run = TaskId::new();
+        assert!(!view.update_window(foreign));
+        assert_eq!(view.last_tick, Some(416));
+        assert_eq!(view.state, ObservationState::Advancing);
+
+        assert!(view.update_window(stopped));
+        assert_eq!(view.last_tick, Some(416));
+        assert!(view.update_window(terminal));
+        assert_eq!(view.vehicles[0].delivered_tick, Some(417));
+        assert_eq!(view.last_tick, Some(417));
+        assert!(!view.update_window(advancing));
+    }
 
     #[test]
     fn held_and_sought_ticks_keep_their_route_and_report_a_dropped_sample() {

@@ -198,7 +198,13 @@ private with no cache lifetime. A subscription signals when to read again.
 Reads and subscriptions require `sim.runs.read`, and route control requires
 `sim.runs.control`. Sim checks the native Task owner, data labels, profile and
 deployment on every operation. A different selected deployment cannot read or
-control the Task. Waiting and stopped Tasks have an empty live window.
+control the Task. Waiting Tasks have an empty window. After the Task stops,
+the same read can return up to the last 120 consecutive frames from its
+retained Nexus recording. Sim reads the Task's own report and recording with
+current caller authority, verifies their byte and run binding, and projects
+the recorded vehicle layout, geographic anchor, routes and delivery ticks.
+Active observation reads use only the live window. A stopped Task with no
+readable, matching recording returns an empty window.
 
 `reroute_vehicle` puts a command in a bounded run-owned inbox. The solver
 accepts a command before a fixed step and replies after observing that step
@@ -239,6 +245,11 @@ and the same Task owner, deployment and run type as
 attaching to the executor, opening its socket or loading modules. A temporary
 disconnect can rejoin the same run. A denied read clears the vehicle, route and
 tick data. A stopped run points to the ordinary Task view for its retained report.
+Live viewers accept measured terminal frames only when they match the run and
+its observed layout and do not move the window backwards. Following shows the
+latest measured tick and its deliveries. A hold or seek keeps its selected tick
+while it remains in the window. An empty stopped response ends follow without
+changing the last observed poses or confirming a final delivery.
 
 The desktop opens the caller's downloaded recording or follows the active run using the person's
 stored Hub SDK CLI sign-in. It looks in `VEOVEO_CLI_GRANT_DIRECTORY` when set

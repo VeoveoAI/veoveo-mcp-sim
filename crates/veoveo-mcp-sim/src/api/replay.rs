@@ -10,7 +10,7 @@ use veoveo_types::TaskId;
 
 pub const RECORDING_FORMAT: &str = "https://veoveo.ai/formats/simulation-recording";
 pub const MAX_RECORDING_BYTES: usize = 16 * 1024 * 1024;
-const MAX_TICK: u32 = 3600;
+pub(super) const MAX_TICK: u32 = 3600;
 pub(crate) const MAX_ROUTE_ANCESTORS: usize = 16;
 
 #[derive(Debug, thiserror::Error)]
@@ -142,10 +142,10 @@ impl Replay {
                 return Err(RecordingError::Contract);
             }
         }
-        if let Some(anchor) = &self.geographic_anchor
-            && (!(-90.0..=90.0).contains(&anchor.latitude)
-                || !(-180.0..=180.0).contains(&anchor.longitude)
-                || !(-11_000.0..=100_000_000.0).contains(&anchor.ellipsoid_height_m))
+        if self
+            .geographic_anchor
+            .as_ref()
+            .is_some_and(|anchor| !anchor.valid())
         {
             return Err(RecordingError::Contract);
         }
@@ -158,15 +158,7 @@ impl Replay {
                 return Err(RecordingError::Contract);
             }
             for (pose, vehicle) in frame.poses.iter().zip(&self.vehicles) {
-                let norm: f32 = pose.rotation_xyzw.iter().map(|part| part * part).sum();
-                if pose.entity != vehicle.entity
-                    || !(0.999..=1.001).contains(&norm)
-                    || !pose
-                        .translation_m
-                        .into_iter()
-                        .chain(pose.velocity_mps)
-                        .all(f32::is_finite)
-                {
+                if !pose.valid_for(&vehicle.entity) {
                     return Err(RecordingError::Contract);
                 }
             }
@@ -224,14 +216,14 @@ fn route_ancestry_is_valid(ancestors: &[RouteAncestor], current: TaskId, last_ti
             .all(|ancestor| ancestor.through_tick <= last_tick && runs.insert(ancestor.run))
 }
 
-fn valid_entity(value: &str) -> bool {
+pub(super) fn valid_entity(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-fn valid_location(value: [f32; 2]) -> bool {
+pub(super) fn valid_location(value: [f32; 2]) -> bool {
     value
         .into_iter()
         .all(|coordinate| (-100.0..=100.0).contains(&coordinate))

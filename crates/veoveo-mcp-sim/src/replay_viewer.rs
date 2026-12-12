@@ -146,23 +146,10 @@ impl Display {
             return;
         };
         live.unavailable |= unavailable;
-        let Some(update) = update.filter(|update| update.run == live.observation.run) else {
-            return;
-        };
-        if update.state == ObservationState::Stopped {
-            live.observation.state = ObservationState::Stopped;
-            if update.last_tick >= live.observation.last_tick
-                && live.observation.same_part_layout(&update)
-                && !update.frames.is_empty()
-            {
-                live.observation = update;
-            }
-        } else if update.last_tick >= live.observation.last_tick {
-            if live.observation.same_part_layout(&update) {
-                live.observation = update;
-            } else {
-                live.unavailable = true;
-            }
+        if !live.unavailable
+            && let Some(update) = update
+        {
+            live.unavailable = !live.observation.update_window(update);
         }
     }
 
@@ -792,7 +779,10 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{live::NEXUS_FRAME, replay::RECORDING_FORMAT};
+    use crate::api::{
+        live::{NEXUS_FRAME, ObservedVehicle, TICKS_PER_SECOND},
+        replay::RECORDING_FORMAT,
+    };
     use serde_json::json;
     use veoveo_types::TaskId;
 
@@ -859,5 +849,58 @@ mod tests {
         display.control(PlaybackControl::NextDelivery);
         assert_eq!(display.status().tick, 2);
         assert!(!display.status().playing);
+    }
+
+    #[test]
+    fn held_live_pose_survives_the_final_window_and_can_seek_to_its_delivery() {
+        let replay = recording();
+        let vehicle = &replay.vehicles[0];
+        let advance = RunObservations {
+            run: replay.invocation,
+            frame: NEXUS_FRAME.into(),
+            state: ObservationState::Advancing,
+            ticks_per_second: TICKS_PER_SECOND,
+            geographic_anchor: None,
+            vehicles: vec![ObservedVehicle {
+                entity: vehicle.entity.clone(),
+                half_extents_m: vehicle.half_extents_m,
+                start_xz_m: vehicle.start_xz_m,
+                destination_xz_m: replay.destination(vehicle, 1),
+                delivered_tick: None,
+                parts: vehicle.parts.clone(),
+                delivery_link: vehicle.delivery_link.clone(),
+            }],
+            first_tick: Some(1),
+            last_tick: Some(1),
+            frames: vec![replay.frame(1).clone()],
+            routes: Vec::new(),
+        };
+        let mut display = Display::live(advance.clone());
+        display.control(PlaybackControl::Seek(1));
+        let mut tail = advance;
+        tail.state = ObservationState::Stopped;
+        tail.last_tick = Some(2);
+        tail.frames.push(replay.frame(2).clone());
+        tail.vehicles[0].delivered_tick = Some(2);
+        display.observe(Some(tail.clone()), false);
+        let status = display.status();
+        assert_eq!((status.tick, status.last_tick), (1, 2));
+        assert!(status.stopped);
+        assert!(!status.playing);
+        assert_eq!(status.vehicles[0].delivery_tick, Some(2));
+        assert_eq!(
+            RenderPose::Link(0)
+                .transform(display.frame())
+                .unwrap()
+                .translation
+                .x,
+            1.
+        );
+        display.control(PlaybackControl::Seek(2));
+        assert_eq!(display.frame(), replay.frame(2));
+
+        display.observe(None, true);
+        display.observe(Some(tail), false);
+        assert!(matches!(&display.source, Source::Live(live) if live.unavailable));
     }
 }

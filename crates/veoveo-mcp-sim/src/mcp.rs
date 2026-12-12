@@ -208,7 +208,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
         .template::<crate::api::live::ReadObservations, _, _>(
             veoveo_hub_sdk::hosting::ResourceBuilder::new("Current simulation observations")
                 .reader(|domain: SimMcp, request: crate::api::live::ReadObservations, context| async move {
-                    domain.live()?.read(request.run, &context).await
+                    domain.live()?.read(request.run, domain.http.clone(), &context).await
                 })
                 .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
                 .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),

@@ -365,7 +365,7 @@ export function liveAdmissionRefused(response) {
     || [401, 403, 404].includes(response.status);
 }
 
-async function openObserver() {
+export async function openObserver(loadViewer = viewer) {
   const message = document.getElementById('load-state');
   const status = document.getElementById('observer-status');
   const canvas = document.getElementById('view');
@@ -381,10 +381,11 @@ async function openObserver() {
   window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
   let panel;
   let wasm;
+  let sampled = false;
   const refused = () => {
     wasm?.observer_refuse();
     panel?.stop();
-    for (const id of ['view', 'camera', 'camera-help', 'vehicles', 'transport']) {
+    for (const id of ['view', 'camera', 'camera-help', 'vehicles', 'vehicle-appearance', 'transport']) {
       document.getElementById(id).hidden = true;
     }
     document.getElementById('vehicles').replaceChildren();
@@ -397,7 +398,7 @@ async function openObserver() {
   try {
     const { run, observations } = liveRequest(location.href);
     canvas.setAttribute('aria-label', 'Live 3D simulation');
-    wasm = await viewer();
+    wasm = await loadViewer();
     if (lifetime.signal.aborted) return;
     wasm.start_observer(run);
     panel = replayPanel(wasm, true, true);
@@ -406,7 +407,7 @@ async function openObserver() {
       try {
         const response = await fetch(observations, {
           credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
-          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]),
+          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(65_000)]),
         });
         if (lifetime.signal.aborted) return;
         if (liveAdmissionRefused(response)) return refused();
@@ -419,14 +420,17 @@ async function openObserver() {
         continue;
       }
       if (lifetime.signal.aborted) return;
-      const value = JSON.parse(input);
-      wasm.observer_update(input);
-      if (value.state === 'stopped') {
-        status.textContent = 'This run stopped. Open its Task to see the retained report.';
-        message.hidden = true;
+      const state = wasm.observer_update(input);
+      if (state === 'retained' || state === 'stopped') {
+        status.textContent = state === 'retained'
+          ? 'This run stopped. Showing recorded observations. Open its Task to see the report.'
+          : 'This run stopped. Open its Task to check for a report.';
+        if (!sampled && state === 'stopped') message.textContent = 'No final observation window is available.';
+        else if (!panel.ready()) message.textContent = 'Starting the Bevy WebGPU viewer…';
         return;
       }
-      status.textContent = value.state === 'advancing' ? 'Live observations · read only'
+      sampled ||= state === 'advancing';
+      status.textContent = state === 'advancing' ? 'Live observations · read only'
         : panel.ready() ? 'Waiting for another observation…' : 'Waiting for the run to begin…';
       await delay(250);
     }

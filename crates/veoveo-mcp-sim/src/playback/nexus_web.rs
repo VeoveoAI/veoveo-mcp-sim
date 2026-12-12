@@ -1,6 +1,6 @@
 //! Authenticated local-metre replay of one report's verified recording member.
 use super::{Service, client, refused};
-use crate::api::{RunInspection, live::ReadVehicleVisual, replay::Replay};
+use crate::api::{RunInspection, live::ReadVehicleVisual};
 use anyhow::{Context as _, Result, ensure};
 use axum::{
     Extension, Router,
@@ -209,14 +209,9 @@ fn require_member(report: &RunInspection) -> Result<()> {
 }
 
 fn validate_replay(report: &RunInspection, bytes: &[u8], tick: u32) -> Result<()> {
-    let replay = Replay::read(bytes)?;
-    let task = report.document["taskId"]
-        .as_str()
-        .context("missing run ID")?;
+    let replay = crate::runs::parse_nexus_recording(report, bytes)?;
     ensure!(
-        replay.invocation == TaskId::parse(task)?
-            && report.document["physical"]["mission"]["lastTick"] == replay.last_tick()
-            && tick <= replay.last_tick(),
+        tick <= replay.last_tick(),
         "recording differs from the report or requested tick"
     );
     Ok(())
@@ -308,6 +303,8 @@ async fn live_observations(
     State(service): State<Service>,
     Path(id): Path<String>,
     Extension(identity): Extension<HubInternalIdentity>,
+    Extension(bearer): Extension<ForwardedBearer>,
+    Extension(calls): Extension<ServerCalls>,
 ) -> Response {
     let Ok(run) = TaskId::parse(&id) else {
         return refused();
@@ -315,10 +312,13 @@ async fn live_observations(
     let Ok(task) = service.live.observer_task(&identity, run).await else {
         return refused();
     };
-    private_bytes(
-        "application/json",
-        axum::Json(service.live.observations(&task)),
-    )
+    let view = service
+        .live
+        .observations(&task, || {
+            client(&calls, &identity, &bearer, &service.http).ok()
+        })
+        .await;
+    private_bytes("application/json", axum::Json(view))
 }
 
 fn task_url(mut hub: url::Url, run: TaskId) -> url::Url {
