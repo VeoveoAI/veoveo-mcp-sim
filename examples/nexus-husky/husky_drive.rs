@@ -1,7 +1,7 @@
 //! Local four-wheel skid-steer controller for the measured delivery route.
 #![no_std]
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[used]
 #[unsafe(link_section = "ai.veoveo.vehicle")]
@@ -14,8 +14,10 @@ static OBSERVED: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static TARGETS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 static STEERING: AtomicU32 = AtomicU32::new(2.5_f32.to_bits());
 static POWER: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+static PIVOTING: AtomicBool = AtomicBool::new(false);
 const WHEEL_RADIUS_M: f32 = 0.1651;
 const HALF_TRACK_M: f32 = 0.2775;
+const STOP_DISTANCE_M: f32 = 0.38;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
@@ -61,20 +63,31 @@ pub extern "C" fn vehicle_set_observation(slot: i32, value: f32) -> i32 {
 pub extern "C" fn vehicle_step(_tick: i32, _dt_s: f32) -> i32 {
     let [distance, cruise, heading] =
         core::array::from_fn(|slot| f32::from_bits(OBSERVED[slot].load(Ordering::Relaxed)));
-    let (forward, yaw) = if distance > 0.38 {
-        let speed = ((distance - 0.32) * 1.8).clamp(0.0, cruise);
-        let heading_scale = (1.0 - heading.abs() / 1.5).clamp(0.05, 1.0);
-        let yaw = (vehicle_property(1) * heading).clamp(-2.5, 2.5);
-        (speed * heading_scale, yaw)
-    } else {
+    let power = vehicle_property(2);
+    let pivoting = distance > STOP_DISTANCE_M
+        && power > 0.0
+        && (heading.abs() > 1.05 || (PIVOTING.load(Ordering::Relaxed) && heading.abs() > 0.45));
+    PIVOTING.store(pivoting, Ordering::Relaxed);
+
+    let (forward, offset) = if distance <= STOP_DISTANCE_M || power == 0.0 {
         (0.0, 0.0)
+    } else if pivoting {
+        // Oppose both pairs for a decisive turn before resuming the approach.
+        (0.0, 7.0_f32.copysign(heading))
+    } else {
+        let speed = ((distance - 0.32) * 1.8).clamp(0.0, cruise);
+        let forward = speed / WHEEL_RADIUS_M;
+        let turn = vehicle_property(1) * heading * HALF_TRACK_M / WHEEL_RADIUS_M;
+        // Keep both sides rolling forward during a course correction. The
+        // loaded four-wheel chassis can scrub in place when one side stops.
+        let limit = forward * 0.48;
+        (forward, turn.clamp(-limit, limit))
     };
-    let offset = yaw * HALF_TRACK_M;
-    for (velocity, target) in [forward - offset, forward + offset]
+    for (rate, target) in [forward - offset, forward + offset]
         .into_iter()
         .zip(&TARGETS)
     {
-        let speed = (velocity / WHEEL_RADIUS_M).clamp(-15.0, 15.0) * vehicle_property(2);
+        let speed = rate.clamp(-15.0, 15.0) * power;
         target.store(speed.to_bits(), Ordering::Relaxed);
     }
     1
