@@ -30,7 +30,10 @@ chassis and wheel colliders and sets its own bounded motor speed and effort.
 The chassis visual combines the manufacturer's chassis, deck, bumpers,
 side rail, sensor arch and Hokuyo meshes. The separate wheel mesh retains
 the manufacturer's tread and hub geometry. The conversion assigns material
-regions and preserves the meshes' metre-scale link-local positions.
+regions and preserves the meshes' metre-scale link-local positions. The
+optional 300 mm arch and front Hokuyo use separate mounts on the standard
+top plate. Conversion checks that the Hokuyo bracket meets the plate at
+its actual footprint.
 
 The four wheel cylinders use a 0.1778 m radius to approximate the rigid
 tire’s outer tread envelope. Measuring a pneumatic tire’s effective

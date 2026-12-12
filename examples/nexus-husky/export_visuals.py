@@ -5,6 +5,7 @@ import sys
 
 import bpy
 from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 result, sensor = map(Path, sys.argv[sys.argv.index("--") + 1:])
 intermediate = result / "work"
@@ -21,20 +22,25 @@ def material(name, rgb, metallic=0.0, roughness=0.65):
     return item
 
 
-def geometry(path, offset=(0, 0, 0), yaw=0.0):
+def origin(xyz=(0, 0, 0), yaw=0.0):
+    return Matrix.Translation(Vector(xyz)) @ Matrix.Rotation(yaw, 4, "Z")
+
+
+def geometry(path, placement=None):
+    if placement is None:
+        placement = origin()
     previous = set(bpy.data.objects)
     if path.suffix == ".stl":
         bpy.ops.wm.stl_import(filepath=str(path))
     else:
         bpy.ops.import_scene.gltf(filepath=str(path))
     added = set(bpy.data.objects) - previous
-    rigid = Matrix.Translation(Vector(offset)) @ Matrix.Rotation(yaw, 4, "Z")
     parts = sorted([obj for obj in added if obj.type == "MESH"], key=lambda obj: obj.name)
     if not parts:
         raise ValueError(f"manufacturer mesh has no geometry: {path.name}")
     bpy.context.view_layer.update()
     for mesh in parts:
-        placed = rigid @ mesh.matrix_world
+        placed = placement @ mesh.matrix_world
         mesh.data = mesh.data.copy()
         mesh.parent = None
         mesh.matrix_world = Matrix.Identity(4)
@@ -50,6 +56,36 @@ def aabb(parts):
     minimum = [min(p[axis] for p in points) for axis in range(3)]
     maximum = [max(p[axis] for p in points) for axis in range(3)]
     return [max_v-min_v for min_v,max_v in zip(minimum, maximum)]
+
+
+def check_deck_mount(plate_parts, bracket_parts):
+    # The pinned STL origin is the bracket's sole. Test the actual lowest
+    # footprint against the deck triangles at those same horizontal points.
+    plate = []
+    top = max(vertex.co.z for part in plate_parts for vertex in part.data.vertices)
+    for part in plate_parts:
+        plate.append(BVHTree.FromPolygons(
+            [vertex.co.copy() for vertex in part.data.vertices],
+            [tuple(face.vertices) for face in part.data.polygons],
+        ))
+    supports = [vertex.co for part in bracket_parts for vertex in part.data.vertices]
+    bottom = min(point.z for point in supports)
+    foot = {(point.x, point.y) for point in supports if point.z - bottom <= 0.00025}
+    if len(foot) < 3:
+        raise ValueError("Hokuyo bracket has no measurable mounting footprint")
+    gaps = []
+    for x, y in sorted(foot):
+        hits = [
+            surface.ray_cast(Vector((x, y, top + 0.01)), Vector((0, 0, -1)))[0]
+            for surface in plate
+        ]
+        heights = [hit.z for hit in hits if hit is not None]
+        if not heights:
+            raise ValueError("Hokuyo bracket footprint falls outside the top plate")
+        gaps.append(bottom - max(heights))
+    if max(map(abs, gaps)) > 0.0005:
+        raise ValueError(f"Hokuyo bracket does not meet the deck: {min(gaps):.6f} to {max(gaps):.6f} m")
+    return {"footSamples": len(gaps), "deckGapRangeM": [min(gaps), max(gaps)]}
 
 
 def export(name, parts):
@@ -73,23 +109,33 @@ rails = material("Dark anodized mounting rails", (0.09, 0.112, 0.129), 0.58, 0.4
 bumpers = material("Black rubber bumpers", (0.027, 0.035, 0.042))
 arch = material("Anodized sensor arch", (0.24, 0.28, 0.32), 0.65, 0.44)
 sensor_material = material("Hokuyo dark sensor housing", (0.033, 0.041, 0.047), 0.25, 0.38)
+# Default deck and front UST10 origins from the pinned decorations and
+# Husky Xacros. The selected 300 mm arch has a separate fixed mount.
+base_from_top_plate = origin((0.0812, 0, 0.245))
+base_from_arch_mount = base_from_top_plate @ origin((0, 0, 0.300))
+base_from_front_laser_mount = base_from_top_plate @ origin((0.2206, 0, 0.00635))
 body = []
-for name, offset, yaw, coating in [
-    ("base_link", (0, 0, 0), 0, dark),
-    ("top_chassis", (0, 0, 0), 0, yellow),
-    ("top_plate", (0.0812, 0, 0.245), 0, deck),
-    ("user_rail", (0.272, 0, 0.245), 0, rails),
-    ("bumper", (0.48, 0, 0.091), 0, bumpers),
-    ("bumper", (-0.48, 0, 0.091), math.pi, bumpers),
-    ("300_mm_sensor_arch", (0.0812, 0, 0.545), 0, arch),
+plate_parts = []
+for name, placement, coating in [
+    ("base_link", origin(), dark),
+    ("top_chassis", origin(), yellow),
+    ("top_plate", base_from_top_plate, deck),
+    ("user_rail", origin((0.272, 0, 0.245)), rails),
+    ("bumper", origin((0.48, 0, 0.091)), bumpers),
+    ("bumper", origin((-0.48, 0, 0.091), math.pi), bumpers),
+    ("300_mm_sensor_arch", base_from_arch_mount, arch),
 ]:
-    parts = geometry(intermediate / (name + ".glb"), offset, yaw)
+    parts = geometry(intermediate / (name + ".glb"), placement)
+    if name == "top_plate":
+        plate_parts = parts
     for part in parts:
         part.data.materials.append(coating)
         for face in part.data.polygons:
             face.material_index = 0
     body.extend(parts)
-for part in geometry(sensor, (0.3018, 0, 0.55135)):
+bracket_parts = geometry(sensor, base_from_front_laser_mount)
+mount_check = check_deck_mount(plate_parts, bracket_parts)
+for part in bracket_parts:
     part.data.materials.append(sensor_material)
     for face in part.data.polygons:
         face.material_index = 0
@@ -123,4 +169,5 @@ for part in wheel:
 if not all(counts):
     raise ValueError(f"Husky wheel regions are not separately represented: {counts}")
 export("wheel.glb", wheel)
-print({"bodySizeM": body_size, "wheelSizeM": wheel_size, "wheelFaceMaterials": counts})
+print({"bodySizeM": body_size, "hokuyoMount": mount_check,
+       "wheelSizeM": wheel_size, "wheelFaceMaterials": counts})
