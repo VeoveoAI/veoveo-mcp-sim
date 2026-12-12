@@ -189,6 +189,13 @@ h1 {
   font-size: .78rem;
   margin: 0;
 }
+.vehicle-focus {
+  padding: .25rem .48rem;
+}
+.vehicle-focus[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
 .vehicles dt[data-color="0"] {
   color: #67e2cd;
 }

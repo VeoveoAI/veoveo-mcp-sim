@@ -99,6 +99,9 @@ receipt. Some native points have no matching physical tick. Use the
 as the caller. Add `?tick=<verified-tick>` only for a point with a measured
 tick. Omit it to open at the start.
 
+Use **Focus** in a vehicle row to follow that vehicle with the 3D camera.
+You can orbit and zoom around it. **Reset view** returns to the full course.
+
 Use **Replay in Earth** for a geographically anchored recording on a paired
 Earth deployment. Through MCP, call `earth__open_simulation` with `{"run":"…"}`
 for live viewing or `{"recording":"…","tick":0}` for a retained recording held

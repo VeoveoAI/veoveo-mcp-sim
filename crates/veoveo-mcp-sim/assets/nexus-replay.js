@@ -141,7 +141,7 @@ export function vehicleInspection(wasm, doc) {
   };
 }
 
-function replayPanel(wasm, live = false, observer = false, renderFailed) {
+export function replayPanel(wasm, live = false, observer = false, renderFailed) {
   const message = document.getElementById('load-state');
   const canvas = document.getElementById('view');
   const play = document.getElementById('play');
@@ -178,8 +178,20 @@ function replayPanel(wasm, live = false, observer = false, renderFailed) {
           term.textContent = vehicle.entity;
           term.dataset.color = String(index);
           row.append(term, value);
+          const action = document.createElement('dd');
+          const focus = document.createElement('button');
+          focus.type = 'button';
+          focus.className = 'vehicle-focus';
+          focus.textContent = 'Focus';
+          focus.setAttribute('aria-label', `Focus ${vehicle.entity}`);
+          focus.setAttribute('aria-pressed', 'false');
+          focus.addEventListener('click', () => {
+            if (!stopped) wasm.replay_focus_vehicle(vehicle.entity);
+          });
+          action.append(focus);
+          row.append(action);
           vehicles.append(row);
-          rows.set(vehicle.entity, { value });
+          rows.set(vehicle.entity, { value, focus });
         }
         if (!live && !status.vehicles.some(vehicle => vehicle.deliveryTick != null)) deliveries.textContent = 'No deliveries recorded.';
       }
@@ -204,11 +216,13 @@ function replayPanel(wasm, live = false, observer = false, renderFailed) {
           row.jump.addEventListener('click', () => control('seek', vehicle.deliveryTick));
           deliveries.append(row.jump);
         }
-        const { value, jump } = row;
+        const { value, jump, focus } = row;
         const delivered = vehicle.deliveryTick != null && vehicle.deliveryTick <= status.tick;
         value.textContent = delivered ? `Delivered at ${vehicle.deliveryTick}`
           : status.stopped && status.tick === status.lastTick ? (observer ? 'No delivery observed' : 'No delivery') : 'En route';
         if (jump) jump.setAttribute('aria-current', String(vehicle.deliveryTick === status.tick));
+        const pressed = String(status.focusedVehicle === vehicle.entity);
+        if (focus.getAttribute('aria-pressed') !== pressed) focus.setAttribute('aria-pressed', pressed);
       }
       inspection?.update(status);
     } else {
@@ -217,7 +231,17 @@ function replayPanel(wasm, live = false, observer = false, renderFailed) {
     window.requestAnimationFrame(renderUi);
   };
   window.requestAnimationFrame(renderUi);
-  return { ready: () => ready, stop: () => { stopped = true; inspection?.stop(); } };
+  return {
+    ready: () => ready,
+    stop() {
+      stopped = true;
+      inspection?.stop();
+      for (const { focus } of rows.values()) {
+        focus.disabled = true;
+        focus.setAttribute('aria-pressed', 'false');
+      }
+    },
+  };
 }
 
 const replayLoadMessages = {

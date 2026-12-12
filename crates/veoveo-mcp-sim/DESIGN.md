@@ -1033,6 +1033,19 @@ pair. A client without WebGPU sees an explicit unavailable state. The same
 native TimelineTree and its independently authorized snapshot remain available
 if recording access is refused.
 
+The browser replay, live observer and executor start with the full course in view.
+Each vehicle row has a **Focus** toggle named for that vehicle. The camera
+uses the selected vehicle's measured chassis or link poses and collider
+offsets to frame only that vehicle from an oblique angle. It includes the
+instantiated visual mesh bounds once the visual is ready, without scanning
+its vertices. Cylindrical envelopes keep wheel bounds stable under spin.
+Focus tracks the displayed sample when the clock advances or seeks and fits
+the current viewport.
+Orbit and zoom operate around the focused vehicle. Toggling focus off or
+choosing **Reset view** restores the full course. The Bevy scene owns the
+selection, and the browser reflects it on the selected button. Losing read
+access clears the selection with the underlying scene.
+
 Replay loads the authorized recording and the matched Wasm bundle concurrently.
 The page reports those loads and Bevy WebGPU startup separately. A delayed or
 backgrounded page can still open when Bevy finishes. The loading notice yields

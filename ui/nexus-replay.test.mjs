@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 const script = await readFile(new URL('../crates/veoveo-mcp-sim/assets/nexus-replay.js', import.meta.url));
 const page = await readFile(new URL('../crates/veoveo-mcp-sim/assets/nexus-replay.html', import.meta.url), 'utf8');
-const { browserFailureText, liveAdmissionRefused, liveRequest, openExecution, openObserver, prepareReplay, recordingRequest, selectedTick, vehicleInspection, waitForReplayFrame } = await import(`data:text/javascript;base64,${script.toString('base64')}`);
+const { browserFailureText, liveAdmissionRefused, liveRequest, openExecution, openObserver, prepareReplay, recordingRequest, replayPanel, selectedTick, vehicleInspection, waitForReplayFrame } = await import(`data:text/javascript;base64,${script.toString('base64')}`);
 
 test('preserves the exact selected tick including zero for the shared Bevy viewer', () => {
   assert.equal(selectedTick(new URLSearchParams()), 0);
@@ -38,17 +38,28 @@ function observerPage(t, responses) {
   const href = `https://sim.example/live/${run}/3d`;
   const nodes = new Map();
   const frame = [];
-  const newNode = () => ({
-    hidden: false, textContent: '', dataset: {}, children: [], value: '',
-    addEventListener() {}, setAttribute() {},
-    append(...children) { this.children.push(...children); },
-    replaceChildren() { this.children = []; },
-  });
+  const created = [];
+  const newNode = () => {
+    const events = new Map();
+    const attributes = new Map();
+    const node = {
+      hidden: false, textContent: '', dataset: {}, children: [], value: '',
+      addEventListener(name, fn) { events.set(name, fn); },
+      click() { events.get('click')?.(); },
+      setAttribute(name, value) { attributes.set(name, value); },
+      getAttribute(name) { return attributes.get(name); },
+      append(...children) { this.children.push(...children); },
+      replaceChildren() { this.children = []; },
+    };
+    created.push(node);
+    return node;
+  };
   const element = id => {
     if (!nodes.has(id)) nodes.set(id, newNode());
     return nodes.get(id);
   };
   const calls = [];
+  const cameraCommands = [];
   let refused = false;
   let status;
   const environment = {
@@ -85,8 +96,14 @@ function observerPage(t, responses) {
     },
     observer_refuse() { refused = true; },
     replay_status: () => JSON.stringify(status),
+    replay_inspection_parts: () => '[]',
+    replay_focus_vehicle: entity => cameraCommands.push(['focus', entity]),
+    replay_reset_camera: () => cameraCommands.push(['reset']),
   };
   return {element, open: () => openObserver(async () => wasm),
+    panel: (live, observer) => replayPanel(wasm, live, observer),
+    render: next => { status = next; frame.shift()?.(); },
+    cameraCommands, focusButtons: () => created.filter(node => node.className === 'vehicle-focus'),
     draw: () => frame.shift()?.(), calls: () => {
       assert.ok(calls.every(([url, redirect]) => url === href + '/observations' && redirect === 'manual'));
       return calls.length;
@@ -124,6 +141,54 @@ for (const refused of [403, 'invalid']) {
     assert.equal(app.element('vehicles').children.length, 0);
     assert.equal(app.element('view').hidden, true);
     assert.match(app.element('load-state').textContent, /unavailable to the current caller/);
+    const [oldFocus] = app.focusButtons();
+    assert.equal(oldFocus.disabled, true);
+    assert.equal(oldFocus.getAttribute('aria-pressed'), 'false');
+    oldFocus.click();
+    assert.deepEqual(app.cameraCommands, []);
+  });
+}
+
+for (const [mode, live, observer] of [
+  ['recording', false, false],
+  ['independent observer', true, true],
+  ['browser executor', true, false],
+]) {
+  test(`vehicle focus in the ${mode} reflects Bevy selection and resets to the course`, t => {
+    const page = observerPage(t, []);
+    const panel = page.panel(live, observer);
+    const status = {
+      tick: 20, firstTick: 0, lastTick: 20, playing: live, stopped: false,
+      vehicles: [{entity:'rover-east'}, {entity:'rover-west'}],
+      focusedVehicle: null,
+    };
+    page.render(status);
+    const [east, west] = page.focusButtons();
+    assert.equal(east.getAttribute('aria-label'), 'Focus rover-east');
+    assert.equal(west.getAttribute('aria-label'), 'Focus rover-west');
+    assert.equal(west.getAttribute('aria-pressed'), 'false');
+
+    west.click();
+    assert.deepEqual(page.cameraCommands, [['focus', 'rover-west']]);
+    assert.equal(west.getAttribute('aria-pressed'), 'false');
+    page.render({...status, focusedVehicle:'rover-west'});
+    assert.equal(west.getAttribute('aria-pressed'), 'true');
+    assert.equal(east.getAttribute('aria-pressed'), 'false');
+
+    page.render({...status, tick:19, focusedVehicle:'rover-west'});
+    assert.equal(west.getAttribute('aria-pressed'), 'true');
+    page.element('reset').click();
+    assert.deepEqual(page.cameraCommands.at(-1), ['reset']);
+    page.render(status);
+    assert.equal(west.getAttribute('aria-pressed'), 'false');
+
+    east.click();
+    page.render({...status, focusedVehicle:'rover-east'});
+    east.click();
+    assert.deepEqual(page.cameraCommands.slice(-2), [['focus', 'rover-east'], ['focus', 'rover-east']]);
+    panel.stop();
+    assert.equal(east.getAttribute('aria-pressed'), 'false');
+    assert.equal(east.disabled, true);
   });
 }
 

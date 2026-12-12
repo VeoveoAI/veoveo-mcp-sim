@@ -4,11 +4,15 @@ mod framing;
 use crate::api::assembly::{PartGeometry, PartLayout};
 use crate::api::live::{LiveCursor, ObservationFrame, ObservationState, RunObservations};
 use crate::api::replay::Replay;
-use crate::link_visuals::{self, LinkVisualPlugin, LinkVisualSource, LinkVisualStatus};
+use crate::link_visuals::{
+    self, LinkAppearance, LinkInspector, LinkVisualPlugin, LinkVisualSource, LinkVisualStatus,
+};
 use bevy::{
-    core_pipeline::tonemapping::Tonemapping, light::CascadeShadowConfigBuilder, prelude::*,
+    camera::primitives::Aabb, core_pipeline::tonemapping::Tonemapping,
+    light::CascadeShadowConfigBuilder, prelude::*,
 };
 use framing::CourseBounds;
+use std::collections::HashMap;
 
 const ROVER_COLORS: [Color; 4] = [
     Color::srgb(0.16, 0.80, 0.71),
@@ -94,6 +98,7 @@ pub struct PlaybackStatus {
     dropped_tick: Option<u32>,
     vehicles: Vec<VehicleStatus>,
     pub visuals: LinkVisualStatus,
+    pub focused_vehicle: Option<String>,
 }
 
 #[derive(PartialEq, Eq, serde::Serialize)]
@@ -191,6 +196,7 @@ impl Display {
                 })
                 .collect(),
             visuals: LinkVisualStatus::default(),
+            focused_vehicle: None,
         }
     }
 
@@ -296,6 +302,10 @@ impl Display {
         }
     }
 
+    fn unavailable(&self) -> bool {
+        matches!(&self.source, Source::Live(follow) if follow.unavailable)
+    }
+
     fn layouts(&self) -> Vec<Layout<'_>> {
         match &self.source {
             Source::Recording(replay) => replay
@@ -373,6 +383,8 @@ pub struct ReplayCamera {
     azimuth: f32,
     elevation: f32,
     zoom: f32,
+    focused_vehicle: Option<String>,
+    visual_bounds: HashMap<usize, (LinkAppearance, Aabb)>,
 }
 
 impl Default for ReplayCamera {
@@ -381,6 +393,8 @@ impl Default for ReplayCamera {
             azimuth: 0.0,
             elevation: 0.0,
             zoom: 1.0,
+            focused_vehicle: None,
+            visual_bounds: HashMap::new(),
         }
     }
 }
@@ -401,6 +415,75 @@ impl ReplayCamera {
 
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    pub fn toggle_focus(&mut self, display: &Display, entity: String) {
+        if !self.check_access(display)
+            || !display
+                .frame()
+                .poses
+                .iter()
+                .any(|pose| pose.entity == entity)
+        {
+            return;
+        }
+        if self.focused_vehicle.as_ref() == Some(&entity) {
+            self.reset();
+            return;
+        }
+        if self.focused_vehicle.is_none() {
+            self.zoom = 1.0;
+        }
+        self.focused_vehicle = Some(entity);
+        self.visual_bounds.clear();
+    }
+
+    pub fn focused_vehicle(&self) -> Option<&str> {
+        self.focused_vehicle.as_deref()
+    }
+
+    fn check_access(&mut self, display: &Display) -> bool {
+        if !display.unavailable() {
+            return true;
+        }
+        if self.focused_vehicle.is_some() {
+            self.reset();
+        }
+        false
+    }
+
+    fn orbit_offset(&self, rotation: Quat) -> Quat {
+        Quat::from_rotation_y(self.azimuth)
+            * Quat::from_axis_angle(rotation * Vec3::X, self.elevation)
+    }
+
+    fn vehicle_bounds(
+        &mut self,
+        layouts: &[Layout<'_>],
+        frame: &ObservationFrame,
+        links: &Query<(Entity, &ReplayLink)>,
+        inspector: &LinkInspector,
+    ) -> Option<CourseBounds> {
+        let entity = self.focused_vehicle.as_deref()?;
+        let oblique = Transform::from_xyz(0.72, 0.55, 1.0)
+            .looking_at(Vec3::ZERO, Vec3::Y)
+            .rotation;
+        let mut bounds = CourseBounds::new(self.orbit_offset(oblique) * oblique);
+        let cache = &mut self.visual_bounds;
+        bounds.include_vehicle(layouts, frame, entity, |index| {
+            let (entity, link) = links.iter().find(|(_, link)| link.index == index)?;
+            let appearance = inspector.appearance(entity, link.collider);
+            if let Some((prior, bounds)) = cache.get(&index)
+                && *prior == appearance
+            {
+                return Some(*bounds);
+            }
+            cache.remove(&index);
+            let bounds = inspector.visual_bounds(link.collider, appearance)?;
+            cache.insert(index, (appearance, bounds));
+            Some(bounds)
+        })?;
+        Some(bounds)
     }
 }
 
@@ -537,12 +620,10 @@ fn setup(
                 if let Some(visual) = &part.visual {
                     link_visuals::attach(&mut commands, model_assets, run, visual, link, shape);
                 }
-                if matches!(&display.source, Source::Recording(_)) {
-                    commands.entity(link).insert(ReplayLink {
-                        index: part_index,
-                        collider: shape,
-                    });
-                }
+                commands.entity(link).insert(ReplayLink {
+                    index: part_index,
+                    collider: shape,
+                });
                 part_index += 1;
             }
             continue;
@@ -586,12 +667,23 @@ fn setup_hud(mut commands: Commands, display: Res<Display>) {
 fn fit_camera(
     display: Res<Display>,
     mut bounds: ResMut<CourseBounds>,
-    orbit: Res<ReplayCamera>,
+    mut orbit: ResMut<ReplayCamera>,
     mut cameras: Query<(&Camera, &mut Transform, &mut Projection), With<Camera3d>>,
     hud: Query<(&ComputedNode, &UiGlobalTransform), With<ReplayHud>>,
+    links: Query<(Entity, &ReplayLink)>,
+    inspector: LinkInspector,
 ) {
-    if matches!(&display.source, Source::Live(follow) if !follow.unavailable) {
-        let layouts = display.layouts();
+    if !orbit.check_access(&display) {
+        return;
+    }
+    let live = matches!(&display.source, Source::Live(_));
+    let focused = orbit.focused_vehicle.is_some();
+    let layouts = if live || focused {
+        display.layouts()
+    } else {
+        Vec::new()
+    };
+    if live {
         bounds.include_routes(&layouts);
         bounds.include_frame(&layouts, display.frame());
     }
@@ -613,14 +705,29 @@ fn fit_camera(
         .map_or(size.y, |(panel, transform)| {
             transform.translation.y - 0.5 * panel.size().y
         });
-    if let Some(fit) = bounds.fit(size, hud_top, perspective.fov) {
-        let offset = Quat::from_rotation_y(orbit.azimuth)
-            * Quat::from_axis_angle(bounds.rotation() * Vec3::X, orbit.elevation);
+    let vehicle = focused
+        .then(|| orbit.vehicle_bounds(&layouts, display.frame(), &links, &inspector))
+        .flatten();
+    if focused && vehicle.is_none() {
+        orbit.reset();
+    }
+    let (fit, rotation) = if let Some(vehicle) = vehicle {
+        (
+            vehicle.fit_vehicle(size, hud_top, perspective.fov, perspective.near, orbit.zoom),
+            vehicle.rotation(),
+        )
+    } else {
+        let offset = orbit.orbit_offset(bounds.rotation());
         let centre = bounds.centre();
-        let translation = centre + offset * (fit.translation - centre) * orbit.zoom;
-        let rotation = offset * bounds.rotation();
-        if transform.translation != translation || transform.rotation != rotation {
-            *transform = Transform::from_translation(translation).with_rotation(rotation);
+        let fit = bounds.fit(size, hud_top, perspective.fov).map(|mut fit| {
+            fit.translation = centre + offset * (fit.translation - centre) * orbit.zoom;
+            fit
+        });
+        (fit, offset * bounds.rotation())
+    };
+    if let Some(fit) = fit {
+        if transform.translation != fit.translation || transform.rotation != rotation {
+            *transform = Transform::from_translation(fit.translation).with_rotation(rotation);
         }
         let far = 1000.0_f32.max(fit.far * orbit.zoom.max(1.0));
         if perspective.far != far
@@ -671,7 +778,7 @@ fn draw(
 ) {
     let tick = display.tick();
     let frame = display.frame();
-    let unavailable = matches!(&display.source, Source::Live(follow) if follow.unavailable);
+    let unavailable = display.unavailable();
     for (rover, mut transform, mut visibility) in &mut rovers {
         *visibility = if unavailable {
             Visibility::Hidden
@@ -852,6 +959,28 @@ mod tests {
     }
 
     #[test]
+    fn focused_vehicle_survives_seek_and_toggles_back_to_the_course() {
+        let mut display = Display::recording(recording(), 0).unwrap();
+        let mut camera = ReplayCamera::default();
+        camera.zoom(-200.0);
+        camera.toggle_focus(&display, "missing".into());
+        assert_eq!(camera.focused_vehicle(), None);
+        assert!(camera.zoom < 1.0);
+        camera.toggle_focus(&display, "cart".into());
+        assert_eq!(camera.focused_vehicle(), Some("cart"));
+        assert_eq!(camera.zoom, 1.0);
+        display.control(PlaybackControl::Seek(2));
+        assert_eq!(camera.focused_vehicle(), Some("cart"));
+        camera.zoom(-200.0);
+        camera.toggle_focus(&display, "cart".into());
+        assert_eq!(camera.focused_vehicle(), None);
+        assert_eq!(camera.zoom, 1.0);
+        camera.toggle_focus(&display, "cart".into());
+        camera.reset();
+        assert_eq!(camera.focused_vehicle(), None);
+    }
+
+    #[test]
     fn held_live_pose_survives_the_final_window_and_can_seek_to_its_delivery() {
         let replay = recording();
         let vehicle = &replay.vehicles[0];
@@ -898,8 +1027,14 @@ mod tests {
         );
         display.control(PlaybackControl::Seek(2));
         assert_eq!(display.frame(), replay.frame(2));
-
+        let mut camera = ReplayCamera::default();
+        camera.toggle_focus(&display, "cart".into());
+        assert_eq!(camera.focused_vehicle(), Some("cart"));
         display.observe(None, true);
+        assert!(!camera.check_access(&display));
+        camera.toggle_focus(&display, "cart".into());
+        assert_eq!(camera.focused_vehicle(), None);
+
         display.observe(Some(tail), false);
         assert!(matches!(&display.source, Source::Live(live) if live.unavailable));
     }

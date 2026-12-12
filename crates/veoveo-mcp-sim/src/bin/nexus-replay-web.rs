@@ -45,6 +45,7 @@ mod browser {
         Playback(PlaybackControl),
         Orbit(f32, f32),
         Zoom(f32),
+        FocusVehicle(String),
         ResetCamera,
     }
 
@@ -262,6 +263,11 @@ mod browser {
     }
 
     #[wasm_bindgen]
+    pub fn replay_focus_vehicle(entity: String) {
+        enqueue(Control::FocusVehicle(entity));
+    }
+
+    #[wasm_bindgen]
     pub fn replay_reset_camera() {
         enqueue(Control::ResetCamera);
     }
@@ -348,16 +354,22 @@ mod browser {
                     Control::Playback(control) => display.control(control),
                     Control::Orbit(dx, dy) => camera.orbit(dx, dy),
                     Control::Zoom(delta) => camera.zoom(delta),
+                    Control::FocusVehicle(entity) => camera.toggle_focus(&display, entity),
                     Control::ResetCamera => camera.reset(),
                 }
             }
         });
     }
 
-    fn read_status(display: Res<Display>, visuals: Res<LinkVisualStatus>) {
+    fn read_status(
+        display: Res<Display>,
+        camera: Res<ReplayCamera>,
+        visuals: Res<LinkVisualStatus>,
+    ) {
         CANVAS.with_borrow_mut(|canvas| {
             let mut status = display.status();
             status.visuals = *visuals;
+            status.focused_vehicle = camera.focused_vehicle().map(str::to_owned);
             if canvas.status.as_ref() != Some(&status) {
                 canvas.pending_status = serde_json::to_string(&status).ok();
                 canvas.status = Some(status);

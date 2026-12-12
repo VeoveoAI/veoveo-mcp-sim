@@ -1,7 +1,7 @@
 //! Stable course bounds and the perspective fit above the replay HUD.
 use super::Layout;
 use crate::api::{assembly::PartGeometry, live::ObservationFrame};
-use bevy::prelude::*;
+use bevy::{camera::primitives::Aabb, prelude::*};
 
 #[derive(Resource)]
 pub(super) struct CourseBounds {
@@ -77,6 +77,80 @@ impl CourseBounds {
         }
     }
 
+    pub fn include_vehicle(
+        &mut self,
+        layouts: &[Layout<'_>],
+        frame: &ObservationFrame,
+        entity: &str,
+        mut visuals: impl FnMut(usize) -> Option<Aabb>,
+    ) -> Option<()> {
+        let index = layouts
+            .iter()
+            .position(|vehicle| vehicle.entity == entity)?;
+        let vehicle = &layouts[index];
+        let pose = frame
+            .poses
+            .get(index)
+            .filter(|pose| pose.entity == entity)?;
+        if vehicle.parts.is_empty() {
+            self.include_box(
+                Vec3::from_array(pose.translation_m),
+                Quat::from_array(pose.rotation_xyzw),
+                Vec3::from_array(vehicle.half_extents_m) * Vec3::new(1.0, 1.3, 1.0),
+            );
+            return Some(());
+        }
+
+        let start = layouts[..index]
+            .iter()
+            .map(|layout| layout.parts.len())
+            .sum::<usize>();
+        let poses = frame.part_poses.get(start..start + vehicle.parts.len())?;
+        for (index, (part, pose)) in vehicle.parts.iter().zip(poses).enumerate() {
+            let link_rotation = Quat::from_array(pose.rotation_xyzw);
+            let centre = Vec3::from_array(pose.translation_m)
+                + link_rotation * Vec3::from_array(part.collider_pose.translation_m);
+            let rotation = link_rotation * Quat::from_array(part.collider_pose.rotation_xyzw);
+            let visual = visuals(start + index);
+            match part.geometry {
+                PartGeometry::Cuboid { half_extents_m } => {
+                    self.include_box(centre, rotation, Vec3::from_array(half_extents_m));
+                    if let Some(visual) = visual {
+                        self.include_box(
+                            centre + rotation * Vec3::from(visual.center),
+                            rotation,
+                            visual.half_extents.into(),
+                        );
+                    }
+                }
+                PartGeometry::Cylinder {
+                    radius_m,
+                    half_length_m,
+                } => {
+                    // In collider axes, an envelope around the entire loaded
+                    // mesh stays stable when the link spins around its axle.
+                    let (mut minimum, mut maximum, mut radius) =
+                        (-half_length_m, half_length_m, radius_m);
+                    if let Some(visual) = visual {
+                        let low = visual.min();
+                        let high = visual.max();
+                        minimum = minimum.min(low.y);
+                        maximum = maximum.max(high.y);
+                        let lateral = low.abs().max(high.abs());
+                        radius = radius.max(lateral.x.hypot(lateral.z));
+                    }
+                    self.include_cylinder(
+                        centre + rotation * Vec3::Y * (0.5 * (minimum + maximum)),
+                        rotation * Vec3::Y,
+                        radius,
+                        0.5 * (maximum - minimum),
+                    );
+                }
+            }
+        }
+        Some(())
+    }
+
     fn include_point(&mut self, point: Vec3) {
         let view = self.rotation.inverse() * point;
         self.minimum = self.minimum.min(view);
@@ -94,7 +168,43 @@ impl CourseBounds {
         self.maximum = self.maximum.max(centre + half);
     }
 
+    fn include_cylinder(&mut self, centre: Vec3, axis: Vec3, radius: f32, half_length: f32) {
+        let to_view = self.rotation.inverse();
+        let centre = to_view * centre;
+        let axis = (to_view * axis).abs();
+        let radial = axis.map(|component| (1.0 - component * component).max(0.0).sqrt());
+        let half = axis * half_length + radial * radius;
+        self.minimum = self.minimum.min(centre - half);
+        self.maximum = self.maximum.max(centre + half);
+    }
+
     pub fn fit(&self, target: Vec2, hud_top: f32, fov: f32) -> Option<CameraFit> {
+        self.fit_perspective(target, hud_top, fov, 2.0)
+    }
+
+    pub fn fit_vehicle(
+        &self,
+        target: Vec2,
+        hud_top: f32,
+        fov: f32,
+        near: f32,
+        zoom: f32,
+    ) -> Option<CameraFit> {
+        let mut fit = self.fit_perspective(target, hud_top, fov, 2.0 * near)?;
+        let centre = self.centre();
+        let mut view = self.rotation.inverse() * (centre + (fit.translation - centre) * zoom);
+        view.z = view.z.max(self.maximum.z + 2.0 * near);
+        fit.translation = self.rotation * view;
+        Some(fit)
+    }
+
+    fn fit_perspective(
+        &self,
+        target: Vec2,
+        hud_top: f32,
+        fov: f32,
+        min_distance: f32,
+    ) -> Option<CameraFit> {
         let content_height = hud_top.min(target.y);
         if target.x < 1.0 || content_height < 1.0 || !self.minimum.is_finite() {
             return None;
@@ -112,7 +222,7 @@ impl CourseBounds {
         let far_crop = if lower > 0.0 { span.z } else { 0.0 };
         let horizontal_distance = 0.5 * span.x / (left * horizontal_tan);
         let vertical_distance = (span.y / vertical_tan + lower * far_crop) / (upper - lower);
-        let near_distance = horizontal_distance.max(vertical_distance).max(2.0);
+        let near_distance = horizontal_distance.max(vertical_distance).max(min_distance);
         let lowest_camera_y = self.maximum.y - upper * near_distance * vertical_tan;
         let highest_camera_y = self.minimum.y - lower * (near_distance + far_crop) * vertical_tan;
         let centre = Vec3::new(
@@ -132,6 +242,156 @@ mod tests {
     use super::*;
     use crate::api::assembly::{PartLayout, PartTransform};
     use crate::api::live::PoseObservation;
+
+    fn layout<'a>(entity: &'a str, parts: &'a [PartLayout], size: f32) -> Layout<'a> {
+        Layout {
+            entity,
+            half_extents_m: [size; 3],
+            start_xz_m: [0.0; 2],
+            destination_xz_m: None,
+            delivered_tick: None,
+            parts,
+        }
+    }
+
+    fn measured(entity: &str, position: [f32; 3]) -> PoseObservation {
+        PoseObservation {
+            entity: entity.into(),
+            translation_m: position,
+            rotation_xyzw: Quat::IDENTITY.to_array(),
+            velocity_mps: [0.0; 3],
+        }
+    }
+
+    #[test]
+    fn focused_fit_tracks_a_nonfirst_vehicle_and_frames_its_tall_visual() {
+        let body = |size| PartLayout {
+            link: "body".into(),
+            geometry: PartGeometry::Cuboid {
+                half_extents_m: [size; 3],
+            },
+            collider_pose: PartTransform {
+                translation_m: [0.5, 0.0, 0.0],
+                rotation_xyzw: Quat::IDENTITY.to_array(),
+            },
+            visual: None,
+        };
+        let first_parts = [body(0.25)];
+        let selected_parts = [body(1.0)];
+        let layouts = [
+            layout("small", &first_parts, 0.25),
+            layout("tall", &selected_parts, 1.0),
+        ];
+        let visual_low = Vec3::new(-0.1, 0.0, -0.2);
+        let visual_high = Vec3::new(0.1, 2.6, 0.3);
+        let pose = |x| PartTransform {
+            translation_m: [x, 1.0, -2.0],
+            rotation_xyzw: Quat::IDENTITY.to_array(),
+        };
+        let measure = |x| ObservationFrame {
+            tick: 4,
+            poses: vec![
+                measured("small", [-50.0, 1.0, -2.0]),
+                measured("tall", [x, 1.0, -2.0]),
+            ],
+            part_poses: vec![pose(-50.0), pose(x)],
+        };
+        let rotation = Transform::from_xyz(0.72, 0.55, 1.0)
+            .looking_at(Vec3::ZERO, Vec3::Y)
+            .rotation;
+        let build = |x| {
+            let mut bounds = CourseBounds::new(rotation);
+            bounds
+                .include_vehicle(&layouts, &measure(x), "tall", |slot| {
+                    assert_eq!(slot, 1);
+                    Some(Aabb::from_min_max(visual_low, visual_high))
+                })
+                .unwrap();
+            bounds
+        };
+        let fov = PerspectiveProjection::default().fov;
+        for size in [Vec2::new(1440.0, 800.0), Vec2::new(480.0, 850.0)] {
+            let a = build(20.0)
+                .fit_vehicle(size, size.y, fov, 0.1, 1.0)
+                .unwrap();
+            let b = build(32.0)
+                .fit_vehicle(size, size.y, fov, 0.1, 1.0)
+                .unwrap();
+            assert!((b.translation - a.translation).abs_diff_eq(Vec3::X * 12.0, 1e-4));
+            let mut small = CourseBounds::new(rotation);
+            small
+                .include_vehicle(&layouts, &measure(32.0), "small", |_| None)
+                .unwrap();
+            let small_shot = small.fit_vehicle(size, size.y, fov, 0.1, 1.0).unwrap();
+            assert!(
+                small_shot.translation.distance(small.centre())
+                    < a.translation.distance(build(20.0).centre())
+            );
+            for x in [visual_low.x, visual_high.x] {
+                for z in [visual_low.z, visual_high.z] {
+                    let point = Vec3::new(20.5 + x, 1.0 + visual_high.y, -2.0 + z);
+                    let view = rotation.inverse() * (point - a.translation);
+                    let depth = -view.z;
+                    let y = (0.5 * fov).tan() * depth;
+                    assert!(depth > 0.1 && view.y.abs() < y && view.x.abs() < y * size.x / size.y);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_spin_does_not_change_fitted_distance_or_target() {
+        let wheel = [PartLayout {
+            link: "tire".into(),
+            geometry: PartGeometry::Cylinder {
+                radius_m: 0.4,
+                half_length_m: 0.16,
+            },
+            collider_pose: PartTransform {
+                translation_m: [0.0, 0.1, 0.0],
+                rotation_xyzw: Quat::IDENTITY.to_array(),
+            },
+            visual: None,
+        }];
+        let frame = |angle| ObservationFrame {
+            tick: 2,
+            poses: vec![measured("rover", [3.0, 0.4, 4.0])],
+            part_poses: vec![PartTransform {
+                translation_m: [3.0, 0.4, 4.0],
+                rotation_xyzw: Quat::from_rotation_y(angle).to_array(),
+            }],
+        };
+        let rotation = Transform::from_xyz(0.72, 0.55, 1.0)
+            .looking_at(Vec3::ZERO, Vec3::Y)
+            .rotation;
+        let fit = |angle| {
+            let mut bounds = CourseBounds::new(rotation);
+            bounds
+                .include_vehicle(
+                    &[layout("rover", &wheel, 0.4)],
+                    &frame(angle),
+                    "rover",
+                    |_| {
+                        Some(Aabb::from_min_max(
+                            Vec3::new(-0.42, -0.17, -0.4),
+                            Vec3::new(0.45, 0.2, 0.39),
+                        ))
+                    },
+                )
+                .unwrap();
+            bounds
+                .fit_vehicle(
+                    Vec2::new(1000.0, 700.0),
+                    700.0,
+                    PerspectiveProjection::default().fov,
+                    0.1,
+                    1.0,
+                )
+                .unwrap()
+                .translation
+        };
+        assert!(fit(0.0).abs_diff_eq(fit(1.15), 1e-5));
+    }
 
     #[test]
     fn course_keeps_early_and_late_colliders_above_the_hud_after_resize() {

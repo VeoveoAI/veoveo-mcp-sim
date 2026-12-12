@@ -1,5 +1,7 @@
 use super::{Binding, InstanceId};
 use crate::api::assembly::PartGeometry;
+#[cfg(feature = "replay-render")]
+use bevy::camera::primitives::Aabb;
 use bevy::{ecs::system::SystemParam, math::Affine3A, mesh::VertexAttributeValues, prelude::*};
 
 // A single visual can instance the same mesh many times. Cap vertex visits
@@ -41,6 +43,8 @@ pub struct LinkInspector<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     bindings: Query<'w, 's, &'static Binding>,
     meshes: Query<'w, 's, &'static Mesh3d>,
+    #[cfg(feature = "replay-render")]
+    bounds: Query<'w, 's, &'static Aabb>,
     assets: Res<'w, Assets<Mesh>>,
     spawner: Option<Res<'w, WorldInstanceSpawner>>,
 }
@@ -66,6 +70,44 @@ impl LinkInspector<'_, '_> {
                 })
             }),
         }
+    }
+
+    #[cfg(feature = "replay-render")]
+    pub(crate) fn visual_bounds(
+        &self,
+        collider: Entity,
+        appearance: LinkAppearance,
+    ) -> Option<Aabb> {
+        let instance = appearance.instance.filter(|_| appearance.link_visible)?;
+        let collider_from_world = self.nodes.get(collider).ok()?.0.affine().inverse();
+        let spawner = self.spawner.as_deref()?;
+        let mut minimum = Vec3::splat(f32::INFINITY);
+        let mut maximum = Vec3::splat(f32::NEG_INFINITY);
+        for entity in spawner.iter_instance_entities(instance) {
+            if !self.meshes.contains(entity) {
+                continue;
+            }
+            let (pose, visible) = self.nodes.get(entity).ok()?;
+            if !visible.get() {
+                continue;
+            }
+            let bounds = self.bounds.get(entity).ok()?;
+            let local = collider_from_world * pose.affine();
+            let center = local.transform_point3(bounds.center.into());
+            let half = Vec3::from(
+                local.matrix3.x_axis.abs() * bounds.half_extents.x
+                    + local.matrix3.y_axis.abs() * bounds.half_extents.y
+                    + local.matrix3.z_axis.abs() * bounds.half_extents.z,
+            );
+            if !center.is_finite() || !half.is_finite() {
+                return None;
+            }
+            minimum = minimum.min(center - half);
+            maximum = maximum.max(center + half);
+        }
+        minimum
+            .is_finite()
+            .then(|| Aabb::from_min_max(minimum, maximum))
     }
 
     /// `frame_from_world` is a rigid conversion into the host's metre frame.
@@ -331,6 +373,18 @@ mod tests {
             Vec3::from_array(sample.visual_lowest_m.unwrap())
                 .abs_diff_eq(Vec3::new(1.5, 2.1, 2.0), 1e-4)
         );
+        #[cfg(feature = "replay-render")]
+        {
+            app.update();
+            let bounds = app
+                .world_mut()
+                .run_system_once(move |inspector: LinkInspector| {
+                    inspector.visual_bounds(collider, inspector.appearance(link, collider))
+                })
+                .unwrap()
+                .unwrap();
+            assert!(Vec3::from(bounds.max()).abs_diff_eq(Vec3::new(1.0, -0.5, 1.5), 1e-4));
+        }
 
         app.world_mut()
             .entity_mut(visual)
