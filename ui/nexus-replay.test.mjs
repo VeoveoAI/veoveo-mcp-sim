@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const script = await readFile(new URL('../crates/veoveo-mcp-sim/assets/nexus-replay.js', import.meta.url));
+const page = await readFile(new URL('../crates/veoveo-mcp-sim/assets/nexus-replay.html', import.meta.url), 'utf8');
 const { browserFailureText, liveAdmissionRefused, liveRequest, openExecution, prepareReplay, recordingRequest, selectedTick, waitForReplayFrame } = await import(`data:text/javascript;base64,${script.toString('base64')}`);
 
 test('preserves the exact selected tick including zero for the shared Bevy viewer', () => {
@@ -121,7 +122,8 @@ function executorPage(t) {
   const methods = [];
   const wire = [];
   const frames = [];
-  let socket, diagnostic, renderFailure;
+  let socket, renderFailure;
+  let taskStatus = {};
   class Connection {
     static OPEN = 1;
     readyState = 1;
@@ -144,8 +146,7 @@ function executorPage(t) {
     fetch: async url => {
       assert.equal(url, `/execute/${run}/status`);
       return {ok: true, json: async () => ({
-        run, execution: 'browser', waiting: !diagnostic, terminal: Boolean(diagnostic),
-        browserFailure: diagnostic, retainedReport: diagnostic ? report : null,
+        run, execution: 'browser', waiting: true, terminal: false, ...taskStatus,
       })};
     },
   };
@@ -162,15 +163,17 @@ function executorPage(t) {
     replay_render_failure: () => renderFailure,
     executor_open: () => new Promise(resolve => { finishWorld = resolve; }),
     executor_step: () => new Promise(resolve => { finishStep = resolve; }),
+    executor_finish() {},
   };
   return {
     run, report, device, methods, wire, nodes, frames, socket: () => socket,
     event: data => socket.onmessage({data: JSON.stringify(data)}),
     finishWorld: value => finishWorld(value),
     finishStep: value => finishStep(value),
-    setDiagnostic: value => { diagnostic = value; },
+    setTaskStatus: value => { taskStatus = value; },
     setRenderFailure: code => { renderFailure = code; },
     status: () => nodes('execution-status').textContent,
+    keepOpen: () => !nodes('execution-keep-open').hidden,
   };
 }
 
@@ -179,12 +182,26 @@ function measurement(tick) {
   return JSON.stringify({measure: {tick, roots: [{entity: 'rover-east', pose}], links: [pose]}}, null, 2);
 }
 
-test('executor stages follow browser readiness and the first actual physics reply', async t => {
+test('an already failed Task keeps its report link without asking the user to keep the tab open', async t => {
+  assert.match(page, /<p id="execution-keep-open" hidden>Keep this tab open until physics finishes\.<\/p>/);
+  const app = executorPage(t);
+  app.setTaskStatus({terminal: true, state: 'failed', retainedReport: app.report});
+  let loaded = false;
+  await openExecution(app.run, async () => { loaded = true; return app.device; });
+  assert.equal(loaded, false);
+  assert.equal(app.keepOpen(), false);
+  assert.equal(app.socket(), undefined);
+  assert.equal(app.status(), 'Simulation failed. Report retained.');
+  assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
+});
+
+test('executor stages keep the tab open only until physics hands off to retention', async t => {
   const app = executorPage(t);
   let load;
   const preparing = openExecution(app.run, () => new Promise(resolve => { load = resolve; }));
   await new Promise(resolve => setImmediate(resolve));
   assert.match(app.status(), /Loading the simulation WebAssembly/);
+  assert.equal(app.keepOpen(), true);
   assert.equal(app.socket(), undefined);
   load(app.device);
   await preparing;
@@ -201,8 +218,31 @@ test('executor stages follow browser readiness and the first actual physics repl
   app.finishStep(measurement(1));
   await step;
   assert.match(app.status(), /Advancing on this browser/);
+  assert.equal(app.keepOpen(), true);
   assert.deepEqual(app.methods, ['device', 'measure', 'measure']);
   assert.deepEqual(app.wire, ['{"device":{"profile":"fixture device"}}', measurement(0), measurement(1)]);
+  app.setTaskStatus({terminal: true, state: 'succeeded', retainedReport: app.report});
+  const retention = app.event({type: 'retaining', controls: []});
+  assert.match(app.status(), /Physics finished\. Retaining the report/);
+  assert.equal(app.keepOpen(), false);
+  await retention;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.status(), 'Simulation complete. Report retained.');
+  assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
+});
+
+test('a failed bundle load clears the keep-open instruction and reports the loading phase', async t => {
+  const app = executorPage(t);
+  let shownDuringLoad;
+  await openExecution(app.run, async () => {
+    shownDuringLoad = app.keepOpen();
+    throw Error('private loader detail');
+  });
+  assert.equal(shownDuringLoad, true);
+  assert.equal(app.keepOpen(), false);
+  assert.equal(app.socket(), undefined);
+  assert.match(app.status(), /The simulation WebAssembly could not load/);
+  assert.doesNotMatch(app.status(), /private/);
 });
 
 test('a lost device closes once and reopens the authorized failure report link', async t => {
@@ -211,13 +251,34 @@ test('a lost device closes once and reopens the authorized failure report link',
   app.socket().onopen();
   const world = app.event({type: 'open', run: app.run, vehicles: []});
   app.setRenderFailure('device-lost');
-  app.setDiagnostic({phase: 'initialMeasurement', code: 'deviceLost', expectedTick: 0});
+  app.setTaskStatus({terminal: true, state: 'failed', retainedReport: app.report,
+    browserFailure: {phase: 'initialMeasurement', code: 'deviceLost', expectedTick: 0}});
   app.frames.shift()();
+  assert.equal(app.keepOpen(), false);
   app.finishWorld(measurement(0));
   await world;
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(app.methods, ['device', 'deviceLost']);
   assert.equal(app.wire[1], '{"deviceLost":{}}');
   assert.match(app.status(), /Initial physics measurement at tick 0 lost the WebGPU device/);
+  assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
+});
+
+test('a closed connection clears the instruction before reading the retained step failure', async t => {
+  const app = executorPage(t);
+  await openExecution(app.run, async () => app.device);
+  app.socket().onopen();
+  const world = app.event({type: 'open', run: app.run, vehicles: []});
+  app.finishWorld(measurement(0));
+  await world;
+  await new Promise(resolve => setImmediate(resolve));
+
+  app.setTaskStatus({terminal: true, state: 'failed', retainedReport: app.report,
+    browserFailure: {phase: 'stepMeasurement', code: 'disconnected', expectedTick: 172}});
+  app.socket().close();
+  assert.equal(app.keepOpen(), false);
+  assert.match(app.status(), /connection closed/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.status(), 'Physics step at tick 172 lost its connection.');
   assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
 });

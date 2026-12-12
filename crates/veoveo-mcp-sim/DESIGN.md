@@ -104,8 +104,10 @@ device compatibility requires the actual device at execution.
 The executing page names actual startup stages as it loads the WebAssembly,
 initializes Bevy's device, attaches to the Task, constructs the admitted
 world, and sends the first measured pose. It shows advancement once it has
-measured a requested physics step. A failed attachment has a closed
-diagnostic in the Task failure. An execution failure reaching retention
+measured a requested physics step. Keep-open guidance applies while the page
+can still execute physics. It disappears when execution fails, the Task is
+terminal, or Sim takes over to retain the report. A failed attachment has a
+closed diagnostic in the Task failure. An execution failure reaching retention
 includes `browserFailure` in the report when the connection or physical
 measurement classified it. This carries a phase, a closed code, and the
 expected tick when known. Sim assigns the phase and tick. It distinguishes

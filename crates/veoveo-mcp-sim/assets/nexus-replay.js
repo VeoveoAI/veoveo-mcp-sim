@@ -382,11 +382,15 @@ export function browserFailureText(failure) {
 export async function openExecution(run, loadViewer = viewer) {
   const message = document.getElementById('load-state');
   const state = document.getElementById('execution-status');
+  const keepOpen = document.getElementById('execution-keep-open');
   const report = document.getElementById('execution-report');
   document.getElementById('execution').hidden = false;
   document.getElementById('replay-title').textContent = 'Browser simulation';
   message.hidden = true;
   const path = '/execute/' + run;
+  let socket, panel;
+  let active = false, processing = false, advancing = false, retaining = false;
+  let failed = false, leaving = false, terminal = false;
   const readStatus = async () => {
     const response = await fetch(path + '/status', {
       credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
@@ -398,16 +402,19 @@ export async function openExecution(run, loadViewer = viewer) {
       document.getElementById('execution-compatibility').textContent = 'Device compatibility ' + value.compatibilityId;
     }
     if (value.terminal) {
+      terminal = true;
+      keepOpen.hidden = true;
       const diagnostic = browserFailureText(value.browserFailure);
+      const outcome = value.state === 'succeeded' ? 'Simulation complete.'
+        : value.state === 'failed' ? 'Simulation failed.' : 'Simulation stopped.';
       if (uuid.test(value.retainedReport ?? '')) {
         const link = new URL(report.dataset.app);
         link.searchParams.set('view', 'runs');
         link.searchParams.set('report', value.retainedReport);
         report.href = link.href;
         report.hidden = false;
-        state.textContent = diagnostic ?? (value.state === 'succeeded'
-          ? 'Simulation complete. Report retained.' : 'Simulation stopped. Report retained.');
-      } else state.textContent = diagnostic ?? 'The simulation stopped. No readable retained report is available.';
+        state.textContent = diagnostic ?? `${outcome} Report retained.`;
+      } else state.textContent = diagnostic ?? `${outcome} No readable retained report is available.`;
     }
     return value;
   };
@@ -417,23 +424,22 @@ export async function openExecution(run, loadViewer = viewer) {
       if ((await readStatus()).terminal) return;
       await delay(750);
     } while (performance.now() < until);
-    state.textContent = 'Report publication is pending. Open the Task to see its current status.';
+    if (!failed) state.textContent = 'Report publication is pending. Open the Task to see its current status.';
   };
 
-  let socket, panel;
-  let active = false, processing = false, advancing = false, retaining = false, failed = false, leaving = false;
   let startupError = 'The browser Task could not be checked. Open the Task to check access.';
   const finish = () => void observeFinish().catch(() => {
-    state.textContent = 'Open the Task to check its outcome.';
+    if (!failed && !terminal) state.textContent = 'Open the Task to check its outcome.';
   });
   const fail = (text, signal) => {
-    if (failed || retaining || leaving) return;
+    if (failed || retaining || leaving || terminal) return;
     failed = true;
+    keepOpen.hidden = true;
+    state.textContent = text;
     panel?.stop();
     if (signal && socket?.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({[signal]: {}}));
     }
-    state.textContent = text;
     socket?.close();
     if (socket) finish();
   };
@@ -446,6 +452,7 @@ export async function openExecution(run, loadViewer = viewer) {
       return;
     }
     const deviceDeadline = performance.now() + 55_000;
+    keepOpen.hidden = false;
     state.textContent = 'Loading the simulation WebAssembly…';
     startupError = 'The simulation WebAssembly could not load. Open the Task for its outcome.';
     const wasm = await loadViewer();
@@ -485,7 +492,7 @@ export async function openExecution(run, loadViewer = viewer) {
       state.textContent = 'Connected. Waiting for Sim to admit the world…';
     };
     socket.onmessage = async event => {
-      if (failed || leaving) return;
+      if (failed || leaving || terminal) return;
       try {
         if (processing) throw new Error();
         processing = true;
@@ -493,6 +500,7 @@ export async function openExecution(run, loadViewer = viewer) {
         if (next.type === 'retaining' && active && !retaining) {
           wasm.executor_finish(JSON.stringify(next.controls));
           retaining = true;
+          keepOpen.hidden = true;
           state.textContent = 'Physics finished. Retaining the report…';
           finish();
           return;
@@ -501,12 +509,12 @@ export async function openExecution(run, loadViewer = viewer) {
         if (next.type === 'open' && !active && next.run === run) {
           state.textContent = 'Constructing the admitted vehicle world…';
           measurement = await wasm.executor_open(run, JSON.stringify(next.vehicles));
-          if (failed || leaving || socket.readyState !== WebSocket.OPEN) return;
+          if (failed || leaving || terminal || socket.readyState !== WebSocket.OPEN) return;
           active = true;
           state.textContent = 'Waiting for Sim to accept the first physics measurement…';
         } else if (next.type === 'step' && active && !retaining && Number.isSafeInteger(next.tick)) {
           measurement = await wasm.executor_step(next.tick, JSON.stringify(next.controls));
-          if (failed || leaving || socket.readyState !== WebSocket.OPEN) return;
+          if (failed || leaving || terminal || socket.readyState !== WebSocket.OPEN) return;
         } else throw new Error();
         socket.send(measurement);
         if (next.type === 'open') void readStatus().catch(() => {});
@@ -521,8 +529,8 @@ export async function openExecution(run, loadViewer = viewer) {
     };
     socket.onclose = () => {
       if (failed || leaving || retaining) return;
-      fail(active ? 'The browser execution connection closed. Checking the Task…'
-        : 'The connection closed before the first measurement. Checking the Task…');
+      fail(active ? 'The browser execution connection closed. Open the Task to check its outcome.'
+        : 'The connection closed before the first measurement. Open the Task to check its outcome.');
     };
     window.addEventListener('pagehide', () => {
       leaving = true;
