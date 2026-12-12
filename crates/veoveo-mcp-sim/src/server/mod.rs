@@ -97,6 +97,7 @@ async fn serve(
             .map(|origin| origin.as_str().to_owned()),
         live: Arc::default(),
     });
+    let browser_execution = work.browser_kernel.is_some();
     let tasks = SimTasks::new(runtime.clone(), work.clone());
     let live =
         crate::nexus::live::LiveRoutes::new(runtime.clone(), work.live.clone(), work.root.clone());
@@ -119,7 +120,7 @@ async fn serve(
             .app_origin()
             .map(|origin| origin.as_str().to_owned()),
     )
-    .with_browser_execution(work.browser_kernel.is_some());
+    .with_browser_execution(browser_execution);
     let domain = domain.with_live(live.clone());
     let playback = crate::playback::routes(
         args.hub_issuer.clone().context("Hub issuer is required")?,
