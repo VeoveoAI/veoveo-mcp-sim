@@ -32,6 +32,13 @@ side rail, sensor arch and Hokuyo meshes. The separate wheel mesh retains
 the manufacturer's tread and hub geometry. The conversion assigns material
 regions and preserves the meshes' metre-scale link-local positions.
 
+The four wheel cylinders use a 0.1778 m radius to approximate the rigid
+tire’s outer tread envelope. Measuring a pneumatic tire’s effective
+rolling radius or verifying terrain contact requires separate evidence.
+When editing the cylinders, keep the controller’s `WHEEL_RADIUS_M` in
+sync and rebuild the Wasm so its embedded URDF and reported wheel
+geometry follow the change.
+
 The GLBs are committed so the simulation package can be built without a
 graphics conversion toolchain. Regenerate them with Assimp 5.4 and Blender
 5.3 using a clean checkout of the pinned source. Set `ASSIMP_BIN` and

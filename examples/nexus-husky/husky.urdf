@@ -21,7 +21,7 @@
     </inertial>
     <collision>
       <origin xyz="0 0 0" rpy="1.5707963267949 0 0" />
-      <geometry><cylinder length="0.1143" radius="0.1651" /></geometry>
+      <geometry><cylinder length="0.1143" radius="0.1778" /></geometry>
     </collision>
   </link>
   <joint name="front_left_wheel" type="continuous">
@@ -39,7 +39,7 @@
     </inertial>
     <collision>
       <origin xyz="0 0 0" rpy="1.5707963267949 0 0" />
-      <geometry><cylinder length="0.1143" radius="0.1651" /></geometry>
+      <geometry><cylinder length="0.1143" radius="0.1778" /></geometry>
     </collision>
   </link>
   <joint name="rear_left_wheel" type="continuous">
@@ -57,7 +57,7 @@
     </inertial>
     <collision>
       <origin xyz="0 0 0" rpy="1.5707963267949 0 0" />
-      <geometry><cylinder length="0.1143" radius="0.1651" /></geometry>
+      <geometry><cylinder length="0.1143" radius="0.1778" /></geometry>
     </collision>
   </link>
   <joint name="front_right_wheel" type="continuous">
@@ -75,7 +75,7 @@
     </inertial>
     <collision>
       <origin xyz="0 0 0" rpy="1.5707963267949 0 0" />
-      <geometry><cylinder length="0.1143" radius="0.1651" /></geometry>
+      <geometry><cylinder length="0.1143" radius="0.1778" /></geometry>
     </collision>
   </link>
   <joint name="rear_right_wheel" type="continuous">

@@ -15,7 +15,7 @@ static TARGETS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 static STEERING: AtomicU32 = AtomicU32::new(2.5_f32.to_bits());
 static POWER: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
 static PIVOTING: AtomicBool = AtomicBool::new(false);
-const WHEEL_RADIUS_M: f32 = 0.1651;
+const WHEEL_RADIUS_M: f32 = 0.1778;
 const HALF_TRACK_M: f32 = 0.2775;
 const STOP_DISTANCE_M: f32 = 0.38;
 
