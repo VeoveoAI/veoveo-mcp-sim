@@ -311,7 +311,7 @@ function executorPage(t) {
   const environment = {
     location: { origin: 'https://sim.example' },
     navigator: {gpu: {}},
-    document: {getElementById: nodes, addEventListener() {}},
+    document: {getElementById: nodes, querySelector: selector => nodes(selector), addEventListener() {}},
     window: {addEventListener() {}, requestAnimationFrame: task => frames.push(task),
       setTimeout: (callback, ms) => timers.push({callback, ms})},
     performance: {now: () => now},
@@ -320,7 +320,8 @@ function executorPage(t) {
       assert.equal(url, `/execute/${run}/status`);
       if (++statusReads > refuseAfter) return {ok: false, status: 403};
       return {ok: true, json: async () => ({
-        run, execution: 'browser', waiting: true, terminal: false, ...taskStatus,
+        run, execution: 'browser', terminal: false,
+        attachment: taskStatus.terminal ? null : 'waiting', ...taskStatus,
       })};
     },
   };
@@ -347,6 +348,8 @@ function executorPage(t) {
     setTaskStatus: value => { taskStatus = value; },
     setNoWebGpu: () => { delete environment.navigator.gpu; },
     refuseStatusAfter: count => { refuseAfter = count; },
+    statusReads: () => statusReads,
+    pendingTimers: () => timers.length,
     advanceTimer: elapsed => {
       const timer = timers.shift();
       assert.ok(timer);
@@ -373,6 +376,9 @@ test('an already failed Task keeps its report link without asking the user to ke
   assert.equal(loaded, false);
   assert.equal(app.keepOpen(), false);
   assert.equal(app.socket(), undefined);
+  assert.equal(app.nodes('.scene').hidden, true);
+  assert.equal(app.statusReads(), 1);
+  assert.equal(app.pendingTimers(), 0);
   assert.equal(app.status(), 'Simulation failed. Report retained.');
   assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
 });
@@ -445,13 +451,33 @@ test('an unrelated renderer failure is not sent as a device handshake', async t 
   assert.deepEqual(app.wire, []);
 });
 
-test('a Task becomes terminal while a page with no WebGPU waits for attachment', async t => {
+test('a preparing Task stays idle and starts Bevy only after a waiting slot appears', async t => {
+  const app = executorPage(t);
+  app.setTaskStatus({attachment: null});
+  let loaded = false;
+  const start = openExecution(app.run, async () => { loaded = true; return app.device; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(loaded, false);
+  assert.match(app.status(), /Waiting for Sim to prepare/);
+  assert.equal(app.keepOpen(), false);
+  assert.equal(app.nodes('.scene').hidden, true);
+  assert.equal(app.socket(), undefined);
+  app.setTaskStatus({attachment: 'waiting'});
+  app.advanceTimer();
+  await start;
+  assert.equal(loaded, true);
+  assert.equal(app.statusReads(), 3);
+  assert.equal(app.nodes('.scene').hidden, false);
+  assert.ok(app.socket());
+});
+
+test('a Task becomes terminal while a page with no WebGPU waits for preparation', async t => {
   const app = executorPage(t);
   app.setNoWebGpu();
-  app.setTaskStatus({waiting: false});
+  app.setTaskStatus({attachment: null});
   const start = openExecution(app.run, async () => assert.fail('missing WebGPU must not load Wasm'));
   await new Promise(resolve => setImmediate(resolve));
-  app.setTaskStatus({waiting: false, terminal: true, state: 'failed', retainedReport: app.report});
+  app.setTaskStatus({terminal: true, state: 'failed', retainedReport: app.report});
   app.advanceTimer();
   await start;
   assert.equal(app.socket(), undefined);
@@ -460,25 +486,77 @@ test('a Task becomes terminal while a page with no WebGPU waits for attachment',
   assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
 });
 
-test('missing WebGPU cannot attach to a refused or already claimed Task', async t => {
-  for (const refusal of [true, false]) {
-    await t.test(refusal ? 'refused' : 'already claimed', async child => {
-      const app = executorPage(child);
-      app.setNoWebGpu();
-      if (refusal) app.refuseStatusAfter(1);
-      else app.setTaskStatus({waiting: false, state: 'running'});
-      const start = openExecution(app.run, async () => assert.fail('missing WebGPU must not load Wasm'));
-      if (!refusal) {
-        await new Promise(resolve => setImmediate(resolve));
-        app.advanceTimer(30_000);
-      }
-      await start;
-      assert.match(app.status(), /could not attach/);
-      assert.equal(app.socket(), undefined);
-      assert.equal(app.keepOpen(), false);
-      assert.deepEqual(app.wire, []);
-    });
-  }
+test('a claimed Task exits after its first status without loading Wasm or scheduling a poll', async t => {
+  assert.match(page, /<a href="__TASK_URL__" id="execution-task"[^>]*>Open Task and live controls<\/a>/);
+  const app = executorPage(t);
+  app.setTaskStatus({attachment: 'claimed', state: 'running'});
+  await openExecution(app.run, async () => assert.fail('claimed Task must not load Wasm'));
+  assert.equal(app.status(), 'Another tab has already started this run.');
+  assert.equal(app.statusReads(), 1);
+  assert.equal(app.pendingTimers(), 0);
+  assert.equal(app.keepOpen(), false);
+  assert.equal(app.nodes('.scene').hidden, true);
+  assert.equal(app.nodes('execution').hidden, false);
+  assert.equal(app.socket(), undefined);
+  assert.deepEqual(app.wire, []);
+});
+
+test('a Task that stays unregistered ends preparation without claiming or loading Wasm', async t => {
+  const app = executorPage(t);
+  app.setTaskStatus({attachment: null});
+  const start = openExecution(app.run, async () => assert.fail('no slot must not load Wasm'));
+  await new Promise(resolve => setImmediate(resolve));
+  app.advanceTimer(30_000);
+  await start;
+  assert.match(app.status(), /could not attach/);
+  assert.equal(app.statusReads(), 1);
+  assert.equal(app.pendingTimers(), 0);
+  assert.equal(app.keepOpen(), false);
+  assert.equal(app.nodes('.scene').hidden, true);
+  assert.equal(app.socket(), undefined);
+});
+
+test('missing WebGPU cannot report device failure after authorization is refused', async t => {
+  const app = executorPage(t);
+  app.setNoWebGpu();
+  app.refuseStatusAfter(1);
+  await openExecution(app.run, async () => assert.fail('missing WebGPU must not load Wasm'));
+  assert.match(app.status(), /could not be checked/);
+  assert.equal(app.socket(), undefined);
+  assert.equal(app.keepOpen(), false);
+  assert.deepEqual(app.wire, []);
+});
+
+test('a claim made during device startup hides and stops the losing panel before any upgrade', async t => {
+  const app = executorPage(t);
+  await openExecution(app.run, async () => ({...app.device, executor_device() {
+    app.setTaskStatus({attachment: 'claimed', state: 'running'});
+    return 'fixture device';
+  }}));
+  assert.equal(app.status(), 'Another tab has already started this run.');
+  assert.equal(app.statusReads(), 2);
+  assert.equal(app.pendingTimers(), 0);
+  assert.equal(app.keepOpen(), false);
+  assert.equal(app.nodes('.scene').hidden, true);
+  assert.equal(app.socket(), undefined);
+  assert.deepEqual(app.wire, []);
+  assert.equal(app.frames.length, 1);
+  app.frames.shift()();
+  assert.equal(app.frames.length, 0);
+});
+
+test('a socket closed before open checks a competing claim once and sends no messages', async t => {
+  const app = executorPage(t);
+  await openExecution(app.run, async () => app.device);
+  app.setTaskStatus({attachment: 'claimed', state: 'running'});
+  app.socket().close();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.status(), 'Another tab has already started this run.');
+  assert.equal(app.statusReads(), 3);
+  assert.equal(app.pendingTimers(), 0);
+  assert.equal(app.keepOpen(), false);
+  assert.equal(app.nodes('.scene').hidden, true);
+  assert.deepEqual(app.wire, []);
 });
 
 test('executor stages keep the tab open only until physics hands off to retention', async t => {

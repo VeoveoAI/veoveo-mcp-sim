@@ -474,20 +474,25 @@ export async function openExecution(run, loadViewer = viewer) {
   const state = document.getElementById('execution-status');
   const keepOpen = document.getElementById('execution-keep-open');
   const report = document.getElementById('execution-report');
+  const scene = document.querySelector('.scene');
   document.getElementById('execution').hidden = false;
   document.getElementById('replay-title').textContent = 'Browser simulation';
   message.hidden = true;
+  scene.hidden = true;
   const path = '/execute/' + run;
   let socket, panel, wasm, device, deviceProblem;
   let handshakeSent = false, active = false, processing = false, advancing = false, retaining = false;
   let failed = false, leaving = false, terminal = false;
+  const statusError = 'The browser Task could not be checked. Open the Task to check access.';
+  const attachError = 'This page could not attach to the browser Task. Open the Task for its outcome.';
   const readStatus = async () => {
     const response = await fetch(path + '/status', {
       credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) throw new Error('The browser Task is unavailable.');
     const value = await response.json();
-    if (value.run !== run || value.execution !== 'browser') throw new Error('The browser Task changed.');
+    if (value.run !== run || value.execution !== 'browser' || typeof value.terminal !== 'boolean' ||
+        ![null, 'waiting', 'claimed'].includes(value.attachment)) throw new Error('The browser Task changed.');
     if (/^[a-f0-9]{64}$/.test(value.compatibilityId ?? '')) {
       document.getElementById('execution-compatibility').textContent = 'Device compatibility ' + value.compatibilityId;
     }
@@ -508,6 +513,21 @@ export async function openExecution(run, loadViewer = viewer) {
     }
     return value;
   };
+  const stopUnattachedScene = () => {
+    keepOpen.hidden = true;
+    scene.hidden = true;
+    panel?.stop();
+  };
+  const stopIfUnavailable = status => {
+    if (status.terminal) {
+      stopUnattachedScene();
+      return true;
+    }
+    if (status.attachment !== 'claimed') return false;
+    state.textContent = 'Another tab has already started this run.';
+    stopUnattachedScene();
+    return true;
+  };
   const observeFinish = async () => {
     const until = performance.now() + 160_000;
     do {
@@ -517,7 +537,7 @@ export async function openExecution(run, loadViewer = viewer) {
     if (!failed) state.textContent = 'Report publication is pending. Open the Task to see its current status.';
   };
 
-  let startupError = 'The browser Task could not be checked. Open the Task to check access.';
+  let startupError = statusError;
   const finish = () => void observeFinish().catch(() => {
     if (!failed && !terminal) state.textContent = 'Open the Task to check its outcome.';
   });
@@ -535,14 +555,28 @@ export async function openExecution(run, loadViewer = viewer) {
   };
   const unavailableDevice = text => {
     deviceProblem = text;
-    keepOpen.hidden = true;
     state.textContent = text;
-    panel?.stop();
+    stopUnattachedScene();
   };
 
   try {
     state.textContent = 'Checking the browser Task…';
-    if ((await readStatus()).terminal) return;
+    let status = await readStatus();
+    if (stopIfUnavailable(status)) return;
+    if (status.attachment === null) {
+      state.textContent = 'Waiting for Sim to prepare the browser Task…';
+      const attachDeadline = performance.now() + 30_000;
+      while (status.attachment === null && performance.now() < attachDeadline) {
+        await delay(250);
+        if (performance.now() >= attachDeadline) break;
+        status = await readStatus();
+        if (stopIfUnavailable(status)) return;
+      }
+      if (status.attachment !== 'waiting') {
+        fail(attachError);
+        return;
+      }
+    }
     if (!navigator.gpu) {
       unavailableDevice('Running in this browser requires WebGPU.');
     } else {
@@ -553,6 +587,7 @@ export async function openExecution(run, loadViewer = viewer) {
       wasm = await loadViewer();
       state.textContent = 'Starting the Bevy WebGPU device…';
       startupError = 'Bevy could not start a compatible WebGPU device. Open the Task for its outcome.';
+      scene.hidden = false;
       wasm.start_executor();
       panel = replayPanel(wasm, true, false, code => {
         if (code === 'device-lost' && !handshakeSent) {
@@ -574,18 +609,15 @@ export async function openExecution(run, loadViewer = viewer) {
       if (failed) return;
       if (!device && !deviceProblem) unavailableDevice(startupError);
     }
-    if (!deviceProblem) state.textContent = 'Waiting to attach to the Task…';
-    startupError = 'This page could not attach to the browser Task. Open the Task for its outcome.';
-    let waiting;
-    const attachDeadline = performance.now() + 30_000;
-    while (!failed && !waiting && performance.now() < attachDeadline) {
-      const status = await readStatus();
-      if (status.terminal) { panel?.stop(); return; }
-      waiting = status.waiting === true;
-      if (!waiting) await delay(250);
+    startupError = statusError;
+    status = await readStatus();
+    if (failed || stopIfUnavailable(status)) return;
+    if (status.attachment !== 'waiting') {
+      stopUnattachedScene();
+      fail(attachError);
+      return;
     }
-    if (failed) return;
-    if (!waiting) throw new Error();
+    startupError = attachError;
     const endpoint = new URL(path + '/socket', location.origin);
     endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
     if (!deviceProblem) state.textContent = 'Connecting to the browser Task…';
@@ -636,8 +668,17 @@ export async function openExecution(run, loadViewer = viewer) {
           : 'The browser could not construct the admitted world. Open the Task for its outcome.', 'executionFailed');
       } finally { processing = false; }
     };
-    socket.onclose = () => {
-      if (failed || leaving || retaining) return;
+    socket.onclose = async () => {
+      if (failed || leaving || retaining || terminal) return;
+      if (!handshakeSent) {
+        stopUnattachedScene();
+        try {
+          if (!stopIfUnavailable(await readStatus())) state.textContent = attachError;
+        } catch {
+          state.textContent = statusError;
+        }
+        return;
+      }
       fail(active ? 'The browser execution connection closed. Open the Task to check its outcome.'
         : 'The connection closed before the first measurement. Open the Task to check its outcome.');
     };
@@ -646,6 +687,7 @@ export async function openExecution(run, loadViewer = viewer) {
       socket.close();
     }, { once: true });
   } catch {
+    stopUnattachedScene();
     fail(startupError);
   }
 }

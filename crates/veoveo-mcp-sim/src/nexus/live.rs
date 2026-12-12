@@ -48,6 +48,13 @@ struct ActiveRun {
 
 type BrowserClaim = Arc<Mutex<Option<oneshot::Sender<WebSocket>>>>;
 
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum BrowserAttachment {
+    Waiting,
+    Claimed,
+}
+
 #[derive(Default)]
 struct Window {
     waiting_for_gpu: bool,
@@ -133,17 +140,25 @@ impl LiveRuns {
     }
 
     pub(super) fn claim_browser(&self, run: TaskId) -> Option<oneshot::Sender<WebSocket>> {
-        self.active(run)?
-            .browser?
-            .lock()
-            .expect("browser claim")
-            .take()
+        let browser = self.active(run)?.browser?;
+        let mut claim = browser.lock().expect("browser claim");
+        if claim.as_ref()?.is_closed() {
+            return None;
+        }
+        claim.take()
     }
 
-    pub(super) fn browser_waiting(&self, run: TaskId) -> bool {
-        self.active(run)
-            .and_then(|active| active.browser)
-            .is_some_and(|claim| claim.lock().expect("browser claim").is_some())
+    fn browser_attachment(&self, run: TaskId, status: TaskStatus) -> Option<BrowserAttachment> {
+        if status != TaskStatus::Running {
+            return None;
+        }
+        let browser = self.active(run)?.browser?;
+        let claim = browser.lock().expect("browser claim");
+        match claim.as_ref() {
+            Some(sender) if sender.is_closed() => None,
+            Some(_) => Some(BrowserAttachment::Waiting),
+            None => Some(BrowserAttachment::Claimed),
+        }
     }
 
     pub(crate) fn compatibility(&self, run: TaskId) -> Option<crate::api::Digest> {
@@ -458,7 +473,7 @@ impl LiveRoutes {
             report = Some(candidate);
         }
         serde_json::json!({"run":run,"execution":"browser","terminal":task.is_terminal(),
-            "waiting":task.status == TaskStatus::Running && self.runs.browser_waiting(run),
+            "attachment":self.runs.browser_attachment(run, task.status),
             "retainedReport":report,"compatibilityId":compatibility,
             "state":task.status,"browserFailure":failure})
     }
@@ -915,15 +930,39 @@ mod tests {
         let native = TaskId::new();
         let browser = TaskId::new();
         let _native_lease = runs.start(native).unwrap();
+        assert_eq!(runs.browser_attachment(native, TaskStatus::Running), None);
+        assert_eq!(runs.browser_attachment(browser, TaskStatus::Running), None);
         let lease = runs.start_at(browser, RunExecution::Browser).unwrap();
         assert!(runs.claim_browser(native).is_none());
         assert!(runs.claim_browser(TaskId::new()).is_none());
-        assert!(runs.browser_waiting(browser));
+        assert_eq!(
+            runs.browser_attachment(browser, TaskStatus::Running),
+            Some(BrowserAttachment::Waiting)
+        );
         let claim = runs.claim_browser(browser).unwrap();
-        assert!(!runs.browser_waiting(browser));
+        assert_eq!(
+            runs.browser_attachment(browser, TaskStatus::Running),
+            Some(BrowserAttachment::Claimed)
+        );
+        assert_eq!(
+            runs.browser_attachment(browser, TaskStatus::Succeeded),
+            None
+        );
         assert!(runs.claim_browser(browser).is_none());
         drop(lease);
+        assert_eq!(runs.browser_attachment(browser, TaskStatus::Running), None);
         assert!(claim.is_closed());
+    }
+
+    #[test]
+    fn an_expired_browser_receiver_cannot_claim_or_mark_the_slot_claimed() {
+        let runs = Arc::new(LiveRuns::default());
+        let browser = TaskId::new();
+        let mut lease = runs.start_at(browser, RunExecution::Browser).unwrap();
+        drop(lease.browser.take().unwrap());
+        assert_eq!(runs.browser_attachment(browser, TaskStatus::Running), None);
+        assert!(runs.claim_browser(browser).is_none());
+        assert_eq!(runs.browser_attachment(browser, TaskStatus::Running), None);
     }
 
     #[test]
@@ -951,7 +990,10 @@ mod tests {
         assert_eq!(waiting.run, browser);
         assert_eq!(waiting.state, ObservationState::Waiting);
         assert!(waiting.frames.is_empty());
-        assert!(runs.browser_waiting(browser));
+        assert_eq!(
+            runs.browser_attachment(browser, TaskStatus::Running),
+            Some(BrowserAttachment::Waiting)
+        );
         let stopped = runs.observations(background, true);
         assert_eq!(stopped.state, ObservationState::Stopped);
         assert!(stopped.frames.is_empty());

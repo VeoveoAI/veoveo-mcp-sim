@@ -101,6 +101,21 @@ leaves a separate rerun available from tick zero. The Timeline marks a stepped
 point's required location beside its fork actions before submission. Same-location
 device compatibility requires the actual device at execution.
 
+The signed executor status describes its attachment as waiting, claimed or
+absent, with terminal status reported separately. It derives attachment
+from the live Task's existing one-shot claim slot. A Task without an eligible
+slot can still be preparing. A consumed slot belongs to the first executor
+until its live lease ends. The WebSocket upgrade makes the atomic claim.
+
+The executing page checks that status before loading WebAssembly and again
+before opening the socket after device startup. It waits for a preparing Task
+within the attachment deadline. A claimed Task shows that another tab already
+started it and offers the existing Task and live controls link. It does not
+load Bevy, start a second world or poll for the claim to become available.
+If another tab wins during startup, the losing page hides the viewer and
+stops its panel. A socket that closes before opening gets one status read to
+distinguish a competing claim or terminal outcome from an attachment failure.
+
 The executing page names actual startup stages as it loads the WebAssembly,
 initializes Bevy's device, attaches to the Task, constructs the admitted
 world, and sends the first measured pose. It shows advancement once it has
