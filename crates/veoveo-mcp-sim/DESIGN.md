@@ -378,8 +378,9 @@ reads the typed resource with its existing Hub CLI grant when a Hub is
 configured. Neither source asks for other package files. Bevy instantiates
 the GLB's rigid mesh and material scene and tracks its recursive dependencies.
 The shared link binding composes the authored visual origin once with the
-measured pose at the selected tick. It can assign the same render layers as
-the link's collider in a geographic view. Its primitive remains visible while
+measured pose at the selected tick. It mirrors the collider's render layers
+onto all instanced meshes before visibility propagates, including after a
+geographic depth setting changes. Its primitive remains visible while
 the GLB is loading or after a refusal. The HUD identifies those states.
 Historical recordings retain their original shape and meaning.
 

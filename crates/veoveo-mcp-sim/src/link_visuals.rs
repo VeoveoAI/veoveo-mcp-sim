@@ -2,10 +2,10 @@
 use crate::api::assembly::PartVisual;
 use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState, io::AssetSourceBuilder},
-    camera::visibility::RenderLayers,
+    camera::visibility::{RenderLayers, VisibilitySystems},
     gltf::{GltfAssetLabel, GltfLoaderSettings, convert_coordinates::GltfConvertCoordinates},
     prelude::*,
-    world_serialization::WorldInstanceReady,
+    world_serialization::{InstanceId, WorldInstanceReady},
 };
 use veoveo_types::TaskId;
 
@@ -24,10 +24,9 @@ impl LinkVisualSource {
     /// Mount a relative HTTP path under this page's own app origin.
     #[cfg(target_arch = "wasm32")]
     pub fn register_browser(app: &mut App) {
-        use bevy::asset::io::wasm::HttpWasmAssetReader;
         Self::register(
             app,
-            AssetSourceBuilder::new(|| Box::new(HttpWasmAssetReader::new("/simulation/visuals"))),
+            AssetSourceBuilder::new(|| Box::new(browser::Reader::new())),
         );
     }
 }
@@ -47,7 +46,10 @@ impl Plugin for LinkVisualPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LinkVisualStatus>()
             .add_observer(ready)
-            .add_systems(PreUpdate, show_available);
+            .add_systems(
+                PostUpdate,
+                show_available.before(VisibilitySystems::VisibilityPropagate),
+            );
     }
 }
 
@@ -55,7 +57,7 @@ impl Plugin for LinkVisualPlugin {
 struct Binding {
     collider: Entity,
     layers: Option<RenderLayers>,
-    instantiated: bool,
+    instance: Option<InstanceId>,
 }
 
 /// Attach the visual to the same measured parent as the primitive. An unavailable
@@ -67,7 +69,6 @@ pub fn attach(
     visual: &PartVisual,
     link: Entity,
     collider: Entity,
-    layers: Option<RenderLayers>,
 ) {
     let mut model = commands.spawn((
         ChildOf(link),
@@ -76,8 +77,8 @@ pub fn attach(
         Visibility::Hidden,
         Binding {
             collider,
-            layers,
-            instantiated: false,
+            layers: None,
+            instance: None,
         },
     ));
     if let Some(assets) = assets {
@@ -95,39 +96,29 @@ pub fn attach(
     }
 }
 
-fn ready(
-    event: On<WorldInstanceReady>,
-    mut bindings: Query<&mut Binding>,
-    spawner: Res<WorldInstanceSpawner>,
-    meshes: Query<(), With<Mesh3d>>,
-    mut commands: Commands,
-) {
-    let Ok(mut binding) = bindings.get_mut(event.entity) else {
-        return;
-    };
-    // RenderLayers are per mesh. Apply them before the instance becomes visible.
-    if let Some(layers) = &binding.layers {
-        for entity in spawner.iter_instance_entities(event.instance_id) {
-            if meshes.contains(entity) {
-                commands.entity(entity).insert(layers.clone());
-            }
-        }
+fn ready(event: On<WorldInstanceReady>, mut bindings: Query<&mut Binding>) {
+    if let Ok(mut binding) = bindings.get_mut(event.entity) {
+        binding.instance = Some(event.instance_id);
+        binding.layers = None;
     }
-    binding.instantiated = true;
 }
 
 fn show_available(
     mut status: ResMut<LinkVisualStatus>,
     assets: Res<AssetServer>,
-    bindings: Query<(Entity, &Binding, Option<&WorldAssetRoot>)>,
+    mut bindings: Query<(Entity, &mut Binding, Option<&WorldAssetRoot>)>,
     mut visibility: Query<&mut Visibility>,
+    spawner: Option<Res<WorldInstanceSpawner>>,
+    layers: Query<&RenderLayers>,
+    meshes: Query<(), With<Mesh3d>>,
+    mut commands: Commands,
 ) {
     let mut next = LinkVisualStatus::default();
-    for (entity, binding, root) in &bindings {
+    for (entity, mut binding, root) in &mut bindings {
         let ready = if let Some(root) = root {
             match assets.get_load_states(root.0.id()) {
                 Some((LoadState::Loaded, _, RecursiveDependencyLoadState::Loaded))
-                    if binding.instantiated =>
+                    if binding.instance.is_some() =>
                 {
                     true
                 }
@@ -145,6 +136,22 @@ fn show_available(
             next.unavailable += 1;
             false
         };
+        if let (Some(instance), Some(spawner)) = (binding.instance, spawner.as_deref()) {
+            let desired = layers.get(binding.collider).ok();
+            if binding.layers.as_ref() != desired {
+                for mesh in spawner
+                    .iter_instance_entities(instance)
+                    .filter(|child| meshes.contains(*child))
+                {
+                    if let Some(layer) = desired {
+                        commands.entity(mesh).insert(layer.clone());
+                    } else {
+                        commands.entity(mesh).remove::<RenderLayers>();
+                    }
+                }
+                binding.layers = desired.cloned();
+            }
+        }
         if let Ok(mut model) = visibility.get_mut(entity) {
             model.set_if_neq(if ready {
                 Visibility::Inherited
@@ -161,6 +168,55 @@ fn show_available(
         }
     }
     status.set_if_neq(next);
+}
+
+#[cfg(target_arch = "wasm32")]
+mod browser {
+    use crate::api::live::ReadVehicleVisual;
+    use bevy::asset::io::{
+        AssetReader, AssetReaderError, PathStream, Reader as Bytes, VecReader,
+        wasm::HttpWasmAssetReader,
+    };
+    use std::path::Path;
+
+    pub(super) struct Reader(HttpWasmAssetReader);
+
+    impl Reader {
+        pub(super) fn new() -> Self {
+            Self(HttpWasmAssetReader::new("/simulation/visuals"))
+        }
+    }
+
+    impl AssetReader for Reader {
+        async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Bytes + 'a, AssetReaderError> {
+            if path
+                .to_str()
+                .and_then(ReadVehicleVisual::from_asset_path)
+                .is_none()
+            {
+                return Err(AssetReaderError::NotFound(path.to_owned()));
+            }
+            self.0.read(path).await
+        }
+
+        async fn read_meta<'a>(
+            &'a self,
+            path: &'a Path,
+        ) -> Result<impl Bytes + 'a, AssetReaderError> {
+            Err::<VecReader, _>(AssetReaderError::NotFound(path.to_owned()))
+        }
+
+        async fn read_directory<'a>(
+            &'a self,
+            path: &'a Path,
+        ) -> Result<Box<PathStream>, AssetReaderError> {
+            Err(AssetReaderError::NotFound(path.to_owned()))
+        }
+
+        async fn is_directory<'a>(&'a self, _: &'a Path) -> Result<bool, AssetReaderError> {
+            Ok(false)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -211,7 +267,6 @@ mod tests {
             &appearance,
             parent,
             shape,
-            None,
         );
         world.flush();
         app.update();
@@ -224,5 +279,62 @@ mod tests {
         assert_eq!(transform.translation, Vec3::new(0.0, 0.3, 0.1));
         assert_eq!(*visibility, Visibility::Hidden);
         assert_eq!(world.resource::<LinkVisualStatus>().unavailable, 1);
+    }
+
+    #[test]
+    fn a_late_instance_and_subsequent_depth_changes_follow_the_colliders_layer() {
+        use bevy::world_serialization::WorldSerializationPlugin;
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+            LinkVisualPlugin,
+        ))
+        .register_type::<Mesh3d>()
+        .register_type::<Transform>()
+        .register_type::<GlobalTransform>()
+        .register_type::<Visibility>()
+        .register_type::<InheritedVisibility>()
+        .register_type::<ViewVisibility>()
+        .register_type::<bevy::transform::components::TransformTreeChanged>();
+        let world = app.world_mut();
+        let collider = world
+            .spawn((Visibility::Inherited, RenderLayers::layer(0)))
+            .id();
+        let visual = world
+            .spawn((
+                Visibility::Hidden,
+                Binding {
+                    collider,
+                    layers: None,
+                    instance: None,
+                },
+            ))
+            .id();
+        app.update();
+        let world = app.world_mut();
+        world.entity_mut(collider).insert(RenderLayers::layer(8));
+        let mut asset = World::new();
+        asset.spawn(Mesh3d(Handle::default()));
+        let asset = world
+            .resource_mut::<Assets<WorldAsset>>()
+            .add(WorldAsset::new(asset));
+        world.entity_mut(visual).insert(WorldAssetRoot(asset));
+        app.update();
+        let world = app.world_mut();
+        let mut meshes = world.query_filtered::<Entity, With<Mesh3d>>();
+        let mesh = meshes.single(world).unwrap();
+        assert_eq!(
+            world.get::<RenderLayers>(mesh),
+            Some(&RenderLayers::layer(8))
+        );
+        world.entity_mut(collider).insert(RenderLayers::layer(0));
+        app.update();
+        assert_eq!(
+            app.world().get::<RenderLayers>(mesh),
+            Some(&RenderLayers::layer(0))
+        );
     }
 }

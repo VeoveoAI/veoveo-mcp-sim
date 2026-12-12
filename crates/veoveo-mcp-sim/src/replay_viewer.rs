@@ -525,15 +525,7 @@ fn setup(
                     ))
                     .id();
                 if let Some(visual) = &part.visual {
-                    link_visuals::attach(
-                        &mut commands,
-                        model_assets,
-                        run,
-                        visual,
-                        link,
-                        shape,
-                        None,
-                    );
+                    link_visuals::attach(&mut commands, model_assets, run, visual, link, shape);
                 }
                 part_index += 1;
             }
