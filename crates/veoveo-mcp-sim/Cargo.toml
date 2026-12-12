@@ -12,8 +12,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-link-visuals = ["contract", "dep:bevy", "bevy/bevy_gltf", "bevy/png"]
-replay-render = ["link-visuals", "dep:bevy_ecs"]
+link-visuals = ["contract", "dep:bevy", "dep:bevy_ecs", "bevy/bevy_gltf", "bevy/png"]
+replay-render = ["link-visuals"]
 replay-viewer = ["replay-render", "dep:anyhow", "dep:base64", "dep:clap", "dep:futures", "dep:sha2", "dep:tokio", "dep:url", "dep:veoveo-hub-sdk-cli", "veoveo-hub-sdk/client"]
 replay-web = ["replay-render", "dep:wasm-bindgen"]
 nexus-kernel = ["contract", "dep:anyhow", "dep:khal", "dep:nexus3d", "dep:quick-xml", "dep:rapier3d-urdf", "dep:sha2", "dep:url", "dep:wasmi"]

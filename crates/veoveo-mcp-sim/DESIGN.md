@@ -395,6 +395,8 @@ onto all instanced meshes before visibility propagates, including after a
 geographic depth setting changes. Its primitive remains visible while
 the GLB is loading or after a refusal. The HUD identifies those states.
 Historical recordings retain their original shape and meaning.
+The `link-visuals` feature declares its Bevy ECS dependency directly so
+Earth can compile the binding independently of the Sim server or replay viewer.
 
 The descriptor binds up to four wheel motor names and integer slots to
 declared continuous or revolute joints. Each publishes its target angular

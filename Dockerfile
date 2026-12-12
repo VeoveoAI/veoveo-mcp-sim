@@ -29,6 +29,7 @@ RUN --mount=type=cache,id=veoveo-mcp-sim-cargo-registry,target=/usr/local/cargo/
     --mount=type=cache,id=veoveo-mcp-sim-target,target=/home/sandbox/src/target,uid=1000,sharing=locked \
     cargo fmt --all -- --check \
     && cargo clippy --locked --all-targets --all-features -- -D warnings \
+    && cargo check --locked --no-default-features --features link-visuals --lib \
     && cargo test --locked --workspace --all-targets \
     && cargo test --locked --features server --all-targets \
     && cargo test --locked --no-default-features --features replay-viewer --lib --bin nexus-replay \
