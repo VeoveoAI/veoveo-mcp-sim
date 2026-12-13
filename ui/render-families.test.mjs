@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, appLocation = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, refuseFirstRerun = false, liveFamily = null } = {}) {
+function fixture(family, { ownOrigin = true, appLocation = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, nexusGeographic = undefined, refuseFirstRerun = false, liveFamily = null } = {}) {
   const heldTimelineReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
@@ -44,6 +44,7 @@ function fixture(family, { ownOrigin = true, appLocation = false, paired = false
   const report = { report:'fixture-report', createdAt:'2026-11-24T06:00:00Z', replayArguments:{ scenario:`scenarios/${family === 'training' ? 'train-a1' : 'locomotion'}.rhai` }, document:{ physical:{ mission, recording:{status:family === 'training'?'not_requested':'complete'} }, outputs:family === 'training'?{}:{video:{artifact:'fixture-video'}}, replay:{arguments:{scenario:`scenarios/${family === 'training'?'train-a1':'locomotion'}.rhai`}} } };
   if(nexusReportId)report.report=nexusReportId;
   if(nexusRecording)report.poseRecording=nexusRecording;
+  if(nexusGeographic!==undefined)report.recordingGeographic=nexusGeographic;
   report.reviewUri='https://sim.example/review/'+report.report;
   if(recordedSelection)report.document.selection=recordedSelection;
   if(projectContext)report.document.inputs={project:{repository:'ab'.repeat(16),revision:'cd'.repeat(32)}};
@@ -2213,6 +2214,7 @@ test('recording actions stay directly below the selected tick across a native Ti
  await settle();
  const panel=app.ids.get('inspection');
  const [actions]=panel.children.filter(child=>child.attributes['aria-label']==='Recording actions');
+ assert.deepEqual(actions.querySelectorAll('button').map(item=>item.textContent),['Replay in 3D','Open pose recording']);
  const button=actions.querySelectorAll('button').find(control=>control.textContent==='Replay in 3D');
  const tick=panel.children.find(child=>child.tagName==='p'&&child.attributes['aria-live']==='polite');
  const tree=panel.children.find(child=>child.id==='native-history');
@@ -2238,7 +2240,7 @@ test('a native selection reopens in Sim and seeks Earth only at its matching rec
  const root='run-'+'a'.repeat(32)+':0',delivery='run-'+'a'.repeat(32)+':1',other='run-'+'a'.repeat(32)+':2';
  const nexusTimeline={point:other,recordedPoint:other,ancestors:[root,delivery,other],
   nexusDeliveries:[{entity:'rover-east',tick:299,point:delivery}],document:{frames:[{},{}]}};
- const options={ownOrigin:false,nexusTimeline,nexusReportId:report,nexusRecording:recording};
+ const options={ownOrigin:false,nexusTimeline,nexusReportId:report,nexusRecording:recording,nexusGeographic:true};
  const app=fixture('motion',{...options,explicitReport:true});
  await settle();
  const action=(app,text)=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent===text);
@@ -2278,7 +2280,7 @@ test('Hub replay replaces the current Runs entry and Back restores its cursor in
  const root='run-'+'a'.repeat(32)+':0',first='run-'+'b'.repeat(32)+':1',last='run-'+'b'.repeat(32)+':2';
  const nexusTimeline={point:last,recordedPoint:last,ancestors:[root,first,last],document:{frames:[{},{}]},
   nexusDeliveries:[{entity:'rover-west',tick:414,point:first},{entity:'rover-east',tick:471,point:last}]};
- const options={ownOrigin:false,nexusTimeline,nexusReportId:report,nexusRecording:recording,appLocation:true};
+ const options={ownOrigin:false,nexusTimeline,nexusReportId:report,nexusRecording:recording,nexusGeographic:true,appLocation:true};
  const app=fixture('motion',{...options,explicitReport:true});
  await settle();
  const action=(app,text)=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent===text);
@@ -2576,6 +2578,96 @@ test('live candidates stay readable without control and the App never sends Appl
  await app.moveOffers.at(-1).apply('exchange');
  assert.ok(!app.calls.includes('apply_move'));
  app.sendNotification('ui/resource-teardown',{});
+});
+
+test('launched and reopened Tasks offer Earth only with fresh geographic eligibility',async()=>{
+ const run='019a5b30-0000-7000-8000-000000000007',handle='gtr_'+'X'.repeat(43),point='run-'+'a'.repeat(32)+':0';
+ const observations='sim://runs/'+run+'/observations';
+ const common={ownOrigin:false,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
+ for(const reopened of [false,true]){
+  const liveFamily={launchIds:[handle],manualPoll:true,statuses:{},tasks:{}};
+  const set=(geographic,waiting=false)=>{
+   const live={uri:observations,execution:'background',...(waiting?{}:{geographic,moves:true,canApply:true,lastTick:8,point})};
+   liveFamily.tasks[handle]={taskId:handle,status:'working',_meta:{'ai.veoveo/sim-live':live}};
+   liveFamily.statuses[run]={...live,run,state:waiting?'waiting':'running',observations};
+  };
+  set(undefined,true);
+  const opts=reopened?{beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}]}:{};
+  const app=fixture('motion',{...common,...opts,liveFamily});
+  await settle();
+  if(!reopened){
+   app.ids.get('nexus-url').value='https://example.test/scenario.rhai';
+   app.ids.get('nexus-execution').value='background';
+   await app.ids.get('nexus-start').onclick();
+   await app.pollTask();
+  }
+  const earth=app.ids.get('earth-live'),bevy=app.ids.get('nexus-live'),moves=app.ids.get('live-moves');
+  assert.equal(earth.hidden,true);
+  assert.equal(bevy.hidden,false);
+  set(false);await app.pollTask();
+  assert.equal(earth.hidden,true);
+  assert.equal(bevy.hidden,false);
+  assert.equal(moves.hidden,false);
+  set(true);await app.pollTask();
+  assert.equal(earth.hidden,false);
+  const method=reopened?'resources/read':'tasks/get';
+  const reads=()=>app.nativeCalls.filter(call=>call.method===method).length;
+  const links=()=>app.nativeCalls.filter(call=>call.method==='ui/open-link');
+  const count=reads();
+  await earth.onclick();
+  assert.equal(reads(),count+1);
+  assert.equal(links().at(-1).params.url,'/apps/earth/globe?run='+run);
+  const action=earth.onclick;
+  set(false);
+  await action();
+  assert.equal(links().length,1);
+  assert.equal(earth.hidden,true);
+  assert.equal(earth.onclick,null);
+  assert.equal(bevy.hidden,false);
+  assert.equal(moves.hidden,false);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+test('Nexus success opens its report while Recent runs waits and keeps a newer selection',async()=>{
+ const parent='019a5b30-0000-7000-8000-000000000001',report='019a5b30-0000-7000-8000-000000000002';
+ const newer='019a5b30-0000-7000-8000-000000000003',run='019a5b30-0000-7000-8000-000000000007';
+ const recording='019a5b30-0000-7000-8000-000000000009',handle='gtr_'+'X'.repeat(43),point='run-'+'a'.repeat(32)+':0';
+ const observations='sim://runs/'+run+'/observations';
+ for(const reopened of [false,true]){
+  const liveFamily={launchIds:[handle],manualPoll:true,statuses:{[run]:{run,state:'running',observations}},
+   tasks:{[handle]:{taskId:handle,status:'working',_meta:{'ai.veoveo/sim-live':{uri:observations}}}}};
+  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusOrigin:'https://hub.example',nexusReportId:parent,
+   nexusRecording:recording,nexusGeographic:true,holdListing:true,holdRunRead:true,liveFamily,
+   nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}}});
+  const inspection=app.ids.get('inspection');
+  const action=label=>inspection.querySelectorAll('button').find(item=>item.textContent===label);
+  await settle();app.releaseListingReads();await settle();app.releaseRunReads();await settle();
+  assert.ok(action('Replay in Earth'));
+  if(reopened){
+   app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',task:run}});
+   await settle();
+  }else await action('Run again').onclick();
+  liveFamily.tasks[handle]={taskId:handle,status:'completed',result:{structuredContent:{metadata:{report}}}};
+  liveFamily.statuses[run]={run,state:'completed',report};
+  const pending=app.pollTask();
+  await settle();
+  assert.equal(app.openedReports.at(-1),report);
+  assert.equal(inspection.querySelector('h1')?.textContent,'Opening the selected run');
+  assert.equal(action('Replay in Earth'),undefined);
+  if(reopened){
+   app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:newer}});
+   await settle();
+   app.releaseRunRead(1);
+   await settle();
+   app.releaseRunRead(0);
+  }else app.releaseRunReads();
+  await settle();
+  assert.equal(app.ids.get('report-id').value,reopened?newer:report);
+  app.releaseListingReads();await pending;
+  assert.equal(app.ids.get('report-id').value,reopened?newer:report);
+  app.sendNotification('ui/resource-teardown',{});
+ }
 });
 
 test('returning to the parent can launch a second child while the first keeps running',async()=>{

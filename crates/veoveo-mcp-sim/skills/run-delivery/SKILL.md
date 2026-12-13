@@ -43,8 +43,10 @@ start from tick zero on another device.
 For either execution location, use **Watch live in 3D** in the Task panel to
 open the read-only Bevy WebGPU viewer in the browser. You can hold an observed
 tick or follow the latest one while physics advances. Closing the observer
-does not stop the executor. Use **Follow in Earth** for a geographically
-anchored run on a paired Earth deployment.
+does not stop the executor. **Follow in Earth** is available on a paired
+Earth deployment when `_meta["ai.veoveo/sim-live"].geographic` from
+`tasks/get`, or `geographic` from `sim://runs/{run}` when reopened, is `true`.
+Use **Watch live in 3D** for local and initializing runs.
 
 Use the returned Hub Task handle as `taskId` for `tasks/get` and `tasks/cancel`.
 Keep it separate from the native run UUID in the observation URI and its
@@ -102,8 +104,10 @@ tick. Omit it to open at the start.
 Use **Focus** in a vehicle row to follow that vehicle with the 3D camera.
 You can orbit and zoom around it. **Reset view** returns to the full course.
 
-Use **Replay in Earth** for a geographically anchored recording on a paired
-Earth deployment. Through MCP, call `earth__open_simulation` with `{"run":"…"}`
+Use **Replay in Earth** on a paired Earth deployment when the current
+`sim__inspect_run` result has `recordingGeographic: true`. With a readable
+local recording, **Replay in 3D** and **Open pose recording** remain available.
+Through MCP, call `earth__open_simulation` with `{"run":"…"}`
 for live viewing or `{"recording":"…","tick":0}` for a retained recording held
 at a verified tick. Open the returned Earth App link as the caller.
 

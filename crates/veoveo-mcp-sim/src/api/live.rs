@@ -193,6 +193,8 @@ pub struct RunStatus {
     pub moves: bool,
     pub can_apply: bool,
     pub report: Option<ArtifactId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub geographic: bool,
     #[serde(default)]
     pub execution: super::RunExecution,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,7 +232,7 @@ pub struct GeographicAnchor {
 }
 
 impl GeographicAnchor {
-    pub(super) fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         (-90.0..=90.0).contains(&self.latitude)
             && (-180.0..=180.0).contains(&self.longitude)
             && (-11_000.0..=100_000_000.0).contains(&self.ellipsoid_height_m)

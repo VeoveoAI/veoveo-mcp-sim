@@ -274,6 +274,14 @@ impl LiveRuns {
         Some((window.frames.back()?.tick, window.native?))
     }
 
+    pub(crate) fn geographic(&self, run: TaskId) -> bool {
+        let Some(active) = self.active(run) else {
+            return false;
+        };
+        let window = active.window.lock().expect("live observation window");
+        !window.frames.is_empty() && window.anchor.as_ref().is_some_and(GeographicAnchor::valid)
+    }
+
     pub(super) async fn enqueue(
         &self,
         request: RerouteVehicle,
@@ -584,6 +592,7 @@ impl LiveRoutes {
             moves,
             can_apply,
             report,
+            geographic: !task.is_terminal() && self.runs.geographic(run),
             execution,
             compatibility_id,
             fork_failure,
@@ -1137,6 +1146,46 @@ mod tests {
         assert!(runs.claim_browser(browser).is_some());
     }
 
+    #[test]
+    fn only_an_active_measured_window_with_a_valid_anchor_is_geographic() {
+        let runs = Arc::new(LiveRuns::default());
+        let run = TaskId::new();
+        let lease = runs.start(run).unwrap();
+        assert!(!runs.geographic(run));
+        let publish = |tick, anchor| {
+            lease.publish(
+                anchor,
+                Vec::new(),
+                ObservationFrame {
+                    tick,
+                    poses: Vec::new(),
+                    part_poses: Vec::new(),
+                },
+                &[],
+                None,
+            );
+        };
+        publish(0, None);
+        assert!(!runs.geographic(run));
+        let anchor = GeographicAnchor {
+            latitude: 12.0,
+            longitude: -42.0,
+            ellipsoid_height_m: 25.0,
+        };
+        publish(
+            1,
+            Some(GeographicAnchor {
+                latitude: 91.0,
+                ..anchor.clone()
+            }),
+        );
+        assert!(!runs.geographic(run));
+        publish(2, Some(anchor));
+        assert!(runs.geographic(run));
+        drop(lease);
+        assert!(!runs.geographic(run));
+    }
+
     #[tokio::test]
     async fn duplicate_start_preserves_the_original_run_and_end_resolves_queued_callers() {
         let runs = Arc::new(LiveRuns::default());
@@ -1292,6 +1341,7 @@ mod tests {
                 "outputs":{"recording":{"artifact":member}}}),
             replay_arguments: None,
             pose_recording: Some(member),
+            recording_geographic: false,
             review_uri: None,
         };
         let final_window = terminal_window(run, &report, &bytes).unwrap();

@@ -210,6 +210,7 @@ mod tests {
             document: json!({"selection":{"robot":{"name":"Selected test robot"}},
                 "physical":{"mission":{"status":"completed"}}}),
             pose_recording: None,
+            recording_geographic: false,
             replay_arguments: serde_json::from_value(json!({
                 "repository":"ab".repeat(16),"revision":format!("@{}","cd".repeat(32)),
                 "scenario":"scenarios/walk.json"

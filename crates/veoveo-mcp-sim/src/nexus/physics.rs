@@ -80,6 +80,94 @@ pub(super) struct Recording {
     pub native_head: axionomy_store::Point,
 }
 
+#[cfg(test)]
+#[test]
+fn a_bounded_header_matches_the_actual_recording_writer() {
+    use super::recording_geography::matches_header;
+    use serde_json::json;
+
+    let invocation = veoveo_types::TaskId::new();
+    let store = axionomy_store::Store::memory().unwrap();
+    let digest = crate::admission::digest(b"scenario input");
+    let mut recording = Recording {
+        format: RECORDING_FORMAT,
+        frame: NEXUS_FRAME,
+        invocation,
+        execution: RunExecution::Browser,
+        ticks_per_second: TICKS_PER_SECOND,
+        input_digests: InputDigests {
+            scenario: digest.clone(),
+            vehicles: vec![digest.clone(); 4],
+            setup_data: vec![digest.clone(); 12],
+            visuals: vec![digest.clone(); 4 * crate::api::assembly::MAX_PARTS_PER_VEHICLE],
+            ground: Some(digest),
+        },
+        geographic_anchor: Some(GeographicAnchor {
+            latitude: 17.25,
+            longitude: -29.5,
+            ellipsoid_height_m: 35.0,
+        }),
+        ground: Some(crate::api::ground::test_grid()),
+        route_ancestors: Vec::new(),
+        continuation_id: None,
+        native_economy: None,
+        vehicles: Vec::new(),
+        frames: Vec::new(),
+        reroutes: Vec::new(),
+        authored_reroutes: Vec::new(),
+        deliveries: Vec::new(),
+        native_moves: Vec::new(),
+        mission_outcome: "completed",
+        native_head: axionomy_store::Point {
+            run: store.mint_run(),
+            step: 0,
+        },
+    };
+    let report = json!({"execution":recording.execution,"inputDigests":recording.input_digests});
+    let encoded = serde_json::to_string_pretty(&recording).unwrap();
+    let end = encoded.find("\"ground\": {").unwrap() + "\"ground\": {".len();
+    assert!(end < super::recording_geography::HEADER_LIMIT as usize);
+    assert!(matches_header(
+        &encoded.as_bytes()[..end],
+        invocation,
+        &report
+    ));
+    assert!(!matches_header(
+        &encoded.as_bytes()[..end],
+        veoveo_types::TaskId::new(),
+        &report
+    ));
+    assert!(!matches_header(
+        &encoded.as_bytes()[..end],
+        invocation,
+        &json!({})
+    ));
+    let cut = encoded.find("\"ellipsoidHeightM\"").unwrap();
+    assert!(!matches_header(
+        &encoded.as_bytes()[..cut],
+        invocation,
+        &report
+    ));
+    let duplicate = encoded.replacen(
+        "\"geographicAnchor\"",
+        "\"format\": null, \"geographicAnchor\"",
+        1,
+    );
+    assert!(!matches_header(duplicate.as_bytes(), invocation, &report));
+    recording.geographic_anchor.as_mut().unwrap().latitude = 91.0;
+    assert!(!matches_header(
+        &serde_json::to_vec(&recording).unwrap(),
+        invocation,
+        &report
+    ));
+    recording.geographic_anchor = None;
+    assert!(!matches_header(
+        &serde_json::to_vec(&recording).unwrap(),
+        invocation,
+        &report
+    ));
+}
+
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AuthoredReroute {

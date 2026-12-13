@@ -321,6 +321,7 @@ mod tests {
             document: json!({"backend":"nexus","taskId":run,"physical":{"mission":{"lastTick":1}}}),
             replay_arguments: None,
             pose_recording: Some(ArtifactId::new()),
+            recording_geographic: false,
             review_uri: None,
         }
     }

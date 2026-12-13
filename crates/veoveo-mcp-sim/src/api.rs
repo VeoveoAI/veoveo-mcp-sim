@@ -261,6 +261,9 @@ pub struct RunInspection {
     /// The currently readable Nexus pose recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pose_recording: Option<ArtifactId>,
+    /// The currently admitted recording has a verified geographic anchor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recording_geographic: bool,
     /// Canonical authenticated App-origin review, bound after this report read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_uri: Option<String>,

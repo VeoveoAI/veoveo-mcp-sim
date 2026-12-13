@@ -1053,9 +1053,14 @@ legacy inspection or controller. Host `scenarioUrl` input may fill the field
 but never starts a Task. Project browsing and historical inspection retain
 their caller-authorized read paths.
 
-The current App-owned Nexus Task links to Earth using the run UUID in its
-authorized live observation resource. A retained Nexus report shows its
-actual mission outcome, final tick and delivery entity/tick facts. **Replay in
+**Follow in Earth** uses the run UUID in the authorized live resource. Both
+Task discovery and reopened Run status advertise geographic eligibility only
+while the current measured window has a validated anchor. The action checks
+the active Task again before opening Earth. Local and initializing runs keep
+their independent Sim viewer and live controls.
+
+A retained Nexus report shows its actual mission outcome, final tick and
+delivery entity/tick facts. **Replay in
 3D** rechecks the selected report through `inspect_run` and opens its exact
 server-issued `/review/{report}/3d` link on Sim's authenticated App origin.
 The viewer opens held at the measured tick of the selected native point,
@@ -1073,6 +1078,10 @@ point, the replay action uses the normal open-link behavior.
 The recording actions sit directly under the selected tick and above the
 expanded TimelineTree. Changing native points updates the tick and tree
 without rebuilding or rebinding the recording actions.
+
+When a successful Nexus Task supplies its retained report, Runs enters that
+report’s loading state immediately and refreshes Recent runs independently.
+The normal report selection guard preserves a newer user selection.
 
 The browser page and its same-origin recording request require the current
 caller's Sim App access and independent report and recording admissions.
@@ -1130,10 +1139,18 @@ height. Work is limited to the selected held tick and its current appearance.
 Closing inspection, resuming playback or losing the source clears its readout.
 The browser viewer uses its existing authorized recording and visual reads.
 
-**Replay in Earth** is a separate geographic action using normal cross-App
-navigation. The pose recording action opens the authenticated Hub Artifact
-item root, where Artifact resolves its stored filename and checks the caller
-again. The legacy player and Timeline retain their existing report contract.
+**Replay in Earth** is available when a selected report’s currently admitted
+recording proves a geographic anchor. Selected `inspect_run` reads a bounded
+header through Artifact after the independent member check and binds it to the
+report and Sim-produced recording. It returns only geographic eligibility and
+repeats the check on activation. An absent, invalid or unreadable header leaves
+Sim replay, the Artifact action and the Timeline available under their own
+grants. Lists, family lookups and internal replay reads do not probe headers.
+The comparison uses the same eligibility from its fully verified recordings.
+Earth reauthorizes and verifies the recording on entry. The pose recording
+action opens the authenticated Hub Artifact item root, where Artifact resolves
+its stored filename and checks the caller again. The separate full review keeps
+its existing player and native Timeline actions.
 
 Discovery reads Artifact's native caller-authorized JSON-media-type collection
 (newest Artifact IDs first) with its own opaque continuation cursor, then selects
@@ -2570,8 +2587,9 @@ that point in the existing TimelineTree, independently of pose recording and
 Earth access. Inspecting history performs no physics or domain actions.
 
 When the selected native point is the run's canonical root or a verified
-delivery, Replay in Earth opens the current authorized pose recording at
-its exact physical tick. The root maps to tick zero. Other native steps
+delivery, the replay actions open the current authorized pose recording at
+its exact physical tick. Earth requires verified geographic eligibility.
+The root maps to tick zero. Other native steps
 may have no captured physical tick. The App names that absence and offers
 the ordinary recording link. A replay action first rechecks the report and
 uses only its currently authorized pose recording.

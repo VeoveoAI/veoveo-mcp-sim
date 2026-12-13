@@ -9,6 +9,7 @@ mod ledger;
 pub(crate) mod live;
 mod model;
 mod physics;
+pub(crate) mod recording_geography;
 pub(crate) mod script;
 mod task;
 mod visuals;
@@ -106,14 +107,12 @@ impl Scenario {
                 "vehicle identifiers must be distinct"
             );
         }
-        if let Some(anchor) = &self.geographic_anchor {
-            ensure!(
-                (-90.0..=90.0).contains(&anchor.latitude)
-                    && (-180.0..=180.0).contains(&anchor.longitude)
-                    && (-11_000.0..=100_000_000.0).contains(&anchor.ellipsoid_height_m),
-                "geographic anchor is outside the WGS84 coordinate bounds"
-            );
-        }
+        ensure!(
+            self.geographic_anchor
+                .as_ref()
+                .is_none_or(GeographicAnchor::valid),
+            "geographic anchor is outside the WGS84 coordinate bounds"
+        );
         Ok(())
     }
 }

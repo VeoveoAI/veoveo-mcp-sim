@@ -1140,7 +1140,8 @@ function nexusRecordingLink(value,target='earth',tick){
    return url.href;
   }catch{return null}
  }
- return target==='artifact'?'/view/artifact/'+id+'/':earthApp('recording',id,tick);
+ if(target==='artifact')return '/view/artifact/'+id+'/';
+ return target==='earth'&&value.recordingGeographic===true?earthApp('recording',id,tick):null;
 }
 function nexusTick(history){
  const point=history?.nexusSelectedPoint??history?.data?.point;
@@ -1160,10 +1161,9 @@ function nexusExecutorLink(meta){
   return url.origin===nexusAppOrigin&&!url.username&&!url.password&&!url.search&&!url.hash&&url.pathname==='/execute/'+meta.run?url.href:null;
  }catch{return null}
 }
-function nexusLiveLink(task){
- if(!['working','input_required'].includes(task.status))return null;
- const run=nexusRunId(task._meta?.['ai.veoveo/sim-live']?.uri);
- return run?earthApp('run',run):null;
+function nexusLiveLink(meta){
+ const run=nexusRunId(meta?.uri);
+ return run&&run===meta.run&&meta.geographic===true?earthApp('run',run):null;
 }
 function nexusObserverLink(meta){
  const run=nexusRunId(meta?.uri);
@@ -2024,7 +2024,7 @@ function renderNexus(value){
  if(!fullReview)root.append(nexusFamily(value));
 }
 function nexusRecordingActions(value){
- if(!nexusRecordingLink(value))return node('p','A pose recording is not available to this account.','muted');
+ if(!nexusRecordingLink(value,'artifact'))return node('p','A pose recording is not available to this account.','muted');
  const actions=node('div',undefined,'actions');
  actions.setAttribute('role','group');
  actions.setAttribute('aria-label','Recording actions');
@@ -2043,19 +2043,24 @@ function nexusRecordingActions(value){
     &&(!replay||(!requestedProjects&&currentHistory()===history
      &&history?.query===query&&history?.nexusSelectedPoint===point&&!history?.nexusPending));
    button.disabled=true;
+   let verified=false;
    try{
     const fresh=await tool('inspect_run',{report:value.report});
     if(!current())return;
     if(fresh.report!==value.report)throw Error('The report read belongs to another selection.');
     const url=nexusRecordingLink(fresh,target,tick);
     if(!url){selected=fresh;render();return;}
+    verified=true;
     if(replay&&hostAppLocation&&!fullReview&&uuidPattern.test(fresh.report)
      &&point&&nativePointId(point)===point&&history?.data?.ancestors?.includes(point)){
      await request('ai.veoveo/app-location',{action:'replace',arguments:{view:'runs',report:fresh.report,point}});
      if(!current())return;
     }
     await request('ui/open-link',{url});
-   }catch(failure){if(current())error(failure)}
+   }catch(failure){if(current()){
+    if(target==='earth'&&!verified){button.hidden=true;button.onclick=null;}
+    error(failure);
+   }}
    finally{button.disabled=false}
   };
   actions.append(button);
@@ -2101,10 +2106,11 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick){
   for(const [name,side] of sides){
    const section=node('section',undefined,'nexus-comparison-side');
    section.append(node('h3',name),node('p',executionLabels[side.execution],'source-note'),node('p',`Final tick ${side.lastTick}`));
-   const output=side.geographic?earthApp('recording',side.recording,sample):'/view/artifact/'+encodeURIComponent(side.recording);
+   const geographic=side.geographic===true;
+   const output=geographic?earthApp('recording',side.recording,sample):'/view/artifact/'+encodeURIComponent(side.recording);
    if(output){
     const replay=node('div',undefined,'asset-links');
-    replay.append(link(side.geographic?`Replay ${name.toLowerCase()} at tick ${sample} ↗`:'Open pose file ↗',output));
+    replay.append(link(geographic?`Replay ${name.toLowerCase()} at tick ${sample} ↗`:'Open pose file ↗',output));
     section.append(replay);
    }
    const timeline=node('div',undefined,'nexus-comparison-timeline'),events=node('ul');
@@ -2478,7 +2484,7 @@ function closeLiveMoves(){
 function clearNexusTask(){
  clearTimeout(pollTimer);currentTask=null;closeLiveMoves();$('task').hidden=true;
  $('task-detail').textContent='';$('task-native').hidden=true;$('live-moves').hidden=true;
- $('nexus-live').hidden=true;$('nexus-live').onclick=null;$('earth-live').hidden=true;$('task-parent').hidden=true;$('cancel').hidden=true;taskReport(null);retentionStatus('');updateNexusLaunch();
+ $('nexus-live').hidden=true;$('nexus-live').onclick=null;$('earth-live').hidden=true;$('earth-live').onclick=null;$('task-parent').hidden=true;$('cancel').hidden=true;taskReport(null);retentionStatus('');updateNexusLaunch();
 }
 function selectNexusTask(id){
  requestedNexusTask=id;requestedProjects=false;pushedReport=null;requestedSource=null;pushedScenario=null;
@@ -2501,6 +2507,7 @@ async function readReopenedTask(id){
   report:value.report,...(value.state==='failed'&&nexusForkFailure(value.forkFailure)?{forkFailure:value.forkFailure}:{}),
   ...(value.state==='failed'&&value.execution==='background'&&nexusBackgroundFailure(value.backgroundFailure)?{backgroundFailure:value.backgroundFailure}:{}),
   canRetryRetention:value.state==='failed'&&value.report==null&&value.canRetryRetention===true,_meta:{'ai.veoveo/sim-live':{uri:expected,lastTick:value.lastTick,point:value.point,
+   geographic:advance&&value.geographic===true,
    execution:value.execution,compatibilityId:value.compatibilityId,moves:value.state==='running'&&value.moves===true,canApply:value.canApply===true,
    ...(value.state==='running'&&value.execution==='background'&&value.serverGpu==='busy'?{serverGpu:'busy'}:{})}}};
 }
@@ -2571,6 +2578,27 @@ async function loadLiveMoves(state,set,notice){
   },{label:'Apply',canApply});
  }catch{if(active())status.textContent=notice?notice+' The current candidate set is unavailable.':'The current candidate set is unavailable.';}
 }
+async function followEarth(task,button,url){
+ const current=()=>!closed&&currentTask===task&&nexusLiveLink(task.liveMeta)===url;
+ if(button.disabled||!current())return;
+ button.disabled=true;
+ let verified=false;
+ try{
+  const fresh=await (task.reopened?readReopenedTask(task.id):request('tasks/get',{taskId:task.id}));
+  if(!current())return;
+  if(['working','input_required'].includes(fresh.status)&&nexusLiveLink(liveTaskMetadata(fresh,task))===url){
+   verified=true;
+   await request('ui/open-link',{url});
+   return;
+  }
+  button.hidden=true;button.onclick=null;
+ }catch{
+  if(current()){
+   if(!verified){button.hidden=true;button.onclick=null;}
+   error('This live run could not be opened in Earth.');
+  }
+ }finally{button.disabled=false;}
+}
 function taskView(t){
  const task=currentTask,active=['working','input_required'].includes(t.status);
  const identity=task?liveTaskMetadata(t,task):null,meta=active?identity:null;
@@ -2585,7 +2613,7 @@ function taskView(t){
   const url=nexusExecutorLink(meta);
   if(url){task.executionOpened=true;openLink(url)}
  }
- const live=meta?nexusLiveLink(t):null,button=$('earth-live');button.hidden=!live;button.onclick=live?()=>openLink(live):null;
+ const live=nexusLiveLink(meta),button=$('earth-live');button.hidden=!live;button.onclick=live?()=>followEarth(task,button,live):null;
  const observe=nexusObserverLink(meta),watch=$('nexus-live');watch.hidden=!observe;
  watch.onclick=observe?()=>{if(currentTask===task&&nexusObserverLink(task.liveMeta)===observe)openLink(observe)}:null;
  const measured=nativePointId(meta?.point)&&Number.isSafeInteger(meta?.lastTick)&&meta.lastTick>=0;
@@ -2628,10 +2656,16 @@ async function poll(){
   if(task.nexus&&value.taskId!==task.id)throw Error('Task unavailable');
   taskView(value);
   if(['working','input_required'].includes(value.status)){schedule(value.pollIntervalMs);return}
-  currentTask=null;$('cancel').hidden=true;$('task-parent').hidden=true;updateNexusLaunch();render();
+  currentTask=null;$('cancel').hidden=true;$('task-parent').hidden=true;updateNexusLaunch();
+  let report=task.reopened?value.report:resultReport(value.result),reportTask=task.reopened?value:null;
+  if(task.nexus&&['completed','succeeded'].includes(value.status)&&uuidPattern.test(report)){
+   const opened=generation===openGeneration&&(reportTask?openTaskReport(report,reportTask):open(report));
+   await Promise.all([opened,listing()]);
+   return;
+  }
+  render();
   await listing();
   if(closed||generation!==openGeneration||currentTask)return;
-  let report=task.reopened?value.report:resultReport(value.result),reportTask=task.reopened?value:null;
   if(task.nexus&&!task.reopened&&value.status==='failed'){
    const failure=value.error?.data;
    const run=task.run??(failure?.taskCode==='simulation_retention_pending'&&uuidPattern.test(failure.details?.run)?failure.details.run:null);

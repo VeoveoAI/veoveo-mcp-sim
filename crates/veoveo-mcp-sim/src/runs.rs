@@ -759,7 +759,10 @@ pub async fn inspect(
     context: RequestContext<RoleServer>,
 ) -> Result<RunInspection, ToolError> {
     let artifacts = ArtifactClient::new(context.client()?, reqwest::Client::new());
-    inspect_report(request.report, &artifacts).await
+    let mut report = inspect_report(request.report, &artifacts).await?;
+    report.recording_geographic =
+        crate::nexus::recording_geography::authorized(&report, &artifacts).await;
+    Ok(report)
 }
 
 pub(crate) async fn inspect_report(
@@ -848,6 +851,7 @@ async fn read_report(
             document,
             replay_arguments,
             pose_recording,
+            recording_geographic: false,
         })
     })
     .await
@@ -1447,6 +1451,7 @@ mod tests {
             document: json!({"parentReport":parent,"selection":{"missionName":"Measured locomotion","robot":{"name":"Selected robot"}},
                 "physical":{"mission":{"status":"completed"}},"outputs":{}}),
             pose_recording: None,
+            recording_geographic: false,
             replay_arguments: serde_json::from_value(json!({"repository":"ab".repeat(16),
                 "revision":format!("@{}","cd".repeat(32)),"scenario":"scenarios/locomotion.json"}))
             .unwrap(),

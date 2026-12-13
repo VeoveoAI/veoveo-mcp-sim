@@ -15,7 +15,7 @@ const dashboard = () => ({
   children: [], append(...children) { this.children.push(...children); },
   replaceChildren(...children) { this.children = children; },
 });
-const node = (tag, text) => ({ tag, text, setAttribute() {}, ...dashboard() });
+const node = (tag, text) => ({ tag, text, attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }, ...dashboard() });
 const timeline = {
   activeHistory: null,
   closed: false,
@@ -72,13 +72,16 @@ test('project action uses the exact server pin and segment encoding, and manual 
   assert.match(html, /scenarioUrl==='string'.*prefillNexus\(args.scenarioUrl\);return/);
 });
 
-test('a live link comes only from a working Task’s authoritative observation URI', () => {
+test('a live Earth link requires geographic metadata and the same authoritative run URI', () => {
   const app = vm.createContext({ URL, URLSearchParams });
   vm.runInContext(logic, app);
-  const meta = { 'ai.veoveo/sim-live': { uri: `sim://runs/${recording}/observations` } };
-  assert.equal(app.nexusLiveLink({ status: 'working', _meta: meta }), `/apps/earth/globe?run=${recording}`);
-  assert.equal(app.nexusLiveLink({ status: 'completed', _meta: meta }), null);
-  assert.equal(app.nexusLiveLink({ status: 'working', taskId: recording }), null);
+  const meta = { run: recording, uri: `sim://runs/${recording}/observations`, geographic: true };
+  assert.equal(app.nexusLiveLink(meta), `/apps/earth/globe?run=${recording}`);
+  for (const changed of [
+    { geographic: false }, { geographic: undefined }, { geographic: 'true' },
+    { uri: undefined }, { uri: `sim://runs/${report}/observations` }, { run: report },
+  ]) assert.equal(app.nexusLiveLink({ ...meta, ...changed }), null);
+  assert.equal(app.nexusLiveLink(null), null);
 });
 
 test('browser execution opens only the admitted Task on this Sim App origin', () => {
@@ -124,9 +127,31 @@ test('report without authorized pose recording still displays measured delivery 
   assert.deepEqual(deliveries.children.map(item => item.text), ['rover delivered at tick 299', 'cart delivered at tick 551']);
 });
 
+test('a local or unknown recording keeps Sim and Artifact actions, without an Earth destination', () => {
+  const root = dashboard();
+  const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: () => root,
+    human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}` });
+  vm.runInContext(logic + renderer, app);
+  const read = { ...run, poseRecording: recording, reviewUri: `https://sim.apps.example/review/${report}/3d` };
+  for (const geographic of [false, undefined, 'true']) {
+    const local = { ...read, recordingGeographic: geographic };
+    assert.equal(app.nexusRecordingLink(local), null, 'the default Earth target also requires explicit eligibility');
+    app.renderNexus(local);
+    const groups = root.children.filter(item => item.attributes?.['aria-label'] === 'Recording actions');
+    assert.equal(groups.length, 1);
+    assert.deepEqual(groups[0].children.filter(item => item.tag === 'button').map(item => item.text), ['Replay in 3D', 'Open pose recording']);
+    assert.ok(root.children.some(item => item.text === 'Timeline'));
+  }
+  app.fullReview = true;
+  app.renderNexus(read);
+  assert.ok(root.children.some(item => item.text === 'Timeline'));
+  assert.equal(root.children.flatMap(item => item.children).some(item => item.text === 'Replay in Earth'), false);
+});
+
 test('replay checks inspect_run again and only opens its same selected current poseRecording', async () => {
   const root = dashboard(), calls = [];
-  const visible = { ...run, poseRecording: recording };
+  const visible = { ...run, poseRecording: recording, recordingGeographic: true,
+    reviewUri: `https://sim.apps.example/review/${report}/3d` };
   let current = run;
   const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: () => root,
     human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}`, openGeneration: 1,
@@ -142,6 +167,14 @@ test('replay checks inspect_run again and only opens its same selected current p
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['inspect_run', { report }]]);
   assert.equal(action('Replay in Earth'), undefined);
   assert.equal(action('Open pose recording'), undefined);
+  current = { ...visible, recordingGeographic: false };
+  app.renderNexus(visible);
+  const requests = calls.length;
+  await action('Replay in Earth').onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.slice(requests))), [['inspect_run', { report }]]);
+  assert.equal(action('Replay in Earth'), undefined);
+  assert.ok(action('Open pose recording'));
+  assert.ok(action('Replay in 3D'));
   current = visible;
   app.renderNexus(visible);
   await action('Replay in Earth').onclick();
@@ -193,7 +226,7 @@ test('primary 3D replay uses the current bound App-origin link and actual native
 test('replay does not open after its selected point changes while the host is replacing the address', async () => {
   const root = dashboard(), requests = [], errors = [];
   const point = `run-${'ab'.repeat(16)}:1`, initial = `run-${'ab'.repeat(16)}:0`;
-  const visible = { ...run, poseRecording: recording, reviewUri: `https://sim.apps.example/review/${report}/3d` };
+  const visible = { ...run, poseRecording: recording, recordingGeographic: true, reviewUri: `https://sim.apps.example/review/${report}/3d` };
   const history = { report, query: 1, nexusSelectedPoint: point,
     data: { ancestors: [initial, point], nexusDeliveries: [{ point, tick: 309 }] } };
   let finishReplace;

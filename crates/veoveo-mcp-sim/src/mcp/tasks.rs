@@ -192,6 +192,9 @@ impl DurableTaskService for SimTasks {
             if let Some(compatibility) = self.work.live.compatibility(snapshot.task_id) {
                 live["compatibilityId"] = serde_json::json!(compatibility);
             }
+            if !snapshot.is_terminal() && self.work.live.geographic(snapshot.task_id) {
+                live["geographic"] = serde_json::json!(true);
+            }
             if !snapshot.is_terminal()
                 && let Some((tick, native)) = self.work.live.current_native(snapshot.task_id)
             {

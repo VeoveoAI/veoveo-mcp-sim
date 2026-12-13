@@ -467,6 +467,7 @@ mod tests {
                 "outputs":{"recording":{"artifact":member}}}),
             replay_arguments: None,
             pose_recording: None,
+            recording_geographic: false,
             review_uri: None,
         };
         assert!(require_member(&report).is_err());
