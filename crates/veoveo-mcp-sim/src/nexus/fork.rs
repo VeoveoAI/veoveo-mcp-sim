@@ -1,9 +1,14 @@
 //! Revalidate a retained native point and its physical prefix as the caller.
-use super::{InputDigests, economy::AppliedMove, ledger::Delivery, physics::AuthoredReroute};
+use super::{
+    InputDigests,
+    economy::{AppliedMove, MAX_APPLIED_MOVES},
+    ledger::Delivery,
+    physics::AuthoredReroute,
+};
 use crate::{
     api::{
         Digest, RunInspection,
-        replay::{MAX_ROUTE_ANCESTORS, Replay, route_run},
+        replay::{MAX_ROUTE_ANCESTORS, Replay, RouteAncestor, route_run},
     },
     history::{nexus::project_nexus, producer_revision, snapshot_bytes, snapshot_member},
 };
@@ -97,38 +102,7 @@ pub(super) async fn read(
             serde_json::to_vec(&deliveries)? == serde_json::to_vec(&facts.deliveries)?,
             "the retained parent delivery facts disagree"
         );
-        let moves: Vec<AppliedMove> = report.document["physical"]["mission"]
-            .get("nativeMoves")
-            .map_or(Ok(Vec::new()), |value| {
-                serde_json::from_value(value.clone())
-            })?;
-        ensure!(
-            serde_json::to_vec(&moves)? == serde_json::to_vec(&facts.native_moves)?,
-            "the retained parent native moves disagree"
-        );
-        let mut commands = BTreeSet::new();
-        ensure!(
-            moves
-                .windows(2)
-                .all(|pair| pair[0].effective_tick < pair[1].effective_tick)
-                && moves.iter().all(|event| {
-                    let tick = event.effective_tick;
-                    let run = route_run(&recording.route_ancestors, recording.invocation, tick);
-                    let command = event.request.command_id;
-                    commands.insert(command)
-                        && event.request.run == run
-                        && event.reroute.as_ref()
-                            == recording
-                                .reroutes
-                                .iter()
-                                .find(|route| route.command_id == command)
-                        && event
-                            .reroute
-                            .as_ref()
-                            .is_none_or(|route| route.effective_tick == tick)
-                }),
-            "a native move disagrees with its acknowledged physical route"
-        );
+        verify_native_moves(&report, &recording, &facts.native_moves)?;
         let projected = project_nexus(
             report.report,
             snapshot_id,
@@ -159,11 +133,71 @@ pub(super) async fn read(
             recording,
             authored: facts.authored_reroutes,
             deliveries,
-            moves,
+            moves: facts.native_moves,
             snapshot,
         })
     })
     .await?
+}
+
+pub(super) fn verify_native_moves(
+    report: &RunInspection,
+    recording: &Replay,
+    moves: &[AppliedMove],
+) -> Result<()> {
+    let reported: Vec<AppliedMove> = report.document["physical"]["mission"]
+        .get("nativeMoves")
+        .map_or(Ok(Vec::new()), |value| {
+            serde_json::from_value(value.clone())
+        })?;
+    ensure!(
+        serde_json::to_vec(&reported)? == serde_json::to_vec(moves)?,
+        "the retained parent native moves disagree"
+    );
+    let mut commands = BTreeSet::new();
+    ensure!(
+        moves.len() <= MAX_APPLIED_MOVES
+            && moves
+                .windows(2)
+                .all(|pair| pair[0].effective_tick < pair[1].effective_tick)
+            && moves.iter().all(|event| {
+                let tick = event.effective_tick;
+                let run = route_run(&recording.route_ancestors, recording.invocation, tick);
+                let command = event.request.command_id;
+                (1..=recording.last_tick()).contains(&tick)
+                    && commands.insert(command)
+                    && event.request.run == run
+                    && event.reroute.as_ref()
+                        == recording
+                            .reroutes
+                            .iter()
+                            .find(|route| route.command_id == command)
+                    && event
+                        .reroute
+                        .as_ref()
+                        .is_none_or(|route| route.effective_tick == tick)
+            }),
+        "a native move disagrees with its acknowledged physical route"
+    );
+    Ok(())
+}
+
+pub(super) fn prefix_lineage(parent: &Replay, boundary: u32) -> Vec<RouteAncestor> {
+    let mut lineage = Vec::new();
+    for ancestor in &parent.route_ancestors {
+        lineage.push(RouteAncestor {
+            run: ancestor.run,
+            through_tick: ancestor.through_tick.min(boundary),
+        });
+        if ancestor.through_tick >= boundary {
+            return lineage;
+        }
+    }
+    lineage.push(RouteAncestor {
+        run: parent.invocation,
+        through_tick: boundary,
+    });
+    lineage
 }
 
 fn boundary_tick(projected: &crate::api::RunTimeline, recording: &Replay) -> Result<u32> {

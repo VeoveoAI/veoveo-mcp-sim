@@ -602,18 +602,21 @@ dd {
 .nexus-comparison-side button.link {
   max-width: 100%;
 }
-.nexus-comparison-timeline {
+.nexus-comparison-timeline,.nexus-comparison-decisions {
   border-top: 1px solid var(--line);
   margin-top: 12px;
   padding-top: 10px;
 }
-.nexus-comparison-timeline ul {
+.nexus-comparison-timeline ul,.nexus-comparison-decisions ul {
   display: grid;
   gap: 5px;
   margin: 6px 0 0;
   padding-inline-start: 1.3em;
 }
 .nexus-comparison-timeline li p {
+  margin: 0;
+}
+.nexus-comparison-decisions h4 {
   margin: 0;
 }
 .comparison-run-header {
@@ -2074,26 +2077,96 @@ function nexusRecordingActions(value){
  }
  return actions;
 }
+const nexusDecisionSources={rhai:'Rhai',caller:'Caller',nativeMove:'Native move'};
+const nexusDecisionOutcomes={applied:'Applied',superseded:'Superseded',runFinished:'Run finished',limitReached:'Route change limit reached'};
+function validNexusDecisionWindow(window,last){
+ return Number.isSafeInteger(window?.omittedBefore)&&window.omittedBefore>=0
+  &&Number.isSafeInteger(window?.omittedAfter)&&window.omittedAfter>=0
+  &&Array.isArray(window.decisions)&&window.decisions.length<=8
+  &&window.decisions.every((decision,index)=>typeof decision?.entity==='string'
+   &&Number.isSafeInteger(decision.tick)&&decision.tick>0&&decision.tick<=last
+   &&(index===0||decision.tick>=window.decisions[index-1].tick)
+   &&typeof decision.source==='string'&&typeof decision.outcome==='string'
+   &&Object.hasOwn(nexusDecisionSources,decision.source)&&Object.hasOwn(nexusDecisionOutcomes,decision.outcome)
+   &&Array.isArray(decision.destinationXzM)&&decision.destinationXzM.length===2&&decision.destinationXzM.every(Number.isFinite)
+   &&(decision.source==='rhai'
+    ?Number.isSafeInteger(decision.sourceTick)&&decision.sourceTick>0
+      &&decision.tick===decision.sourceTick+(decision.outcome==='runFinished'?0:1)
+    :decision.sourceTick===undefined&&decision.outcome==='applied')
+   &&(decision.outcome==='applied'?decision.effectiveTick===decision.tick:decision.effectiveTick===undefined));
+}
+function nexusComparisonDecisions(window){
+ const section=node('section',undefined,'nexus-comparison-decisions'),rows=node('ul');
+ section.append(node('h4','Route decisions'));
+ const omitted=(count,where)=>node('p',`${count} ${where} ${count===1?'decision':'decisions'} omitted.`,'source-note');
+ if(window.omittedBefore)section.append(omitted(window.omittedBefore,'earlier'));
+ for(const decision of window.decisions){
+  const [x,z]=decision.destinationXzM;
+  const requested=decision.source==='rhai'?` requested at tick ${decision.sourceTick}`:'';
+  const outcome=decision.outcome==='applied'?`Applied at tick ${decision.effectiveTick}`:nexusDecisionOutcomes[decision.outcome];
+  rows.append(node('li',`${decision.entity} · ${nexusDecisionSources[decision.source]}${requested} · X ${x}, Z ${z} m · ${outcome}`));
+ }
+ if(rows.childNodes.length)section.append(rows);
+ if(window.omittedAfter)section.append(omitted(window.omittedAfter,'later'));
+ if(!rows.childNodes.length)section.append(node('p','No recorded route decisions.','source-note'));
+ return section;
+}
+async function openComparedRecording(value,side,target,tick,button,comparisonCurrent,unavailable){
+ if(button.disabled||!comparisonCurrent())return;
+ const childHistory=()=>activeHistory?.report===value.report?activeHistory:null;
+ const history=childHistory(),point=history?.nexusSelectedPoint,query=history?.query;
+ const current=()=>comparisonCurrent()&&childHistory()===history&&history?.nexusSelectedPoint===point
+  &&history?.query===query&&!history?.nexusPending;
+ if(!current())return;
+ button.disabled=true;
+ let verified=false;
+ try{
+  const fresh=await tool('inspect_run',{report:side.report});
+  if(!current())return;
+  const url=fresh.report===side.report&&fresh.poseRecording===side.recording&&nexusRecordingLink(fresh,target,tick);
+  if(!url)throw Error('The selected recording or viewer is unavailable.');
+  verified=true;
+  if(hostAppLocation&&!fullReview){
+   const savedPoint=nativePointId(point)===point&&history?.data?.ancestors?.includes(point)?point:'';
+   await request('ai.veoveo/app-location',{action:'replace',arguments:{view:'runs',report:value.report,point:savedPoint}});
+   if(!current())return;
+  }
+  await request('ui/open-link',{url});
+ }catch(failure){
+  if(current()){
+   if(verified)error(failure);
+   else unavailable();
+  }
+ }finally{button.disabled=false;}
+}
 async function loadNexusComparison(value,parent,origin,button,panel,tick){
  const generation=openGeneration;
  button.disabled=true;panel.hidden=false;
  const status=node('p','Reading both retained recordings…');
  panel.replaceChildren(status);
+ const bound=()=>!closed&&generation===openGeneration&&selected===value&&!requestedProjects
+  &&$('inspection').querySelector('.nexus-comparison')===panel;
  try{
   const input={childReport:value.report};
   if(tick!==undefined)input.tick=tick;
   const comparison=await tool('compare_nexus_fork',input);
-  if(generation!==openGeneration||selected?.report!==value.report)return;
-  const shared=comparison.commonLastTick,sample=comparison.tick;
+  if(!bound()||panel.childNodes[0]!==status)return;
+  const shared=comparison.commonLastTick,sample=comparison.tick,first=comparison.firstRouteDifferenceTick;
   const sides=[['Parent',comparison.parent,parent],['Child',comparison.child,value.report]];
   const executionLabels={background:'Background execution',browser:'Browser execution · caller-supplied physics measurements'};
   if(!Number.isSafeInteger(shared)||!Number.isSafeInteger(sample)||sample<0||sample>shared
     ||comparison.forkTick!==origin.tick||(tick!==undefined&&sample!==tick)||!Array.isArray(comparison.tracks)
-    ||sides.some(([,side,expected])=>side?.report!==expected||!uuidPattern.test(side.recording)
+    ||(first!==undefined&&(!Number.isSafeInteger(first)||first<=origin.tick||first>shared))
+    ||sides.some(([,side,expected])=>side?.report!==expected||typeof side.recording!=='string'||!uuidPattern.test(side.recording)
      ||typeof side.execution!=='string'||!Object.hasOwn(executionLabels,side.execution)
-     ||!Number.isSafeInteger(side.lastTick)||side.lastTick<shared||!Array.isArray(side.deliveries)))
+     ||typeof side.geographic!=='boolean'||!Number.isSafeInteger(side.lastTick)||side.lastTick<shared||!Array.isArray(side.deliveries)
+     ||!validNexusDecisionWindow(side.routeDecisions,side.lastTick)))
    throw Error('The comparison does not match these retained runs.');
-  panel.replaceChildren(node('h2','Parent and child'),node('p',`Shared tick ${sample} of ${shared} · fork at tick ${origin.tick}`));
+  const heading=node('h2','Parent and child');
+  panel.replaceChildren(heading,node('p',`Shared tick ${sample} of ${shared} · fork at tick ${origin.tick}`));
+  const current=()=>bound()&&panel.childNodes[0]===heading;
+  const unavailable=()=>panel.replaceChildren(node('p','The retained comparison is unavailable. Choose Compare with parent to retry.','source-note'));
+  let replaying=false;
   if(comparison.parent.execution!==comparison.child.execution)
    panel.append(node('p','Trajectory differences can include effects from different devices.','source-note'));
   const controls=node('div',undefined,'comparison-toolbar'),label=node('label','Shared tick'),seek=node('input'),load=node('button','Compare tick');
@@ -2108,18 +2181,35 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick){
    load.disabled=true;
    return loadNexusComparison(value,parent,origin,button,panel,requested);
   });
-  label.append(seek);controls.append(label,load);panel.append(controls,invalid);
+  label.append(seek);controls.append(label,load);
+  if(first!==undefined){
+   if(first===sample)controls.append(node('span',`First differing route decision at tick ${first}`,'source-note'));
+   else{
+    const change=node('button',`First differing route decision · tick ${first}`,'link');
+    change.type='button';change.onclick=()=>current()&&loadNexusComparison(value,parent,origin,button,panel,first);
+    controls.append(change);
+   }
+  }
+  panel.append(controls,invalid);
   const pair=node('div',undefined,'comparison-grid');
   for(const [name,side] of sides){
    const section=node('section',undefined,'nexus-comparison-side');
    section.append(node('h3',name),node('p',executionLabels[side.execution],'source-note'),node('p',`Final tick ${side.lastTick}`));
-   const geographic=side.geographic===true;
-   const output=geographic?earthApp('recording',side.recording,sample):'/view/artifact/'+encodeURIComponent(side.recording);
-   if(output){
-    const replay=node('div',undefined,'asset-links');
-    replay.append(link(geographic?`Replay ${name.toLowerCase()} at tick ${sample} ↗`:'Open pose file ↗',output));
-    section.append(replay);
+   const replay=node('div',undefined,'asset-links');
+   const targets=side.geographic?[['3d','3D'],['earth','Earth']]:[['3d','3D']];
+   for(const [target,viewer] of targets){
+    const action=node('button',`Replay ${name.toLowerCase()} in ${viewer}`,'link');
+    action.type='button';
+    action.onclick=async()=>{
+     if(replaying)return;
+     replaying=true;
+     try{await openComparedRecording(value,side,target,sample,action,current,unavailable);}
+     finally{replaying=false;}
+    };
+    replay.append(action);
    }
+   if(!side.geographic)replay.append(link('Open pose file ↗','/view/artifact/'+encodeURIComponent(side.recording)));
+   section.append(replay,nexusComparisonDecisions(side.routeDecisions));
    const timeline=node('div',undefined,'nexus-comparison-timeline'),events=node('ul');
    const native=side.native;
    if(nativePointId(native?.point))timeline.append(link('Open native Timeline ↗',runsWorkspaceUrl(side.report,native.point)));
@@ -2150,10 +2240,12 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick){
    const label=track.deliveryLink?`${track.entity} · ${track.deliveryLink}`:track.entity;
    const separation=track.firstDivergingTick===null?'No measured separation in the shared suffix.':
     `First separation at tick ${track.firstDivergingTick}; peak ${track.peakSeparationM.toFixed(3)} m.`;
-   table.append(node('li',`${label}: parent [${format(track.parentXzM)}] and child [${format(track.childXzM)}] m · ${track.separationM.toFixed(3)} m apart. ${separation}`));
+   const initial=track.initialDestinationXzM?.length===2&&track.initialDestinationXzM.every(Number.isFinite)
+    ?` Authored target [${format(track.initialDestinationXzM)}] m (X, Z).`:'';
+   table.append(node('li',`${label}: parent [${format(track.parentXzM)}] and child [${format(track.childXzM)}] m · ${track.separationM.toFixed(3)} m apart. ${separation}${initial}`));
   }
   panel.append(pair,table);
- }catch(failure){if(generation===openGeneration&&selected?.report===value.report)status.textContent=failure.message;}
+ }catch(failure){if(bound()&&panel.childNodes[0]===status)status.textContent=failure.message;}
  finally{button.disabled=false;}
 }
 function render(){

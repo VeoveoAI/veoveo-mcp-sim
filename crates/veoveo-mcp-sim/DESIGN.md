@@ -2715,10 +2715,27 @@ trajectory differences across execution locations can include device effects.
 Each side also shows its own final and delivery ticks. The trajectory uses
 the actual delivery link for articulated vehicles and the measured root pose
 for other vehicles.
-The comparison opens the existing Earth viewer held at the same shared tick
-for each geographic recording, or offers the ordinary authorized pose file
-for the desktop viewer. Native point links use the normal Timeline inspector
-after separately checking the corresponding native snapshot.
+
+Each side shows a chronological window of route decisions from its authorized
+recording. It includes up to four decisions before the selected tick and four
+at or after it, with the number omitted in either direction. A Rhai request
+shows its source tick and target, followed by its recorded disposition and
+the effective tick when applied. Live caller reroutes and native move route
+effects show their acknowledged effective tick. A native effect must match
+the recorded acknowledgement and the report's native move. A move elsewhere
+in the same tick does not establish that match. The comparison verifies the
+inherited decisions and the rebinding of a pending Rhai request at the fork.
+It can seek to the first different decision in the shared suffix. The
+decision projection uses the recordings independently of native snapshot access.
+
+The comparison can open either recording in Bevy 3D or, when geographic, in
+Earth at the compared tick. Each action rechecks the selected recording
+under current access and keeps the child's selected Timeline point in the
+source history entry. A refused or changed recording clears both sides of
+the comparison and leaves the child's Timeline available to retry. The ordinary
+authorized pose file remains available.
+Native point links use the normal Timeline inspector after separately checking
+the corresponding native snapshot.
 
 The parent Nexus report also opens its run family. Retained children use
 the existing caller-filtered `list_runs {parentReport}` and its native

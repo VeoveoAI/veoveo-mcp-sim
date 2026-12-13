@@ -1,4 +1,6 @@
 //! Compare an independently readable retained child and its exact parent.
+mod routes;
+
 use super::{InputDigests, fork};
 use crate::{
     api::{
@@ -28,6 +30,8 @@ pub(crate) struct Comparison {
     fork_tick: u32,
     tick: u32,
     common_last_tick: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_route_difference_tick: Option<u32>,
     parent: Side,
     child: Side,
     tracks: Vec<Track>,
@@ -42,6 +46,7 @@ struct Side {
     last_tick: u32,
     geographic: bool,
     deliveries: Vec<Delivery>,
+    route_decisions: routes::Window,
     #[serde(skip_serializing_if = "Option::is_none")]
     native: Option<NativePoints>,
 }
@@ -67,6 +72,7 @@ pub(super) struct Track {
     entity: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     delivery_link: Option<String>,
+    initial_destination_xz_m: [f32; 2],
     parent_xz_m: [f32; 2],
     child_xz_m: [f32; 2],
     separation_m: f64,
@@ -123,9 +129,9 @@ pub(crate) async fn compare(
         {
             return Err(unavailable());
         }
-        let (original_replay, parent) =
+        let (original_replay, mut parent) =
             side(&original, &original_bytes, native_parent.ok()).map_err(|_| unavailable())?;
-        let (child_replay, child) =
+        let (child_replay, mut derived) =
             side(&child, &child_bytes, native_child.ok()).map_err(|_| unavailable())?;
         let common_last_tick = original_replay.last_tick().min(child_replay.last_tick());
         let tick = request.tick.unwrap_or(common_last_tick);
@@ -136,12 +142,24 @@ pub(crate) async fn compare(
         }
         let tracks = compare_tracks(&original_replay, &child_replay, binding.tick, tick)
             .map_err(|_| unavailable())?;
+        let parent_routes = routes::History::read(&original, &original_replay, &original_bytes)
+            .map_err(|_| unavailable())?;
+        let child_routes = routes::History::read(&child, &child_replay, &child_bytes)
+            .map_err(|_| unavailable())?;
+        parent_routes
+            .verify_prefix(&child_routes, &original_replay, &child_replay, binding.tick)
+            .map_err(|_| unavailable())?;
+        let first_route_difference_tick =
+            parent_routes.first_difference(&child_routes, binding.tick, common_last_tick);
+        parent.route_decisions = parent_routes.window(tick);
+        derived.route_decisions = child_routes.window(tick);
         Ok(Comparison {
             fork_tick: binding.tick,
             tick,
             common_last_tick,
+            first_route_difference_tick,
             parent,
-            child,
+            child: derived,
             tracks,
         })
     })
@@ -179,6 +197,7 @@ fn side(
                 tick: event.tick,
             })
             .collect(),
+        route_decisions: routes::Window::default(),
         native: native.map(|native| NativePoints {
             point: native.point,
             deliveries: native.nexus_deliveries.unwrap_or_default(),
@@ -262,6 +281,7 @@ pub(super) fn compare_tracks(
         tracks.push(Track {
             entity: vehicle.entity.clone(),
             delivery_link: vehicle.delivery_link.clone(),
+            initial_destination_xz_m: vehicle.destination_xz_m,
             parent_xz_m: before,
             child_xz_m: after,
             separation_m: distance(before, after),
@@ -407,5 +427,144 @@ mod tests {
         assert!(compare_tracks(&parent, &child, 1, 3).is_err());
         let altered_prefix = observed(TaskId::new(), &[0.0, 0.5, 3.0]);
         assert!(compare_tracks(&parent, &altered_prefix, 1, 2).is_err());
+    }
+
+    fn read_decisions(value: &Value) -> Result<(Replay, routes::History)> {
+        let bytes = serde_json::to_vec(value)?;
+        let replay = Replay::read(&bytes)?;
+        let mut inspection = report(replay.invocation);
+        if let Some(moves) = value.get("nativeMoves") {
+            inspection.document["physical"]["mission"]["nativeMoves"] = moves.clone();
+        }
+        let decisions = routes::History::read(&inspection, &replay, &bytes)?;
+        Ok((replay, decisions))
+    }
+
+    fn route_event(run: TaskId, id: uuid::Uuid, tick: u32, x: f32) -> Value {
+        json!({"run":run,"commandId":id,"entity":"cart","effectiveTick":tick,
+            "destinationXzM":[x,-1.5]})
+    }
+
+    fn authored_event(run: TaskId, tick: u32, disposition: &str) -> Value {
+        json!({"run":run,"commandId":super::super::physics::authored_reroute_id(run,tick),
+            "entity":"cart","sourceTick":tick,"destinationXzM":[8.0,-1.5],"disposition":disposition})
+    }
+
+    #[test]
+    fn projects_rebound_dispatch_and_the_exact_winning_native_route_without_snapshots() {
+        let (parent, child) = (TaskId::new(), TaskId::new());
+        let script = super::super::physics::authored_reroute_id(parent, 1);
+        let command = uuid::Uuid::new_v4();
+        let mut root = recording(parent, &[0.0, 0.25, 1.0]);
+        root["authoredReroutes"] = json!([authored_event(parent, 1, "applied")]);
+        root["reroutes"] = json!([route_event(parent, script, 2, 8.0)]);
+        let mut fork = recording(child, &[0.0, 0.25, 2.0]);
+        fork["routeAncestors"] = json!([{"run":parent,"throughTick":1}]);
+        fork["authoredReroutes"] = json!([authored_event(child, 1, "superseded")]);
+        let reroute = route_event(child, command, 2, 10.25);
+        fork["reroutes"] = json!([reroute]);
+        let point = "run-00000000000000000000000000000001";
+        fork["nativeMoves"] = json!([{
+            "request":{"run":child,"commandId":command,"point":format!("{point}:1"),
+                "set":"warehouse/dispatch","program":"ordinary fixture"},
+            "point":format!("{point}:2"),"effectiveTick":2,
+            "receipt":{"exchange":{"rate":"warehouse/rate/detour","units":"1","bindings":{}},"deltas":[]},
+            "reroute":reroute
+        }]);
+        let (parent_replay, parent_routes) = read_decisions(&root).unwrap();
+        let (child_replay, child_routes) = read_decisions(&fork).unwrap();
+        assert!(
+            parent_routes
+                .verify_prefix(&child_routes, &parent_replay, &child_replay, 1)
+                .is_ok()
+        );
+        assert_eq!(parent_routes.first_difference(&child_routes, 1, 2), Some(2));
+        assert_eq!(
+            serde_json::to_value(parent_routes.window(2)).unwrap()["decisions"],
+            json!([{"tick":2,"entity":"cart","destinationXzM":[8.0,-1.5],"source":"rhai",
+                "sourceTick":1,"effectiveTick":2,"outcome":"applied"}])
+        );
+        assert_eq!(
+            serde_json::to_value(child_routes.window(2)).unwrap()["decisions"],
+            json!([
+                {"tick":2,"entity":"cart","destinationXzM":[8.0,-1.5],"source":"rhai",
+                    "sourceTick":1,"outcome":"superseded"},
+                {"tick":2,"entity":"cart","destinationXzM":[10.25,-1.5],"source":"nativeMove",
+                    "effectiveTick":2,"outcome":"applied"}
+            ])
+        );
+        let mut other_move = fork.clone();
+        let unrelated = other_move["nativeMoves"][0].as_object_mut().unwrap();
+        unrelated.remove("reroute");
+        unrelated.get_mut("request").unwrap()["commandId"] = json!(uuid::Uuid::new_v4());
+        let (_, other_routes) = read_decisions(&other_move).unwrap();
+        assert_eq!(
+            serde_json::to_value(other_routes.window(2)).unwrap()["decisions"][1]["source"],
+            "caller"
+        );
+
+        let mut wrong = fork.clone();
+        wrong["nativeMoves"][0]["reroute"]["destinationXzM"] = json!([10.5, -1.5]);
+        assert!(read_decisions(&wrong).is_err());
+        let mut wrong = fork.clone();
+        wrong["authoredReroutes"][0] = authored_event(parent, 1, "superseded");
+        assert!(read_decisions(&wrong).is_err());
+        let mut wrong = fork;
+        wrong["authoredReroutes"][0]["destinationXzM"] = json!([7.0, -1.5]);
+        let (wrong_replay, wrong_routes) = read_decisions(&wrong).unwrap();
+        assert!(
+            parent_routes
+                .verify_prefix(&wrong_routes, &parent_replay, &wrong_replay, 1)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn bounds_route_windows_without_dropping_repeated_limit_and_terminal_decisions() {
+        use crate::api::live::REROUTES_PER_SOURCE;
+
+        let run = TaskId::new();
+        let last = REROUTES_PER_SOURCE as u32 + 12;
+        let mut value = recording(run, &vec![0.0; last as usize + 1]);
+        value["reroutes"] = json!(
+            (1..=REROUTES_PER_SOURCE as u32)
+                .map(|tick| route_event(
+                    run,
+                    super::super::physics::authored_reroute_id(run, tick),
+                    tick + 1,
+                    8.0
+                ))
+                .collect::<Vec<_>>()
+        );
+        value["authoredReroutes"] = json!(
+            (1..=last)
+                .map(|tick| authored_event(
+                    run,
+                    tick,
+                    if tick <= REROUTES_PER_SOURCE as u32 {
+                        "applied"
+                    } else if tick == last {
+                        "runFinished"
+                    } else {
+                        "limitReached"
+                    }
+                ))
+                .collect::<Vec<_>>()
+        );
+        let (_, routes) = read_decisions(&value).unwrap();
+        let window = serde_json::to_value(routes.window(last - 1)).unwrap();
+        let decisions = window["decisions"].as_array().unwrap();
+        let omitted =
+            window["omittedBefore"].as_u64().unwrap() + window["omittedAfter"].as_u64().unwrap();
+        assert_eq!(decisions.len() as u64 + omitted, u64::from(last));
+        assert!(decisions.len() <= 8);
+        assert!(
+            decisions
+                .iter()
+                .any(|event| event["outcome"] == "limitReached")
+        );
+        assert_eq!(decisions.last().unwrap()["outcome"], "runFinished");
+        value["authoredReroutes"][1]["disposition"] = json!("limitReached");
+        assert!(read_decisions(&value).is_err());
     }
 }

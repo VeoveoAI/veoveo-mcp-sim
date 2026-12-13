@@ -1,8 +1,11 @@
 //! Recreate the parent's real execution prefix before publishing a child.
 use super::*;
 use crate::{
-    api::{live::ForkFailure, replay::Replay},
-    nexus::{fork::Evidence, ledger::Delivery},
+    api::live::ForkFailure,
+    nexus::{
+        fork::{Evidence, prefix_lineage},
+        ledger::Delivery,
+    },
 };
 use std::{
     fs::File,
@@ -255,24 +258,6 @@ fn delivery_facts(deliveries: &[Delivery]) -> Result<Vec<u8>> {
         .map(|fact| (&fact.entity, fact.tick, &fact.receipt))
         .collect::<Vec<_>>();
     Ok(serde_json::to_vec(&ordered)?)
-}
-
-fn prefix_lineage(parent: &Replay, boundary: u32) -> Vec<RouteAncestor> {
-    let mut lineage = Vec::new();
-    for ancestor in &parent.route_ancestors {
-        lineage.push(RouteAncestor {
-            run: ancestor.run,
-            through_tick: ancestor.through_tick.min(boundary),
-        });
-        if ancestor.through_tick >= boundary {
-            return lineage;
-        }
-    }
-    lineage.push(RouteAncestor {
-        run: parent.invocation,
-        through_tick: boundary,
-    });
-    lineage
 }
 
 #[cfg(test)]

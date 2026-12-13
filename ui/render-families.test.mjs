@@ -282,7 +282,17 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
      respond({structuredContent:page,content:[]});return;
     }
     if(name==='list_runs'){value={reports:reportPages?.[message.params.arguments.cursor?'next':'initial']??(listing||(projectsFixture?[]:[{report:report.report,name:'simulation-019a5b30-0000-7000-8000-000000000001-report.json',scenario:report.replayArguments.scenario,outcome:mission.status,createdAt:report.createdAt}])),nextCursor:reportPages&&!message.params.arguments.cursor?'next-page':null};if(holdListing){const held=value;heldListingReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
-    else if(name==='inspect_run'){openedReports.push(message.params.arguments.report);value={...report,report:message.params.arguments.report,reviewUri:'https://sim.example/review/'+encodeURIComponent(message.params.arguments.report)+(nexusTimeline&&nexusRecording?'/3d':'')};const held=value,failed=reportFailures-->0||reportFailureIds.includes(message.params.arguments.report),reply=()=>respond(failed?{isError:true,content:[{text:'report is unavailable or not readable by the caller; private provider diagnostic'}]}:{structuredContent:held,content:[]});if(holdRunRead){heldRunReads.push(reply);return;}reply();return;}
+    else if(name==='inspect_run'){
+     const id=message.params.arguments.report, overrides=nexusTimeline?.comparisonReports;
+     openedReports.push(id);
+     value={...report,report:id,reviewUri:'https://sim.example/review/'+encodeURIComponent(id)+(nexusTimeline&&nexusRecording?'/3d':''),
+      ...overrides?.[id]};
+     const held=value,failed=reportFailures-->0||reportFailureIds.includes(id)||overrides?.[id]===null;
+     const reply=()=>respond(failed?{isError:true,content:[{text:'report is unavailable or not readable by the caller; private provider diagnostic'}]}
+      :{structuredContent:held,content:[]});
+     if(holdRunRead){heldRunReads.push(reply);return;}
+     reply();return;
+    }
     else if(name==='inspect_assets'){initialTitles.push(ids.get('inspection').querySelector('h1')?.textContent);if(deniedAssets){respond({isError:true,content:[{text:'Current source unavailable'}]});return;}const requested=message.params.arguments.trial??(family==='game'?defaultRecordingTrial:null),askedReport=message.params.arguments.report;value=family==='game'?{...assets,report:askedReport,trial:requested,video:noTrialMedia||partialTrialMedia&&requested!=='trial-0002'?null:assets.video,reviewUri:'https://sim.example/review/'+askedReport+'?trial='+requested}:{...assets,report:askedReport};if(holdAssetsRead){const held=value;heldAssetReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
     else if(name==='inspect_timeline'){if(holdTimelineRead){heldTimelineReads.push(()=>respond({structuredContent:history,content:[]}));return;}if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nexusTimeline&&message.params.arguments.point){
      const point=message.params.arguments.point,index=history.ancestors.indexOf(point);
@@ -2474,13 +2484,18 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
  const root='run-'+'a'.repeat(32)+':0',childPoint='run-'+'b'.repeat(32)+':1';
  const nexusTimeline={point:childPoint,recordedPoint:childPoint,ancestors:[root,childPoint],
   forkOrigin:{point:root,tick:0},parentReport:parent,nexusDeliveries:[],document:{frames:[{}]},
-  comparison:{forkTick:0,tick:18,commonLastTick:18,tracks:[{entity:'cart',deliveryLink:'cargo',
-   parentXzM:[1,0],childXzM:[2,0],separationM:1,peakSeparationM:1,firstDivergingTick:18}],
-   parent:{report:parent,recording:parentRecording,execution:'background',lastTick:18,geographic:true,deliveries:[]},
+  comparisonReports:{[parent]:{poseRecording:parentRecording,recordingGeographic:true}},
+  comparison:{firstRouteDifferenceTick:2,forkTick:0,tick:18,commonLastTick:18,tracks:[{entity:'cart',deliveryLink:'cargo',
+   initialDestinationXzM:[8,-1.5],parentXzM:[1,0],childXzM:[2,0],separationM:1,peakSeparationM:1,firstDivergingTick:18}],
+   parent:{report:parent,recording:parentRecording,execution:'background',lastTick:18,geographic:true,deliveries:[],routeDecisions:{omittedBefore:1,omittedAfter:0,decisions:[
+    {tick:2,entity:'cart',source:'rhai',sourceTick:1,effectiveTick:2,destinationXzM:[8,-1.5],outcome:'applied'}]}},
    child:{report,recording:childRecording,execution:'browser',lastTick:24,geographic:true,deliveries:[{entity:'cart',tick:24}],
-    native:{point:childPoint,deliveries:[{entity:'cart',tick:24,point:childPoint}],moves:[{point:childPoint,tick:1}]}}}};
+    routeDecisions:{omittedBefore:0,omittedAfter:2,decisions:[
+     {tick:2,entity:'cart',source:'rhai',sourceTick:1,destinationXzM:[8,-1.5],outcome:'superseded'},
+     {tick:2,entity:'cart',source:'nativeMove',effectiveTick:2,destinationXzM:[10.25,-1.5],outcome:'applied'}]},
+    native:{point:childPoint,deliveries:[{entity:'cart',tick:24,point:childPoint}],moves:[{point:childPoint,tick:2}]}}}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
-  nexusRecording:childRecording,nexusOrigin:'https://hub.example'});
+  nexusRecording:childRecording,nexusGeographic:true,nexusOrigin:'https://hub.example',appLocation:true});
  await settle();
  const panel=app.ids.get('inspection');
  const find=text=>panel.querySelectorAll('button').find(button=>button.textContent===text);
@@ -2495,21 +2510,42 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
  const [parentCard,childCard]=comparisonPanel.querySelectorAll('.nexus-comparison-side');
  assert.deepEqual([parentCard,childCard].map(card=>card.querySelector('h3').textContent),['Parent','Child']);
  assert.deepEqual(childCard.querySelector('.asset-links').querySelectorAll('button').map(button=>button.textContent),
-  ['Replay child at tick 18 ↗']);
+  ['Replay child in 3D','Replay child in Earth']);
  const childTimeline=childCard.querySelector('.nexus-comparison-timeline');
  assert.deepEqual(childTimeline.querySelectorAll('button').map(button=>button.textContent),
-  ['Open native Timeline ↗','cart delivered at tick 24','Native move at tick 1']);
+  ['Open native Timeline ↗','cart delivered at tick 24','Native move at tick 2']);
  assert.deepEqual(childTimeline.querySelectorAll('li').map(event=>event.textContent),
-  ['cart delivered at tick 24','Native move at tick 1']);
+  ['cart delivered at tick 24','Native move at tick 2']);
  assert.match(parentCard.querySelector('.nexus-comparison-timeline').textContent,/Native Timeline unavailable/);
- for(const [role,id] of [['parent',parentRecording],['child',childRecording]]){
-  find(`Replay ${role} at tick 18 ↗`).onclick();
-  const clicked=app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url;
-  const target=new URL(clicked,'https://hub.example');
-  assert.equal(target.pathname,'/apps/earth/globe');
-  assert.deepEqual(Object.fromEntries(target.searchParams),{recording:id,tick:'18'});
+ assert.match(parentCard.textContent,/Rhai requested at tick 1 · X 8, Z -1.5 m · Applied at tick 2/);
+ assert.match(childCard.textContent,/Native move · X 10.25, Z -1.5 m · Applied at tick 2/);
+ assert.match(parentCard.textContent,/1 earlier decision omitted/);
+ assert.match(childCard.textContent,/2 later decisions omitted/);
+ assert.match(comparisonPanel.textContent,/Authored target \[8.000, -1.500\] m/);
+ const selectChildPoint=()=>app.chooseNative(0,{point:childPoint,step:1});
+ selectChildPoint();
+ const calls=method=>app.nativeCalls.filter(call=>call.method===method);
+ for(const [role,identity,id] of [['parent',parent,parentRecording],['child',report,childRecording]]){
+  for(const viewer of ['3D','Earth']){
+   await find(`Replay ${role} in ${viewer}`).onclick();
+   const target=new URL(calls('ui/open-link').at(-1).params.url,'https://hub.example');
+   assert.equal(target.pathname,viewer==='Earth'?'/apps/earth/globe':'/review/'+identity+'/3d');
+   assert.deepEqual(Object.fromEntries(target.searchParams),viewer==='Earth'?{recording:id,tick:'18'}:{tick:'18'});
+   assert.deepEqual(JSON.parse(JSON.stringify(calls('ai.veoveo/app-location').at(-1).params)),
+    {action:'replace',arguments:{view:'runs',report,point:childPoint}});
+   assert.equal(app.readRequests.filter(call=>call.name==='inspect_run').at(-1).args.report,identity);
+  }
  }
- for(const label of ['Open native Timeline ↗','cart delivered at tick 24','Native move at tick 1']){
+ nexusTimeline.comparisonReports[parent].poseRecording=childRecording;
+ const opens=calls('ui/open-link').length;
+ await find('Replay parent in 3D').onclick();
+ assert.equal(calls('ui/open-link').length,opens);
+ assert.match(comparisonPanel.textContent,/retained comparison is unavailable.*Compare with parent/);
+ assert.doesNotMatch(comparisonPanel.textContent,/X 10.25/);
+ assert.match(panel.textContent,/Timeline/);
+ nexusTimeline.comparisonReports[parent].poseRecording=parentRecording;
+ await find('Compare with parent').onclick();
+ for(const label of ['Open native Timeline ↗','cart delivered at tick 24','Native move at tick 2']){
   find(label).onclick();
   const clicked=app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url;
   const target=new URL(clicked,'https://hub.example');
@@ -2525,15 +2561,17 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
   seek().value=invalid;await button.onclick();
   assert.match(panel.textContent,/Enter a whole tick from 0 to 18/);
  }
- assert.equal(compareRequests().length,1);
- seek().value='18';
- await button.onclick();
- assert.equal(compareRequests().at(-1).args.tick,18);
- assert.match(panel.textContent,/Shared tick 18 of 18/);
+ assert.equal(compareRequests().length,2);
+ nexusTimeline.comparison.tick=2;
+ await find('First differing route decision · tick 2').onclick();
+ assert.equal(compareRequests().at(-1).args.tick,2);
+ assert.match(panel.textContent,/Shared tick 2 of 18/);
+ await find('Replay parent in 3D').onclick();
+ assert.match(calls('ui/open-link').at(-1).params.url,/\?tick=2$/);
  seek().value='0';
  await seek().onkeydown({key:'Enter',preventDefault(){}});
  assert.equal(compareRequests().at(-1).args.tick,0);
- assert.equal(find('Replay parent at tick 18 ↗'),undefined);
+ assert.equal(find('Replay parent in 3D'),undefined);
  assert.match(panel.textContent,/the retained comparison is unavailable or not readable/);
  assert.match(panel.textContent,/Timeline/);
 });
@@ -2542,12 +2580,13 @@ test('Nexus comparison labels each verified executor after seeking and refuses u
  const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
  const childRecording='019a5b30-0000-7000-8000-000000000003',parentRecording='019a5b30-0000-7000-8000-000000000004';
  const root='run-'+'a'.repeat(32)+':0',childPoint='run-'+'b'.repeat(32)+':1';
+ const empty={omittedBefore:0,omittedAfter:0,decisions:[]};
  const labels={background:'Background execution',browser:'Browser execution · caller-supplied physics measurements'};
  for(const [parentExecution,childExecution] of [['background','browser'],['browser','background'],
   ['background','background'],['browser','browser']]){
   const comparison={forkTick:0,tick:18,commonLastTick:18,tracks:[],
-   parent:{report:parent,recording:parentRecording,execution:parentExecution,lastTick:18,geographic:true,deliveries:[]},
-   child:{report,recording:childRecording,execution:childExecution,lastTick:24,geographic:true,deliveries:[]}};
+   parent:{report:parent,recording:parentRecording,execution:parentExecution,lastTick:18,geographic:true,deliveries:[],routeDecisions:empty},
+   child:{report,recording:childRecording,execution:childExecution,lastTick:24,geographic:true,deliveries:[],routeDecisions:empty}};
   const nexusTimeline={point:childPoint,recordedPoint:childPoint,ancestors:[root,childPoint],
    forkOrigin:{point:root,tick:0},parentReport:parent,nexusDeliveries:[],document:{frames:[{}]},comparison};
   const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
@@ -2578,6 +2617,58 @@ test('Nexus comparison labels each verified executor after seeking and refuses u
   await seek(6);
   assert.equal(details.querySelector('.comparison-grid'),null);
   assert.match(details.textContent,/The comparison does not match these retained runs/);
+ }
+});
+
+test('Nexus comparison retires a pending replay after a seek or child point change',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
+ const childRecording='019a5b30-0000-7000-8000-000000000003',parentRecording='019a5b30-0000-7000-8000-000000000004';
+ const root='run-'+'a'.repeat(32)+':0',childPoint='run-'+'b'.repeat(32)+':1';
+ const empty={omittedBefore:0,omittedAfter:0,decisions:[]};
+ for(const holdLocationReplace of [false,true]){
+  const comparison={forkTick:0,tick:18,commonLastTick:18,tracks:[],
+   parent:{report:parent,recording:parentRecording,execution:'browser',lastTick:18,geographic:false,deliveries:[],routeDecisions:empty},
+   child:{report,recording:childRecording,execution:'browser',lastTick:24,geographic:true,deliveries:[],routeDecisions:empty}};
+  const nexusTimeline={point:childPoint,recordedPoint:childPoint,ancestors:[root,childPoint],
+   forkOrigin:{point:root,tick:0},parentReport:parent,nexusDeliveries:[],document:{frames:[{}]},comparison,
+   comparisonReports:{[parent]:{poseRecording:parentRecording,recordingGeographic:false}}};
+  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
+   nexusRecording:childRecording,nexusGeographic:true,appLocation:true,holdLocationReplace,holdRunRead:!holdLocationReplace});
+  await settle();
+  if(!holdLocationReplace){app.releaseRunReads();await settle();}
+  const panel=app.ids.get('inspection');
+  const find=text=>panel.querySelectorAll('button').find(button=>button.textContent===text);
+  await find('Compare with parent').onclick();
+  assert.equal(find('Replay parent in Earth'),undefined);
+  assert.ok(find('Open pose file ↗'));
+  const parentReplay=find('Replay parent in 3D').onclick();
+  await find('Replay child in 3D').onclick();
+  await settle();
+  assert.equal(app.readRequests.filter(call=>call.name==='inspect_run'&&call.args.report===parent).length,1);
+  assert.equal(app.readRequests.filter(call=>call.name==='inspect_run'&&call.args.report===report).length,1);
+  if(holdLocationReplace){
+   assert.ok(app.nativeCalls.some(call=>call.method==='ai.veoveo/app-location'));
+   app.chooseNative(0,{point:root,step:0});
+   app.releaseLocationReplace();
+  }else{
+   comparison.tick=0;
+   const seek=find('Compare tick');
+   seek.parentElement.querySelector('input').value='0';
+   await seek.onclick();
+   app.releaseRunReads();
+  }
+  await parentReplay;
+  assert.ok(!app.nativeCalls.some(call=>call.method==='ui/open-link'));
+  if(!holdLocationReplace)assert.match(panel.textContent,/Shared tick 0 of 18/);
+
+  nexusTimeline.comparisonReports[parent]=null;
+  const denied=find('Replay parent in 3D').onclick();
+  if(!holdLocationReplace)app.releaseRunReads();
+  await denied;
+  assert.match(panel.textContent,/Choose Compare with parent to retry/);
+  assert.equal(panel.querySelector('.comparison-grid'),null);
+  assert.ok(find('Compare with parent'));
+  assert.ok(!app.nativeCalls.some(call=>call.method==='ui/open-link'));
  }
 });
 

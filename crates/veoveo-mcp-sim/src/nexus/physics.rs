@@ -171,19 +171,19 @@ fn a_bounded_header_matches_the_actual_recording_writer() {
 }
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AuthoredReroute {
-    source_tick: u32,
-    run: veoveo_types::TaskId,
-    command_id: uuid::Uuid,
-    entity: String,
-    destination_xz_m: [f32; 2],
-    disposition: AuthoredDisposition,
+    pub(super) source_tick: u32,
+    pub(super) run: veoveo_types::TaskId,
+    pub(super) command_id: uuid::Uuid,
+    pub(super) entity: String,
+    pub(super) destination_xz_m: [f32; 2],
+    pub(super) disposition: AuthoredDisposition,
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-enum AuthoredDisposition {
+pub(super) enum AuthoredDisposition {
     Applied,
     Superseded,
     RunFinished,
@@ -197,19 +197,11 @@ struct ScheduledReroute {
 
 impl ScheduledReroute {
     fn new(run: veoveo_types::TaskId, source_tick: u32, route: AuthoredRoute) -> Self {
-        let mut hash = Sha256::new();
-        hash.update(b"ai.veoveo.sim.on_tick\0");
-        hash.update(run.to_string());
-        hash.update(source_tick.to_be_bytes());
-        let digest = hash.finalize();
-        let mut bytes: [u8; 16] = digest[..16].try_into().expect("truncated SHA-256");
-        bytes[6] = bytes[6] & 0x0f | 0x80;
-        bytes[8] = bytes[8] & 0x3f | 0x80;
         Self {
             source_tick,
             request: RerouteVehicle {
                 run,
-                command_id: uuid::Uuid::from_bytes(bytes),
+                command_id: authored_reroute_id(run, source_tick),
                 entity: route.entity,
                 destination_xz_m: route.destination_xz_m,
             },
@@ -226,6 +218,18 @@ impl ScheduledReroute {
             disposition,
         }
     }
+}
+
+pub(super) fn authored_reroute_id(run: veoveo_types::TaskId, source_tick: u32) -> uuid::Uuid {
+    let mut hash = Sha256::new();
+    hash.update(b"ai.veoveo.sim.on_tick\0");
+    hash.update(run.to_string());
+    hash.update(source_tick.to_be_bytes());
+    let digest = hash.finalize();
+    let mut bytes: [u8; 16] = digest[..16].try_into().expect("truncated SHA-256");
+    bytes[6] = bytes[6] & 0x0f | 0x80;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    uuid::Uuid::from_bytes(bytes)
 }
 
 #[derive(Serialize)]
