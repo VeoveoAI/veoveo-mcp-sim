@@ -579,6 +579,43 @@ dd {
 .comparison-pane h2 {
   margin: 4px 0 7px;
 }
+.nexus-comparison .comparison-toolbar label {
+  width: auto;
+}
+.nexus-comparison .comparison-toolbar input {
+  width: 9ch;
+  max-width: 100%;
+}
+.nexus-comparison .comparison-grid {
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,18rem),1fr));
+}
+.nexus-comparison-side {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  overflow-wrap: anywhere;
+}
+.nexus-comparison-side h3 {
+  margin: 0;
+}
+.nexus-comparison-side button.link {
+  max-width: 100%;
+}
+.nexus-comparison-timeline {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 10px;
+}
+.nexus-comparison-timeline ul {
+  display: grid;
+  gap: 5px;
+  margin: 6px 0 0;
+  padding-inline-start: 1.3em;
+}
+.nexus-comparison-timeline li p {
+  margin: 0;
+}
 .comparison-run-header {
   display: flex;
   justify-content: space-between;
@@ -1037,8 +1074,8 @@ output {
 <body>
 <main class="shell">
 <header class="app-nav"><span class="brand">Simulation</span><button id="view-runs" aria-pressed="true">Recent runs</button><button id="view-projects" aria-pressed="false">Projects</button><span class="spacer"></span><button id="refresh">Refresh runs</button><button id="library">Artifacts</button></header>
-<section id="nexus-placement" class="row" aria-label="Simulation execution location" hidden>
-<label>Run location <select id="nexus-execution" aria-describedby="nexus-execution-guidance"><option value="browser">In this browser</option><option value="background">On the server in background</option></select></label>
+<section id="nexus-placement" class="row" aria-label="Next simulation launch" hidden>
+<label>Next run location <select id="nexus-execution" aria-describedby="nexus-execution-guidance"><option value="browser">In this browser</option><option value="background">On the server in background</option></select></label>
 <p id="nexus-execution-guidance" class="source-note"></p>
 </section>
 <section id="nexus-launch" aria-label="Launch a Nexus scenario" hidden data-nexus-origin="" data-nexus-run="false" data-nexus-app-origin="" data-nexus-browser-run="false">
@@ -1958,7 +1995,7 @@ function renderNexus(value){
  if(origin&&uuidPattern.test(parent)&&nativePointId(origin.point)&&Number.isSafeInteger(origin.tick)){
   root.append(node('p','Selected parent boundary · tick '+origin.tick,'source-note'));
   if(!fullReview){
-   const compare=node('button','Compare with parent','link'),panel=node('section',undefined,'comparison-pane');
+   const compare=node('button','Compare with parent','link'),panel=node('section',undefined,'comparison-pane nexus-comparison');
    panel.hidden=true;compare.onclick=()=>loadNexusComparison(value,parent,origin,compare,panel);
    root.append(compare,panel);
   }
@@ -2047,7 +2084,7 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick){
   panel.replaceChildren(node('h2','Parent and child'),node('p',`Shared tick ${sample} of ${shared} · fork at tick ${origin.tick}`));
   if(comparison.parent.execution!==comparison.child.execution)
    panel.append(node('p','Trajectory differences can include effects from different devices.','source-note'));
-  const controls=node('div'),label=node('label','Shared tick '),seek=node('input'),load=node('button','Compare tick');
+  const controls=node('div',undefined,'comparison-toolbar'),label=node('label','Shared tick'),seek=node('input'),load=node('button','Compare tick');
   const invalid=node('p',undefined,'error');invalid.setAttribute('role','alert');
   invalid.hidden=true;load.type='button';
   seek.type='number';seek.min=0;seek.max=shared;seek.step=1;seek.required=true;seek.value=String(sample);
@@ -2059,25 +2096,38 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick){
    load.disabled=true;
    return loadNexusComparison(value,parent,origin,button,panel,requested);
   });
-  label.append(seek);controls.append(label,load,invalid);panel.append(controls);
+  label.append(seek);controls.append(label,load);panel.append(controls,invalid);
   const pair=node('div',undefined,'comparison-grid');
   for(const [name,side] of sides){
-   const section=node('section');section.append(node('h3',name),node('p',executionLabels[side.execution],'source-note'),node('p',`Final tick ${side.lastTick}`));
+   const section=node('section',undefined,'nexus-comparison-side');
+   section.append(node('h3',name),node('p',executionLabels[side.execution],'source-note'),node('p',`Final tick ${side.lastTick}`));
    const output=side.geographic?earthApp('recording',side.recording,sample):'/view/artifact/'+encodeURIComponent(side.recording);
-   if(output)section.append(link(side.geographic?`Replay ${name.toLowerCase()} at tick ${sample} ↗`:'Open pose file ↗',output));
+   if(output){
+    const replay=node('div',undefined,'asset-links');
+    replay.append(link(side.geographic?`Replay ${name.toLowerCase()} at tick ${sample} ↗`:'Open pose file ↗',output));
+    section.append(replay);
+   }
+   const timeline=node('div',undefined,'nexus-comparison-timeline'),events=node('ul');
    const native=side.native;
-   if(nativePointId(native?.point))section.append(link('Open native Timeline ↗',runsWorkspaceUrl(side.report,native.point)));
-   else section.append(node('p','Native Timeline unavailable','muted'));
+   if(nativePointId(native?.point))timeline.append(link('Open native Timeline ↗',runsWorkspaceUrl(side.report,native.point)));
+   else timeline.append(node('p','Native Timeline unavailable','muted'));
    for(const delivery of side.deliveries){
     const cue=native?.deliveries?.find(cue=>cue.entity===delivery.entity&&cue.tick===delivery.tick&&nativePointId(cue.point));
     const text=`${delivery.entity} delivered at tick ${delivery.tick}`;
-    section.append(cue?link(text,runsWorkspaceUrl(side.report,cue.point)):node('p',text));
+    const event=node('li');
+    event.append(cue?link(text,runsWorkspaceUrl(side.report,cue.point)):node('p',text));
+    events.append(event);
    }
    for(const move of native?.moves??[]){
-    if(Number.isSafeInteger(move.tick)&&nativePointId(move.point))
-     section.append(link(`Native move at tick ${move.tick}`,runsWorkspaceUrl(side.report,move.point)));
+    if(Number.isSafeInteger(move.tick)&&nativePointId(move.point)){
+     const event=node('li');
+     event.append(link(`Native move at tick ${move.tick}`,runsWorkspaceUrl(side.report,move.point)));
+     events.append(event);
+    }
    }
-   if(!side.deliveries.length)section.append(node('p','No deliveries were recorded.'));
+   if(events.childNodes.length)timeline.append(events);
+   if(!side.deliveries.length)timeline.append(node('p','No deliveries were recorded.'));
+   section.append(timeline);
    pair.append(section);
   }
   const table=node('ul');
@@ -2934,8 +2984,8 @@ const executionChoice=$('nexus-execution');
 if(!nexusCanRunInBrowser)executionChoice.value='background';
 const placementGuidance=()=>{
  $('nexus-execution-guidance').textContent=executionChoice.value==='browser'
-  ?'This run uses your WebGPU device. Keep its execution tab open.'
-  :'The server runs the solver. You can close the page while the Task runs.';
+  ?'For the next run, rerun, or fork. Keep the execution tab open while the simulation uses your WebGPU device.'
+  :'For the next run, rerun, or fork. You can close this page while the server runs the simulation.';
  if(activeHistory?.nexusTick)updateNexusTick(activeHistory);
 };
 executionChoice.addEventListener('change',placementGuidance);placementGuidance();

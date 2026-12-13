@@ -87,6 +87,9 @@ browser measurements as caller-supplied evidence. The browser has no authority
 to post a native receipt.
 Execution mode and the device compatibility ID appear in live status, the
 recording and retained report, and in the viewer.
+The Runs App's next-run location controls the next launch, including **Run
+again** and either fork action. The inspected report and comparison show
+the execution location of the retained evidence independently of that choice.
 
 An executing tab that disconnects, loses its device or exceeds its deadline
 ends the Task with the corresponding failure or cancellation. Observers use
@@ -2631,8 +2634,10 @@ The retained parent binding must agree with the platform's native Artifact
 provenance edge on the child report.
 The shared tick stops at the earlier recording's end. The Compare tick button
 and Enter in the labeled tick input request the same comparison through the
-App bridge, after validating a whole tick within the shared window. Each side
-shows its execution location from the verified recording and retained report.
+App bridge, after validating a whole tick within the shared window. The parent
+and child each show their execution location from the verified recording and
+retained report. Each side separates its recording action from its native
+timeline and events. The sides stack when space is limited.
 Missing, invalid or conflicting placement refuses the comparison.
 The App identifies browser measurements as caller-supplied and explains that
 trajectory differences across execution locations can include device effects.

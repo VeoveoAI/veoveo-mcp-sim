@@ -54,6 +54,7 @@ function fixture(family, { ownOrigin = true, appLocation = false, paired = false
    const {nexusDeliveries,recordedPoint}=nexusTimeline;
    report.document={backend:'nexus',physical:{mission:{status:nexusDeliveries.length?'completed':'failed',
     lastTick:551,deliveries:nexusDeliveries,point:recordedPoint}},outputs:{semanticSnapshot:{artifact:'fixture-snapshot'}}};
+   if(nexusTimeline.execution)report.document.execution=nexusTimeline.execution;
    if(nexusTimeline.continuationId)report.document.executables={nexusContinuation:nexusTimeline.continuationId};
    if(nexusTimeline.moveOffers)report.document.physical.mission.nativeEconomy={name:'warehouse'};
    if(nexusTimeline.forkOrigin)Object.assign(report.document,{forkOrigin:nexusTimeline.forkOrigin,parentReport:{artifact:nexusTimeline.parentReport}});
@@ -2417,8 +2418,8 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
   comparison:{forkTick:0,tick:18,commonLastTick:18,tracks:[{entity:'cart',deliveryLink:'cargo',
    parentXzM:[1,0],childXzM:[2,0],separationM:1,peakSeparationM:1,firstDivergingTick:18}],
    parent:{report:parent,recording:parentRecording,execution:'background',lastTick:18,geographic:true,deliveries:[]},
-   child:{report,recording:childRecording,execution:'browser',lastTick:24,geographic:true,deliveries:[],
-    native:{point:childPoint,deliveries:[],moves:[{point:childPoint,tick:1}]}}}};
+   child:{report,recording:childRecording,execution:'browser',lastTick:24,geographic:true,deliveries:[{entity:'cart',tick:24}],
+    native:{point:childPoint,deliveries:[{entity:'cart',tick:24,point:childPoint}],moves:[{point:childPoint,tick:1}]}}}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
   nexusRecording:childRecording,nexusOrigin:'https://hub.example'});
  await settle();
@@ -2427,6 +2428,21 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
  await find('Compare with parent').onclick();
  assert.match(panel.textContent,/Shared tick 18 of 18/);
  assert.match(panel.textContent,/cart · cargo.*1.000 m apart/);
+ const comparisonPanel=panel.querySelector('.nexus-comparison');
+ const controls=comparisonPanel.querySelector('.comparison-toolbar');
+ assert.equal(controls.querySelector('label').textContent,'Shared tick');
+ assert.equal(controls.querySelector('input').value,'18');
+ assert.equal(controls.querySelector('button').textContent,'Compare tick');
+ const [parentCard,childCard]=comparisonPanel.querySelectorAll('.nexus-comparison-side');
+ assert.deepEqual([parentCard,childCard].map(card=>card.querySelector('h3').textContent),['Parent','Child']);
+ assert.deepEqual(childCard.querySelector('.asset-links').querySelectorAll('button').map(button=>button.textContent),
+  ['Replay child at tick 18 ↗']);
+ const childTimeline=childCard.querySelector('.nexus-comparison-timeline');
+ assert.deepEqual(childTimeline.querySelectorAll('button').map(button=>button.textContent),
+  ['Open native Timeline ↗','cart delivered at tick 24','Native move at tick 1']);
+ assert.deepEqual(childTimeline.querySelectorAll('li').map(event=>event.textContent),
+  ['cart delivered at tick 24','Native move at tick 1']);
+ assert.match(parentCard.querySelector('.nexus-comparison-timeline').textContent,/Native Timeline unavailable/);
  for(const [role,id] of [['parent',parentRecording],['child',childRecording]]){
   find(`Replay ${role} at tick 18 ↗`).onclick();
   const clicked=app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url;
@@ -2434,7 +2450,13 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
   assert.equal(target.pathname,'/apps/earth/globe');
   assert.deepEqual(Object.fromEntries(target.searchParams),{recording:id,tick:'18'});
  }
- assert.ok(find('Native move at tick 1'));
+ for(const label of ['Open native Timeline ↗','cart delivered at tick 24','Native move at tick 1']){
+  find(label).onclick();
+  const clicked=app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url;
+  const target=new URL(clicked,'https://hub.example');
+  assert.equal(target.pathname,'/apps/sim/runs');
+  assert.deepEqual(Object.fromEntries(target.searchParams),{view:'runs',report,point:childPoint});
+ }
  assert.equal(panel.querySelector('form'),null);
  const button=find('Compare tick');
  assert.equal(button.type,'button');
@@ -2779,24 +2801,32 @@ test('a retained unavailable background run can rerun pinned inputs in a capable
  }
 });
 
-test('browser launch capability controls the placement choice independently of replay',async()=>{
+test('the next launch placement stays separate from retained execution and replay',async()=>{
  const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
  const point='run-'+'a'.repeat(32)+':0';
  const options={ownOrigin:false,explicitReport:true,nexusReportId:report,nexusRecording:recording,
   nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',
   nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}}};
- for(const capable of [true,false]){
-  const app=fixture('motion',{...options,nexusBrowserRun:capable});
+ assert.match(html,/<label>Next run location <select id="nexus-execution" aria-describedby="nexus-execution-guidance">/);
+ for(const [execution,capable] of [['background',true],['browser',true],['background',false]]){
+  const app=fixture('motion',{...options,nexusTimeline:{...options.nexusTimeline,execution},nexusBrowserRun:capable});
   await settle();
   assert.equal(app.ids.get('nexus-placement').hidden,!capable);
-  const placement=app.ids.get('nexus-execution'),guidance=app.ids.get('nexus-execution-guidance');
+  const panel=app.ids.get('inspection'),placement=app.ids.get('nexus-execution');
+  const guidance=app.ids.get('nexus-execution-guidance');
+  const historicalExecution=execution==='browser'?'Browser execution · caller-supplied physics measurements':'Background execution';
+  const assertHistory=()=>assert.ok(panel.querySelectorAll('p').some(line=>line.textContent===historicalExecution));
+  assertHistory();
   if(capable){
    placement.value='browser';placement.emit('change');
-   assert.match(guidance.textContent,/uses your WebGPU device/);
+   assert.match(guidance.textContent,/^For the next run, rerun, or fork\..*Keep the execution tab open.*WebGPU device/);
+   assertHistory();
   }else assert.equal(placement.value,'background');
   placement.value='background';placement.emit('change');
-  assert.match(guidance.textContent,/The server runs the solver/);
-  assert.ok(app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Replay in 3D'));
+  assert.match(guidance.textContent,/^For the next run, rerun, or fork\..*close this page.*server runs/);
+  assertHistory();
+  assert.ok(panel.querySelectorAll('button').some(button=>button.textContent==='Replay in 3D'));
+  assert.equal(app.readRequests.some(call=>call.name==='run'),false);
   app.sendNotification('ui/resource-teardown',{});
  }
 });
