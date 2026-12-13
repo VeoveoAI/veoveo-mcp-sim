@@ -1441,7 +1441,8 @@ function selectSource(source,data=null,fromLink=false){
  if(initialized)openSourceEntry();
 }
 function selectReport(report,trial,point=null,entry=null){if(currentTask?.nexus)clearNexusTask();requestedNexusTask=null;requestedProjects=false;modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
-function selectToolInput(args){
+function selectToolInput(provided){
+ const {compareTick,...args}=provided??{};
  if(args?.view==='task'){
   if(typeof args.task==='string'&&uuidPattern.test(args.task))selectNexusTask(args.task);
   return;
@@ -1463,14 +1464,17 @@ function selectToolInput(args){
   if(initialized)$('view-projects').onclick();return;
  }
  if(typeof args?.report==='string'){
-  const workspacePoint=args.view==='runs'&&uuidPattern.test(args.report)&&typeof args.point==='string';
-  if(args.point!=null&&!(workspacePoint&&args.point==='')&&!nativePointId(args.point))return;
-  const model=workspacePoint||args.model==null?null:modelRunSource(args.model);
-  if(!workspacePoint&&args.model!=null&&!model)return;
-  if(workspacePoint)requestedDerivedReport=null;
+  const workspace=args.view==='runs'&&uuidPattern.test(args.report);
+  const comparisonTick=workspace&&typeof compareTick==='string'&&/^(0|[1-9]\d{0,9})$/.test(compareTick)
+   &&Number(compareTick)<=0xffffffff?Number(compareTick):undefined;
+  const workspaceReport=workspace&&(typeof args.point==='string'||comparisonTick!==undefined);
+  if(args.point!=null&&!(workspaceReport&&args.point==='')&&!nativePointId(args.point))return;
+  const model=workspaceReport||args.model==null?null:modelRunSource(args.model);
+  if(!workspaceReport&&args.model!=null&&!model)return;
+  if(workspaceReport)requestedDerivedReport=null;
   else if(args.derived==='1')requestedDerivedReport=args.report;
-  const input={...(workspacePoint?{view:'runs'}:args),report:args.report,trial:args.trial,point:args.point||null};
-  selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point,reviewIntent:args.view!=='runs'&&args.derived!=='1'&&!model});
+  const input={...(workspaceReport?{view:'runs'}:args),report:args.report,trial:args.trial,point:args.point||null};
+  selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point,comparisonTick,reviewIntent:args.view!=='runs'&&args.derived!=='1'&&!model});
   requestedModelRuns=model;return;
  }
  const fromLink=args?.view==='projects',source=sourcePin(args);
@@ -1710,7 +1714,7 @@ async function open(id,entry=null){
  if(value.report!==id)throw Error('The report read belongs to another selection.');
  if(value.document?.backend==='nexus'){
   selected=value;assets=null;selectedTrial=null;requestedPoint=nativePointId(entry?.point);nativeEntry=null;
-  $('report-id').value=id;markSelection();render();return;
+  $('report-id').value=id;markSelection();renderNexus(value,entry?.comparisonTick);return;
  }
  if(entry?.reviewIntent){
   reportSelection(value,entry,entry.trial??null);
@@ -1954,7 +1958,7 @@ function pairRounds(m){
  const panel=node('section');panel.append(node('h2','Measured rounds'));
  for(const observation of m.observations||[]){const physical=observation.physical;if(!physical)continue;const row=node('div',undefined,'pair-round');row.append(node('h3',`Round ${physical.round+1}`),node('p',`${durationNumber(physical.endPhysicsStep*m.physicsDtNs/1e9,2)} simulated seconds · ${Number(observation.separationM).toFixed(3)} m participant separation`,'source-note'));for(const team of ['red','blue']){const rate=observation[team+'SemanticRate'],button=node('button',(m[team+'Label']||human(team))+': '+String(rate||'No accepted exchange'),'link');button.onclick=()=>choosePairObservation(physical.round,team);row.append(button)}panel.append(row)}return panel;
 }
-function renderNexus(value){
+function renderNexus(value,comparisonTick){
  const root=$('inspection'),facts=nexusFacts(value);
  const forkFailure=!value.document.physical&&nexusForkFailure(value.document.forkFailure);
  const backgroundFailure=!value.document.physical&&value.document.execution==='background'&&
@@ -2006,8 +2010,9 @@ function renderNexus(value){
   root.append(node('p','Selected parent boundary · tick '+origin.tick,'source-note'));
   if(!fullReview){
    const compare=node('button','Compare with parent','link'),panel=node('section',undefined,'comparison-pane nexus-comparison');
-   panel.hidden=true;compare.onclick=()=>loadNexusComparison(value,parent,origin,compare,panel);
+   panel.hidden=true;compare.onclick=()=>loadNexusComparison(value,parent,origin,compare,panel,undefined,!panel.hidden);
    root.append(compare,panel);
+   if(comparisonTick!==undefined)void loadNexusComparison(value,parent,origin,compare,panel,comparisonTick);
   }
  }
  if(facts.lastTick!==null)root.append(node('p','Final tick '+facts.lastTick));
@@ -2032,6 +2037,11 @@ function renderNexus(value){
  }
  updateNexusTimeline(value,history);
  if(!fullReview)root.append(nexusFamily(value));
+}
+function saveNexusReplayLocation(report,history,compareTick=''){
+ const point=history?.nexusSelectedPoint;
+ const savedPoint=point&&nativePointId(point)===point&&history.data?.ancestors?.includes(point)?point:'';
+ return request('ai.veoveo/app-location',{action:'replace',arguments:{view:'runs',report,point:savedPoint,compareTick:String(compareTick)}});
 }
 function nexusRecordingActions(value){
  if(!nexusRecordingLink(value,'artifact'))return node('p','A pose recording is not available to this account.','muted');
@@ -2062,8 +2072,7 @@ function nexusRecordingActions(value){
     if(!url){selected=fresh;render();return;}
     verified=true;
     if(replay&&hostAppLocation&&!fullReview&&uuidPattern.test(fresh.report)){
-     const savedPoint=point&&nativePointId(point)===point&&history?.data?.ancestors?.includes(point)?point:'';
-     await request('ai.veoveo/app-location',{action:'replace',arguments:{view:'runs',report:fresh.report,point:savedPoint}});
+     await saveNexusReplayLocation(fresh.report,history);
      if(!current())return;
     }
     await request('ui/open-link',{url});
@@ -2127,8 +2136,7 @@ async function openComparedRecording(value,side,target,tick,button,comparisonCur
   if(!url)throw Error('The selected recording or viewer is unavailable.');
   verified=true;
   if(hostAppLocation&&!fullReview){
-   const savedPoint=nativePointId(point)===point&&history?.data?.ancestors?.includes(point)?point:'';
-   await request('ai.veoveo/app-location',{action:'replace',arguments:{view:'runs',report:value.report,point:savedPoint}});
+   await saveNexusReplayLocation(value.report,history,tick);
    if(!current())return;
   }
   await request('ui/open-link',{url});
@@ -2139,7 +2147,7 @@ async function openComparedRecording(value,side,target,tick,button,comparisonCur
   }
  }finally{button.disabled=false;}
 }
-async function loadNexusComparison(value,parent,origin,button,panel,tick){
+async function loadNexusComparison(value,parent,origin,button,panel,tick,remember=false){
  const generation=openGeneration;
  button.disabled=true;panel.hidden=false;
  const status=node('p','Reading both retained recordings…');
@@ -2174,22 +2182,33 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick){
   invalid.hidden=true;load.type='button';
   seek.type='number';seek.min=0;seek.max=shared;seek.step=1;seek.required=true;seek.value=String(sample);
   bindInputAction(seek,load,()=>{
+   if(!current())return;
    const requested=Number(seek.value);
    if(!seek.value.trim()||!Number.isSafeInteger(requested)||requested<0||requested>shared){
     invalid.textContent=`Enter a whole tick from 0 to ${shared}.`;invalid.hidden=false;return;
    }
    load.disabled=true;
-   return loadNexusComparison(value,parent,origin,button,panel,requested);
+   return loadNexusComparison(value,parent,origin,button,panel,requested,true);
   });
   label.append(seek);controls.append(label,load);
   if(first!==undefined){
    if(first===sample)controls.append(node('span',`First differing route decision at tick ${first}`,'source-note'));
    else{
     const change=node('button',`First differing route decision · tick ${first}`,'link');
-    change.type='button';change.onclick=()=>current()&&loadNexusComparison(value,parent,origin,button,panel,first);
+    change.type='button';change.onclick=()=>current()&&loadNexusComparison(value,parent,origin,button,panel,first,true);
     controls.append(change);
    }
   }
+  const hide=node('button','Hide comparison','link');
+  hide.type='button';hide.onclick=async()=>{
+   if(!current())return;
+   panel.hidden=true;panel.replaceChildren();button.focus?.();
+   if(hostAppLocation&&!fullReview){
+    try{await request('ai.veoveo/app-location',{action:'replace',arguments:{compareTick:''}});}
+    catch(failure){if(bound()&&panel.hidden)error(failure);}
+   }
+  };
+  controls.append(hide);
   panel.append(controls,invalid);
   const pair=node('div',undefined,'comparison-grid');
   for(const [name,side] of sides){
@@ -2245,6 +2264,13 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick){
    table.append(node('li',`${label}: parent [${format(track.parentXzM)}] and child [${format(track.childXzM)}] m · ${track.separationM.toFixed(3)} m apart. ${separation}${initial}`));
   }
   panel.append(pair,table);
+  if(remember&&hostAppLocation&&!fullReview){
+   const history=activeHistory?.report===value.report?activeHistory:null;
+   if(!history?.nexusPending){
+    try{await saveNexusReplayLocation(value.report,history,sample);}
+    catch(failure){if(current())error(failure);}
+   }
+  }
  }catch(failure){if(bound()&&panel.childNodes[0]===status)status.textContent=failure.message;}
  finally{button.disabled=false;}
 }
@@ -2691,7 +2717,7 @@ async function openLiveViewer(task,button,link,url){
   if(['working','input_required'].includes(fresh.status)&&meta?.run===run&&link(meta)===url){
    verified=true;
    if(hostAppLocation&&!fullReview){
-    await request('ai.veoveo/app-location',{action:'replace',arguments:{view:'task',task:run}});
+    await request('ai.veoveo/app-location',{action:'replace',arguments:{view:'task',task:run,compareTick:''}});
     if(!current())return;
    }
    await request('ui/open-link',{url});

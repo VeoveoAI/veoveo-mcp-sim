@@ -250,8 +250,12 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
     }
     if(name==='compare_nexus_fork'){
      const tick=message.params.arguments.tick;
-     if(tick!==undefined&&tick!==nexusTimeline.comparison.tick){respond({isError:true,content:[{text:'the retained comparison is unavailable or not readable'}]});return;}
-     respond({structuredContent:nexusTimeline.comparison,content:[]});return;
+     const answer=tick!==undefined&&tick!==nexusTimeline.comparison.tick
+      ?{isError:true,content:[{text:'the retained comparison is unavailable or not readable'}]}
+      :{structuredContent:nexusTimeline.comparison,content:[]};
+     if(nexusTimeline.deferComparison)void nexusTimeline.deferComparison.then(()=>respond(answer));
+     else respond(answer);
+     return;
     }
     if(name==='list_active_children'){respond({structuredContent:liveFamily.active,content:[]});return;}
     if(name==='retry_run_retention'){respond(liveFamily.retry(message.params.arguments));return;}
@@ -2351,7 +2355,7 @@ test('Hub replay replaces the current Runs entry and Back restores its cursor in
  const app=fixture('motion',{...options,explicitReport:true});
  await settle();
  const action=(app,text)=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent===text);
- const address=new URL('https://hub.example/apps/sim/runs?model=unrelated&derived=1&other=keep');
+ const address=new URL('https://hub.example/apps/sim/runs?model=unrelated&derived=1&other=keep&compareTick=310');
  for(const [label,point,step,tick] of [['Replay in 3D',root,0,'0'],['Replay in Earth',first,1,'414']]){
   app.chooseNative(0,{point,step});
   const previous=app.nativeCalls.length;
@@ -2360,7 +2364,7 @@ test('Hub replay replaces the current Runs entry and Back restores its cursor in
   assert.equal(app.nativeCalls.length,previous+2);
   assert.equal(replace.method,'ai.veoveo/app-location');
   const params=JSON.parse(JSON.stringify(replace.params));
-  assert.deepEqual(params,{action:'replace',arguments:{view:'runs',report,point}});
+  assert.deepEqual(params,{action:'replace',arguments:{view:'runs',report,point,compareTick:''}});
   for(const [key,value] of Object.entries(params.arguments))address.searchParams.set(key,value);
   assert.equal(open.method,'ui/open-link');
   const destination=new URL(open.params.url,address.origin);
@@ -2532,7 +2536,7 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
    assert.equal(target.pathname,viewer==='Earth'?'/apps/earth/globe':'/review/'+identity+'/3d');
    assert.deepEqual(Object.fromEntries(target.searchParams),viewer==='Earth'?{recording:id,tick:'18'}:{tick:'18'});
    assert.deepEqual(JSON.parse(JSON.stringify(calls('ai.veoveo/app-location').at(-1).params)),
-    {action:'replace',arguments:{view:'runs',report,point:childPoint}});
+    {action:'replace',arguments:{view:'runs',report,point:childPoint,compareTick:'18'}});
    assert.equal(app.readRequests.filter(call=>call.name==='inspect_run').at(-1).args.report,identity);
   }
  }
@@ -2566,6 +2570,8 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
  await find('First differing route decision · tick 2').onclick();
  assert.equal(compareRequests().at(-1).args.tick,2);
  assert.match(panel.textContent,/Shared tick 2 of 18/);
+ assert.deepEqual(JSON.parse(JSON.stringify(calls('ai.veoveo/app-location').at(-1).params)),
+  {action:'replace',arguments:{view:'runs',report,point:childPoint,compareTick:'2'}});
  await find('Replay parent in 3D').onclick();
  assert.match(calls('ui/open-link').at(-1).params.url,/\?tick=2$/);
  seek().value='0';
@@ -2618,6 +2624,81 @@ test('Nexus comparison labels each verified executor after seeking and refuses u
   assert.equal(details.querySelector('.comparison-grid'),null);
   assert.match(details.textContent,/The comparison does not match these retained runs/);
  }
+});
+
+test('a saved Nexus comparison restores its shared tick and independent child point',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
+ const childRecording='019a5b30-0000-7000-8000-000000000003',parentRecording='019a5b30-0000-7000-8000-000000000004';
+ const root='run-'+'a'.repeat(32)+':0',west='run-'+'a'.repeat(32)+':1',east='run-'+'b'.repeat(32)+':2';
+ const empty={omittedBefore:0,omittedAfter:0,decisions:[]};
+ const input=args=>({method:'ui/notifications/tool-input',params:{arguments:args}});
+ const options=tick=>({ownOrigin:false,appLocation:true,nexusReportId:report,nexusRecording:childRecording,
+  nexusGeographic:true,nexusTimeline:{point:east,recordedPoint:east,ancestors:[root,west,east],
+   document:{frames:[{},{}]},nexusDeliveries:[{entity:'west',tick:5,point:west},{entity:'east',tick:18,point:east}],
+   forkOrigin:{point:west,tick:5},parentReport:parent,
+   comparison:{forkTick:5,tick,commonLastTick:18,tracks:[],parent:{report:parent,recording:parentRecording,
+    execution:'browser',lastTick:18,geographic:true,deliveries:[],routeDecisions:empty},
+   child:{report,recording:childRecording,execution:'browser',lastTick:18,geographic:true,deliveries:[],routeDecisions:empty}}}});
+ const reads=app=>app.readRequests.filter(call=>call.name==='compare_nexus_fork');
+ const find=(app,label)=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent===label);
+ const buttonArgs=entry=>JSON.parse(JSON.stringify(entry.params.arguments));
+ for(const [tick,point] of [[8,west],[0,undefined]]){
+  const location={view:'runs',report,compareTick:String(tick),model:'stale',derived:'1',parentReport:childRecording};
+  if(point)location.point=point;
+  const app=fixture('motion',{...options(tick),beforeInitialize:[input(location)]});
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(reads(app).map(call=>call.args))),[{childReport:report,tick}]);
+  assert.equal(app.selectedHistories[0].focusStep,point?1:2);
+  assert.match(app.ids.get('inspection').textContent,new RegExp('Shared tick '+tick+' of 18'));
+  assert.deepEqual(app.nativeCalls,[]);
+  if(point){
+   app.historyData.comparison.tick=18;
+   await find(app,'Compare with parent').onclick();
+   assert.deepEqual(JSON.parse(JSON.stringify(reads(app).at(-1).args)),{childReport:report});
+   assert.match(app.ids.get('inspection').textContent,/Shared tick 18 of 18/);
+   assert.deepEqual(buttonArgs(app.nativeCalls.at(-1)),{view:'runs',report,point,compareTick:'18'});
+  }
+  const comparisonReads=reads(app).length;
+  await find(app,'Hide comparison').onclick();
+  assert.equal(app.ids.get('inspection').querySelector('.nexus-comparison').hidden,true);
+  assert.deepEqual(buttonArgs(app.nativeCalls.at(-1)),{compareTick:''});
+  assert.ok(find(app,'Inspect east delivery · tick 18'));
+  app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report,point:west,compareTick:''}});
+  await settle();
+  assert.equal(reads(app).length,comparisonReads);
+  assert.equal(app.selectedHistories.at(-1).focusStep,1);
+ }
+ for(const compareTick of ['','-1','1.5','03','4294967296',0,['0']]){
+  const app=fixture('motion',{...options(0),beforeInitialize:[input({view:'runs',report,point:west,compareTick})]});
+  await settle();
+  assert.deepEqual(reads(app),[]);
+  assert.equal(app.selectedHistories[0].focusStep,1);
+  assert.equal(app.ids.get('inspection').querySelector('.nexus-comparison').hidden,true);
+ }
+ const denied=fixture('motion',{...options(8),beforeInitialize:[input({view:'runs',report,point:west,compareTick:'19'})]});
+ await settle();
+ assert.equal(reads(denied).length,1);
+ assert.equal(reads(denied)[0].args.tick,19);
+ assert.match(denied.ids.get('inspection').textContent,/comparison is unavailable or not readable/);
+ assert.equal(denied.selectedHistories[0].focusStep,1);
+ assert.ok(find(denied,'Compare with parent'));
+ assert.ok(find(denied,'Inspect east delivery · tick 18'));
+ assert.deepEqual(denied.nativeCalls,[]);
+
+ let releaseComparison;
+ const deferred=options(8);
+ deferred.nexusTimeline.deferComparison=new Promise(resolve=>{releaseComparison=resolve;});
+ const changing=fixture('motion',{...deferred,beforeInitialize:[input({view:'runs',report,point:west,compareTick:'8'})]});
+ await settle();
+ assert.equal(reads(changing).length,1);
+ changing.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report,point:east}});
+ await settle();
+ releaseComparison();
+ await settle();
+ assert.equal(reads(changing).length,1);
+ assert.equal(changing.selectedHistories.at(-1).focusStep,2);
+ assert.equal(changing.ids.get('inspection').querySelector('.nexus-comparison').hidden,true);
+ assert.deepEqual(changing.nativeCalls,[]);
 });
 
 test('Nexus comparison retires a pending replay after a seek or child point change',async()=>{
@@ -2741,7 +2822,7 @@ test('launched and reopened Tasks save the authorized native run before opening 
     execution:'browser',executorUri:'https://sim.apps.example/execute/'+run};
   };
   set(undefined,true);
-  const withTask={view:'task',task:run,report:'019a5b30-0000-7000-8000-000000000001',point,model:'stale'};
+  const withTask={view:'task',task:run,report:'019a5b30-0000-7000-8000-000000000001',point,model:'stale',compareTick:'42'};
   const opts=reopened?{beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:withTask}}]}:{};
   const app=fixture('motion',{...common,...opts,liveFamily});
   await settle();
@@ -2771,7 +2852,7 @@ test('launched and reopened Tasks save the authorized native run before opening 
    await control.onclick();
    assert.deepEqual(JSON.parse(JSON.stringify(app.nativeCalls.slice(start).map(({method,params})=>[method,params]))),[
     [method,reopened?{uri:'sim://runs/'+run}:{taskId:handle}],
-    ['ai.veoveo/app-location',{action:'replace',arguments:{view:'task',task:run}}],
+    ['ai.veoveo/app-location',{action:'replace',arguments:{view:'task',task:run,compareTick:''}}],
     ['ui/open-link',{url}],
    ]);
   }
@@ -2845,7 +2926,7 @@ test('returning to a finished Task reads its report and a later unpointed replay
  const [read,replace,open]=app.nativeCalls;
  assert.equal(read.params.uri,'sim://runs/'+run);
  assert.equal(replace.method,'ai.veoveo/app-location');
- assert.deepEqual(JSON.parse(JSON.stringify(replace.params)),{action:'replace',arguments:{view:'runs',report,point:''}});
+ assert.deepEqual(JSON.parse(JSON.stringify(replace.params)),{action:'replace',arguments:{view:'runs',report,point:'',compareTick:''}});
  assert.equal(open.method,'ui/open-link');
  assert.equal(open.params.url,'/apps/earth/globe?recording='+recording);
  for(const [key,value] of Object.entries(replace.params.arguments))address.set(key,value);

@@ -2731,9 +2731,19 @@ decision projection uses the recordings independently of native snapshot access.
 The comparison can open either recording in Bevy 3D or, when geographic, in
 Earth at the compared tick. Each action rechecks the selected recording
 under current access and keeps the child's selected Timeline point in the
-source history entry. A refused or changed recording clears both sides of
-the comparison and leaves the child's Timeline available to retry. The ordinary
-authorized pose file remains available.
+source history entry alongside the verified `compareTick`. The Hub host
+replaces that entry in place. A successful explicit seek or reopening of the
+visible comparison updates the same address with the selected child point
+when its Timeline is ready.
+Back, reload and a copied Runs link reopen the authorized child and request
+its comparison once at the named whole tick, including zero. The inspected
+child supplies the fork binding, and the comparison read checks the shared
+tick limit. The selected Timeline point is read separately. The comparison
+can be hidden to return to the Timeline and clear the address's compare tick.
+Ordinary replay and live viewer links clear that field on their source entry.
+A refused or changed recording clears both sides of the comparison and leaves
+the child's Timeline available to retry. The ordinary authorized pose file
+remains available.
 Native point links use the normal Timeline inspector after separately checking
 the corresponding native snapshot.
 

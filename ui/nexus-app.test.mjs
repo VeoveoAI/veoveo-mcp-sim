@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const html = fs.readFileSync(new URL('../crates/veoveo-mcp-sim/assets/runs.html', import.meta.url), 'utf8');
 const logic = html.split('/* nexus-navigation:start */')[1].split('/* nexus-navigation:end */')[0];
-const renderer = 'function renderNexus(value)' + html.split('function renderNexus(value)')[1].split('\nfunction render(){')[0];
+const renderer = html.slice(html.indexOf('function renderNexus('), html.indexOf('\nfunction render(){'));
 const family = html.split('/* derived-runs:start */')[1].split('/* derived-runs:end */')[0];
 const nativePoint = 'function nativePointId(value)' + html.split('function nativePointId(value)')[1].split('\nfunction runResultSelection(')[0];
 const nativeRead = html.split('/* interactive-timeline:start */')[1].split('\nfunction updateNexusTick(')[0];
@@ -243,7 +243,7 @@ test('replay does not open after its selected point changes while the host is re
   const action = root.children.flatMap(item => item.children).find(child => child.text === 'Replay in Earth');
   let click = action.onclick();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, [['ai.veoveo/app-location', { action: 'replace', arguments: {view: 'runs', report, point} }]]);
+  assert.deepEqual(requests, [['ai.veoveo/app-location', { action: 'replace', arguments: {view: 'runs', report, point, compareTick: ''} }]]);
   history.nexusSelectedPoint = initial;
   finishReplace.resolve({});
   await click;
