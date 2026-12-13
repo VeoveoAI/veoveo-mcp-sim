@@ -33,7 +33,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, appLocation = false, holdLocationReplace = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, nexusGeographic = undefined, refuseFirstRerun = false, liveFamily = null } = {}) {
+function fixture(family, { ownOrigin = true, appLocation = false, holdLocationReplace = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, nexusGeographic = undefined, refuseFirstRerun = false, holdLaunch = false, liveFamily = null } = {}) {
   const heldTimelineReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
@@ -184,7 +184,7 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
   const projectCalls=[],heldTaskReads=[],heldLocationReplaces=[],pageTasks=new Set(),scheduledTaskPolls=[];
   const heldProjectLists=[];
   const heldModelReads=[];
-  const heldListingReads=[];
+  const heldListingReads=[],heldLaunches=[];
   const moveOffers=[];
   const nativeChoices=[], nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], historySelectionCallbacks=[], reloads=[], openedReports=[],openedWindows=[],navigations=[], heldRunReads=[], heldScenarioReads=[],heldAssetReads=[],heldDerivedReads=[],readRequests=[];let messageHandler;
   const parent={postMessage(message){
@@ -263,7 +263,12 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
     if(name==='inspect_fork_moves'){respond({structuredContent:nexusTimeline.moveOffers,content:[]});return;}
     if(name==='run'){nativeCalls.push(message);if(refuseFirstRerun){
      refuseFirstRerun=false;respond({isError:true,content:[{text:'The original Task source is unavailable; supply a fresh scenario URL'}]});return;
-    }const id=liveFamily?.launchIds?.shift()??'current-owner-opaque-task';pageTasks.add(id);respond({resultType:'task',taskId:id,pollIntervalMs:liveFamily?.launchDelay??500});return;}
+    }
+     const id=liveFamily?.launchIds?.shift()??'current-owner-opaque-task';pageTasks.add(id);
+     const reply=()=>respond({resultType:'task',taskId:id,pollIntervalMs:liveFamily?.launchDelay??500});
+     if(holdLaunch)heldLaunches.push(reply);else reply();
+     return;
+    }
     if(name==='list_runs'&&message.params.arguments.model){
      if(deniedModel){respond({isError:true,content:[{text:'private source/provider details'}]});return;}
      const page=modelPages?.[message.params.arguments.cursor||'initial']??{reports:[],nextCursor:null};
@@ -301,7 +306,7 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
    messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{view:'runs'}}}});
   }
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report,...(canonicalReview?{}:{view:'runs'})}}}});
-  return {ids,body,calls,moveOffers,releaseLocationReplace:()=>heldLocationReplaces.shift()?.(),pollTask:()=>scheduledTaskPolls.shift()?.(),releaseTaskReads:()=>heldTaskReads.splice(0).forEach(reply=>reply()),nativeChoices,assetFetches,releaseNativeAssets:()=>heldNativeAssetReads.splice(0).forEach(reply=>reply()),currentNativeStep:element=>nativeSelections.get(element)?.step,currentNativeSteps:()=>[...nativeSelections.values()].map(selection=>selection.step),releaseTimelineReads:()=>heldTimelineReads.splice(0).forEach(reply=>reply()),denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),releaseListingRead:index=>heldListingReads.splice(index,1).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
+  return {ids,body,calls,moveOffers,releaseLocationReplace:()=>heldLocationReplaces.shift()?.(),pollTask:()=>scheduledTaskPolls.shift()?.(),releaseLaunch:()=>heldLaunches.shift()?.(),releaseTaskReads:()=>heldTaskReads.splice(0).forEach(reply=>reply()),nativeChoices,assetFetches,releaseNativeAssets:()=>heldNativeAssetReads.splice(0).forEach(reply=>reply()),currentNativeStep:element=>nativeSelections.get(element)?.step,currentNativeSteps:()=>[...nativeSelections.values()].map(selection=>selection.step),releaseTimelineReads:()=>heldTimelineReads.splice(0).forEach(reply=>reply()),denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),releaseListingRead:index=>heldListingReads.splice(index,1).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -2063,6 +2068,54 @@ test('the hosted URL entry accepts Enter only for an ordinary validated scenario
  assert.equal(prevented,1);
  const launch=app.nativeCalls.find(call=>call.method==='tools/call'&&call.params.name==='run');
  assert.deepEqual(JSON.parse(JSON.stringify(launch.params.arguments)),{scenarioUrl:field.value,execution:'browser'});
+});
+
+test('Recent runs never takes a fresh URL launch or working Browser Task out of view',async()=>{
+ const handle='gtr_'+'R'.repeat(43),run='019a5b30-0000-7000-8000-000000000007';
+ const origin='https://sim.apps.example',executor=origin+'/execute/'+run;
+ for(const sequence of ['list during launch','list after acknowledgement','deferred startup report','user selects a report']){
+  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',nexusAppOrigin:origin,
+   beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:sequence==='deferred startup report'
+    ?{view:'runs',report:'019a5b30-0000-7000-8000-000000000001'}:{view:'runs'}}}],
+   holdListing:true,holdLaunch:true,liveFamily:{launchIds:[handle],manualPoll:true,tasks:{[handle]:{
+    taskId:handle,status:'working',_meta:{'ai.veoveo/sim-live':{
+     uri:'sim://runs/'+run+'/observations',execution:'browser',executorUri:executor
+    }}
+   }}}});
+  try{
+   await settle();
+   assert.ok(app.calls.includes('list_runs'),sequence);
+   assert.deepEqual(app.openedReports,[],sequence);
+   app.ids.get('nexus-url').value='https://example.test/scenario.rhai';
+   app.ids.get('nexus-execution').value='browser';
+   const button=app.ids.get('nexus-start');
+   const launch=button.onclick();
+   await button.onclick();
+   const launches=app.nativeCalls.filter(call=>call.params?.name==='run');
+   assert.equal(launches.length,1,sequence);
+   assert.equal(launches[0].params.arguments.execution,'browser',sequence);
+   const newer='019a5b30-0000-7000-8000-000000000003';
+   if(sequence==='user selects a report'){
+    app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:newer}});
+    await settle();
+   }
+   if(sequence==='list after acknowledgement'){app.releaseLaunch();await launch;}
+   app.releaseListingReads();await settle();
+   if(sequence!=='list after acknowledgement'){app.releaseLaunch();await launch;}
+   for(let i=0;i<2;i++)await app.pollTask();
+   assert.equal(app.ids.get('reports').querySelectorAll('.run-item').length,1,sequence);
+   const superseded=sequence==='user selects a report';
+   assert.deepEqual(app.nativeCalls.filter(call=>call.method==='ui/open-link').map(call=>call.params.url),
+    superseded?[]:[executor],sequence);
+   assert.deepEqual(app.nativeCalls.filter(call=>call.method==='tasks/get').map(call=>call.params.taskId),
+    superseded?[]:[handle,handle],sequence);
+   assert.deepEqual(app.openedReports,superseded?[newer]:[],sequence);
+   if(!superseded){
+    assert.equal(app.ids.get('task').hidden,false,sequence);
+    assert.match(app.ids.get('task-native').textContent,/Browser execution/,sequence);
+   }
+  }finally{app.sendNotification('ui/resource-teardown',{});}
+ }
 });
 
 test('read-only pinned Projects entry inspects once and cannot prefill or start a run', async () => {

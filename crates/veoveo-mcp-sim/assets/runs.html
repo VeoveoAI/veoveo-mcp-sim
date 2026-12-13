@@ -1649,12 +1649,15 @@ function recordingEvidence(report,authorizedAssets,playback=null){
 }
 /* recording-evidence:end */
 
+function canAutoOpenRun(generation){
+ return !closed&&generation===openGeneration&&!startingTask&&!currentTask&&!requestedNexusTask;
+}
 let listingGeneration=0;
 async function listing(append=false,choose=false){
  if(append&&!cursor)return;
- const generation=++listingGeneration;
+ const generation=++listingGeneration,selectionGeneration=openGeneration;
  const current=()=>!closed&&generation===listingGeneration;
- const canChoose=()=>choose&&!selected&&!pushedReport&&!requestedSource&&!requestedProjects;
+ const canChoose=()=>choose&&canAutoOpenRun(selectionGeneration)&&!selected&&!pushedReport&&!requestedSource&&!requestedProjects;
  $('error').textContent='';$('more').disabled=true;
  try{
   const page=await tool('list_runs',{cursor:append?cursor:null});
@@ -3061,7 +3064,7 @@ new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.b
  if(requestedSource)openSourceEntry();else if(requestedProjects){projects.mode(true);projects.repositories();}
  const initialSelectionGeneration=openGeneration;
  await listing(false,!requestedSource&&!requestedProjects);
- if(pushedReport&&openGeneration===initialSelectionGeneration)await open(pushedReport,nativeEntry);
+ if(pushedReport&&canAutoOpenRun(initialSelectionGeneration))await open(pushedReport,nativeEntry);
 }catch(e){error(e)}})();
 })();
 </script>

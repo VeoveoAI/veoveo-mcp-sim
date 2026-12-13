@@ -2754,6 +2754,12 @@ simulation or changes the Task outcome. The status resource reads an existing
 receipt and reauthorizes the report before returning a link. An eligible
 failed run without a receipt offers Retry report publication in the App.
 Opening or polling that view does not publish any evidence.
+
+Recent runs refreshes its sidebar while a launch is pending or a Task is
+open. Automatic report selection, including a deferred initial report link,
+requires an idle view and a current selection generation. An explicit
+report, project or Task selection can still replace the current view.
+
 The Hub App bridge still reserves `tasks/get`, `tasks/update` and
 `tasks/cancel` for Tasks started by the current page. The page keeps that Task handle
 separate from the native run UUID in authorized Sim observation metadata.
