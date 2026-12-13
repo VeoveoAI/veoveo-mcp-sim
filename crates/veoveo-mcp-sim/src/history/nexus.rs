@@ -74,6 +74,41 @@ pub(crate) async fn inspect(
     selected_point: Option<String>,
     artifacts: &ArtifactClient,
 ) -> Result<RunTimeline, ToolError> {
+    let [history] = project_prepared(
+        INSPECTIONS.clone(),
+        [prepare(report, selected_point, artifacts).await],
+    )
+    .await;
+    history
+}
+
+pub(crate) async fn inspect_comparison(
+    parent: RunInspection,
+    fork_point: String,
+    child: RunInspection,
+    artifacts: &ArtifactClient,
+) -> [Result<RunTimeline, ToolError>; 2] {
+    let (parent, child) = tokio::join!(
+        prepare(parent, Some(fork_point), artifacts),
+        prepare(child, None, artifacts),
+    );
+    project_prepared(INSPECTIONS.clone(), [parent, child]).await
+}
+
+struct PreparedInspection {
+    report: RunInspection,
+    snapshot: ArtifactId,
+    expected: Digest,
+    producer: Option<GitRevision>,
+    selected: Option<Point>,
+    bytes: Vec<u8>,
+}
+
+async fn prepare(
+    report: RunInspection,
+    selected_point: Option<String>,
+    artifacts: &ArtifactClient,
+) -> Result<PreparedInspection, ToolError> {
     let (snapshot, expected) = snapshot_member(&report.document)?;
     let producer = producer_revision(&report.document)?;
     let selected = selected_point
@@ -88,25 +123,74 @@ pub(crate) async fn inspect(
         return Err(refused("native history exceeds this viewer's step limit"));
     }
     let bytes = snapshot_bytes(snapshot, &expected, artifacts).await?;
-    let permit = INSPECTIONS
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| refused("native history inspection is busy; retry shortly"))?;
-    tokio::task::spawn_blocking(move || {
+    Ok(PreparedInspection {
+        report,
+        snapshot,
+        expected,
+        producer,
+        selected,
+        bytes,
+    })
+}
+
+async fn project_prepared<const N: usize>(
+    inspections: Arc<Semaphore>,
+    prepared: [Result<PreparedInspection, ToolError>; N],
+) -> [Result<RunTimeline, ToolError>; N] {
+    let acquired = prepared
+        .iter()
+        .any(Result::is_ok)
+        .then(|| inspections.try_acquire_owned());
+    let Some(Ok(permit)) = acquired else {
+        if acquired.is_some() {
+            log_history_failure(
+                "nexus_inspection_capacity",
+                HistoryFailure::class("busy"),
+                None,
+            );
+        }
+        return prepared.map(|side| {
+            side.and_then(|_| Err(refused("native history inspection is busy; retry shortly")))
+        });
+    };
+    match tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        project_nexus(
-            report.report,
-            snapshot,
-            expected,
-            producer,
-            &report.document,
-            selected,
-            &bytes,
-        )
-        .map_err(|_| refused("native snapshot does not contain the report's inspectable history"))
+        prepared.map(|side| side.and_then(PreparedInspection::project))
     })
     .await
-    .map_err(|_| refused("native snapshot inspection could not complete"))?
+    {
+        Ok(projected) => projected,
+        Err(_) => {
+            log_history_failure(
+                "nexus_blocking_join",
+                HistoryFailure::class("blocking_task_failed"),
+                None,
+            );
+            std::array::from_fn(|_| Err(refused("native snapshot inspection could not complete")))
+        }
+    }
+}
+
+impl PreparedInspection {
+    fn project(self) -> Result<RunTimeline, ToolError> {
+        project_nexus(
+            self.report.report,
+            self.snapshot,
+            self.expected,
+            self.producer,
+            &self.report.document,
+            self.selected,
+            &self.bytes,
+        )
+        .map_err(|_| {
+            log_history_failure(
+                "nexus_projection",
+                HistoryFailure::class("projection_unavailable"),
+                None,
+            );
+            refused("native snapshot does not contain the report's inspectable history")
+        })
+    }
 }
 
 pub(crate) fn project_nexus(
@@ -339,4 +423,142 @@ fn move_points(
         "native task has an unbound move ref"
     );
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axionomy::{Rate, basket};
+    use serde_json::json;
+
+    fn retained_history() -> (PreparedInspection, Point, Point) {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("snapshot.redb");
+        let engine = Engine::new(Store::open(&file).unwrap()).unwrap();
+        let economy = paths::EconomyBuilder::new()
+            .account(path!("source"), basket([(path!("token"), 1)]).into())
+            .account(path!("destination"), basket([]).into())
+            .rate(
+                path!("transfer"),
+                Rate::new()
+                    .consume(path!("from"), basket([(path!("token"), 1)]))
+                    .produce(path!("to"), basket([(path!("token"), 1)])),
+            )
+            .build()
+            .unwrap();
+        let root = engine.author(economy).unwrap();
+        let head = engine
+            .apply(
+                root,
+                &[paths::Exchange::new(path!("transfer"), Quantity::new(1))
+                    .bind(path!("from"), path!("source"))
+                    .bind(path!("to"), path!("destination"))],
+            )
+            .unwrap();
+        let task = TaskId::new();
+        engine
+            .refer(&format!("runs/{task}/head").parse().unwrap(), head)
+            .unwrap();
+        drop(engine);
+        let bytes = std::fs::read(file).unwrap();
+        let snapshot = ArtifactId::new();
+        let expected = crate::admission::digest(&bytes);
+        let document = json!({
+            "backend": "nexus", "taskId": task,
+            "physical": {
+                "semanticSnapshotSha256": expected,
+                "mission": {"point": head, "lastTick": 1, "deliveries": []},
+            },
+            "outputs": {"semanticSnapshot": {"artifact": snapshot, "sha256": expected}},
+        });
+        let report = RunInspection {
+            report: ArtifactId::new(),
+            name: String::new(),
+            created_at: String::new(),
+            sha256: crate::admission::digest(&serde_json::to_vec(&document).unwrap()),
+            document,
+            replay_arguments: None,
+            pose_recording: None,
+            recording_geographic: false,
+            review_uri: None,
+        };
+        let (snapshot, expected) = snapshot_member(&report.document).unwrap();
+        let producer = producer_revision(&report.document).unwrap();
+        (
+            PreparedInspection {
+                report,
+                snapshot,
+                expected,
+                producer,
+                selected: None,
+                bytes,
+            },
+            root,
+            head,
+        )
+    }
+
+    #[tokio::test]
+    async fn comparison_projects_both_snapshots_with_one_free_inspection_slot() {
+        let slots = Arc::new(Semaphore::new(2));
+        let _selected_timeline = slots.clone().try_acquire_owned().unwrap();
+        let (mut parent, fork_point, parent_head) = retained_history();
+        let (child, _, child_head) = retained_history();
+        parent.selected = Some(fork_point);
+        let [parent, child] = project_prepared(slots.clone(), [Ok(parent), Ok(child)]).await;
+        let parent = parent.unwrap();
+        let child = child.unwrap();
+        assert_eq!(parent.point, PointId::from(fork_point).to_string());
+        assert_eq!(
+            parent.recorded_point,
+            PointId::from(parent_head).to_string()
+        );
+        assert_eq!(child.point, PointId::from(child_head).to_string());
+        assert_eq!(child.recorded_point, child.point);
+        assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn comparison_refuses_prepared_snapshots_when_no_inspection_slot_is_free() {
+        let slots = Arc::new(Semaphore::new(2));
+        let _both = slots.clone().try_acquire_many_owned(2).unwrap();
+        let (parent, _, _) = retained_history();
+        let (child, _, _) = retained_history();
+        for side in project_prepared(slots.clone(), [Ok(parent), Ok(child)]).await {
+            assert!(matches!(side, Err(ToolError::Rejected(message))
+                if message == "native history inspection is busy; retry shortly"));
+        }
+        assert_eq!(slots.available_permits(), 0);
+    }
+
+    #[tokio::test]
+    async fn comparison_preserves_independent_snapshot_admission_and_projection_failures() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (child, _, child_head) = retained_history();
+        let [denied, child] = project_prepared(
+            slots.clone(),
+            [
+                Err(refused(
+                    "semantic snapshot is unavailable or not readable by the caller",
+                )),
+                Ok(child),
+            ],
+        )
+        .await;
+        assert!(matches!(denied, Err(ToolError::Rejected(message))
+            if message == "semantic snapshot is unavailable or not readable by the caller"));
+        assert_eq!(child.unwrap().point, PointId::from(child_head).to_string());
+
+        let (parent, _, parent_head) = retained_history();
+        let (mut invalid, _, _) = retained_history();
+        invalid.bytes = b"not a native snapshot".to_vec();
+        let [invalid, parent] = project_prepared(slots.clone(), [Ok(invalid), Ok(parent)]).await;
+        assert!(matches!(invalid, Err(ToolError::Rejected(message))
+            if message == "native snapshot does not contain the report's inspectable history"));
+        assert_eq!(
+            parent.unwrap().point,
+            PointId::from(parent_head).to_string()
+        );
+        assert_eq!(slots.available_permits(), 1);
+    }
 }

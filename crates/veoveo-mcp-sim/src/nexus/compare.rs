@@ -118,10 +118,13 @@ pub(crate) async fn compare(
         crate::runs::read_nexus_recording(&child, artifacts),
     )
     .map_err(|_| unavailable())?;
-    let (native_parent, native_child) = tokio::join!(
-        crate::history::nexus::inspect(original.clone(), Some(binding.point.clone()), artifacts),
-        crate::history::nexus::inspect(child.clone(), None, artifacts),
-    );
+    let [native_parent, native_child] = crate::history::nexus::inspect_comparison(
+        original.clone(),
+        binding.point.clone(),
+        child.clone(),
+        artifacts,
+    )
+    .await;
     tokio::task::spawn_blocking(move || -> Result<Comparison, ToolError> {
         if native_child
             .as_ref()

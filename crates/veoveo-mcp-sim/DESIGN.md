@@ -2745,7 +2745,17 @@ A refused or changed recording clears both sides of the comparison and leaves
 the child's Timeline available to retry. The ordinary authorized pose file
 remains available.
 Native point links use the normal Timeline inspector after separately checking
-the corresponding native snapshot.
+the corresponding native snapshot. The comparison authorizes and validates
+both native snapshots independently and reads them concurrently, without
+holding an inspection slot during either download. It projects the readable
+snapshots in sequence in one blocking job with one slot from the existing
+inspection pool. The parent is inspected at the fork point and the child at
+its retained head. A readable child history must contain the fork point. An
+unavailable snapshot leaves that side's native links unavailable while the
+other side and the independent recording comparison remain readable. A
+comparison and a separate selected-point inspection from the same App page
+can use the two existing slots without competing for a third. If no slot is
+free, the native links stay unavailable for that comparison read.
 
 The parent Nexus report also opens its run family. Retained children use
 the existing caller-filtered `list_runs {parentReport}` and its native
