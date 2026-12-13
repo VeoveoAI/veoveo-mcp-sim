@@ -1437,9 +1437,13 @@ function selectSource(source,data=null,fromLink=false){
  nativeInput=null;nativeEntry=null;requestedPoint=null;requestedSource=source;pushedScenario=data;pushedReport=null;acceptScenarioResult=true;sourceEntryRead=fromLink&&!data;openGeneration++;
  if(initialized)openSourceEntry();
 }
-function selectReport(report,trial,point=null,entry=null){if(currentTask?.nexus)clearNexusTask();requestedProjects=false;modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
+function selectReport(report,trial,point=null,entry=null){if(currentTask?.nexus)clearNexusTask();requestedNexusTask=null;requestedProjects=false;modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
 function selectToolInput(args){
- if(args?.view==='runs'&&Object.keys(args).length===2&&uuidPattern.test(args.task)){
+ if(args?.view==='task'){
+  if(typeof args.task==='string'&&uuidPattern.test(args.task))selectNexusTask(args.task);
+  return;
+ }
+ if(args?.view==='runs'&&Object.keys(args).length===2&&typeof args.task==='string'&&uuidPattern.test(args.task)){
   selectNexusTask(args.task);return;
  }
  requestedNexusTask=null;
@@ -1456,13 +1460,13 @@ function selectToolInput(args){
   if(initialized)$('view-projects').onclick();return;
  }
  if(typeof args?.report==='string'){
-  if(args.point!=null&&!nativePointId(args.point))return;
   const workspacePoint=args.view==='runs'&&uuidPattern.test(args.report)&&typeof args.point==='string';
+  if(args.point!=null&&!(workspacePoint&&args.point==='')&&!nativePointId(args.point))return;
   const model=workspacePoint||args.model==null?null:modelRunSource(args.model);
   if(!workspacePoint&&args.model!=null&&!model)return;
   if(workspacePoint)requestedDerivedReport=null;
   else if(args.derived==='1')requestedDerivedReport=args.report;
-  const input={...(workspacePoint?{view:'runs'}:args),report:args.report,trial:args.trial,point:args.point??null};
+  const input={...(workspacePoint?{view:'runs'}:args),report:args.report,trial:args.trial,point:args.point||null};
   selectReport(args.report,args.trial,input.point,{input,trial:input.trial,point:input.point,reviewIntent:args.view!=='runs'&&args.derived!=='1'&&!model});
   requestedModelRuns=model;return;
  }
@@ -2051,9 +2055,9 @@ function nexusRecordingActions(value){
     const url=nexusRecordingLink(fresh,target,tick);
     if(!url){selected=fresh;render();return;}
     verified=true;
-    if(replay&&hostAppLocation&&!fullReview&&uuidPattern.test(fresh.report)
-     &&point&&nativePointId(point)===point&&history?.data?.ancestors?.includes(point)){
-     await request('ai.veoveo/app-location',{action:'replace',arguments:{view:'runs',report:fresh.report,point}});
+    if(replay&&hostAppLocation&&!fullReview&&uuidPattern.test(fresh.report)){
+     const savedPoint=point&&nativePointId(point)===point&&history?.data?.ancestors?.includes(point)?point:'';
+     await request('ai.veoveo/app-location',{action:'replace',arguments:{view:'runs',report:fresh.report,point:savedPoint}});
      if(!current())return;
     }
     await request('ui/open-link',{url});
@@ -2488,6 +2492,7 @@ function clearNexusTask(){
 }
 function selectNexusTask(id){
  requestedNexusTask=id;requestedProjects=false;pushedReport=null;requestedSource=null;pushedScenario=null;
+ requestedDerivedReport=null;requestedModelRuns=null;
  nativeEntry=null;nativeInput=null;requestedPoint=null;requestedTrial=null;acceptScenarioResult=false;
  if(initialized){projects?.mode(false);void openNexusTask(id);}
 }
@@ -2578,16 +2583,22 @@ async function loadLiveMoves(state,set,notice){
   },{label:'Apply',canApply});
  }catch{if(active())status.textContent=notice?notice+' The current candidate set is unavailable.':'The current candidate set is unavailable.';}
 }
-async function followEarth(task,button,url){
- const current=()=>!closed&&currentTask===task&&nexusLiveLink(task.liveMeta)===url;
- if(button.disabled||!current())return;
+async function openLiveViewer(task,button,link,url){
+ const generation=openGeneration,run=task.liveMeta?.run;
+ const current=()=>!closed&&generation===openGeneration&&currentTask===task&&link(task.liveMeta)===url;
+ if(button.hidden||button.disabled||!current())return;
  button.disabled=true;
  let verified=false;
  try{
   const fresh=await (task.reopened?readReopenedTask(task.id):request('tasks/get',{taskId:task.id}));
   if(!current())return;
-  if(['working','input_required'].includes(fresh.status)&&nexusLiveLink(liveTaskMetadata(fresh,task))===url){
+  const meta=liveTaskMetadata(fresh,task);
+  if(['working','input_required'].includes(fresh.status)&&meta?.run===run&&link(meta)===url){
    verified=true;
+   if(hostAppLocation&&!fullReview){
+    await request('ai.veoveo/app-location',{action:'replace',arguments:{view:'task',task:run}});
+    if(!current())return;
+   }
    await request('ui/open-link',{url});
    return;
   }
@@ -2595,7 +2606,7 @@ async function followEarth(task,button,url){
  }catch{
   if(current()){
    if(!verified){button.hidden=true;button.onclick=null;}
-   error('This live run could not be opened in Earth.');
+   error(link===nexusLiveLink?'This live run could not be opened in Earth.':'This live run could not be opened in 3D.');
   }
  }finally{button.disabled=false;}
 }
@@ -2613,9 +2624,9 @@ function taskView(t){
   const url=nexusExecutorLink(meta);
   if(url){task.executionOpened=true;openLink(url)}
  }
- const live=nexusLiveLink(meta),button=$('earth-live');button.hidden=!live;button.onclick=live?()=>followEarth(task,button,live):null;
+ const live=nexusLiveLink(meta),button=$('earth-live');button.hidden=!live;button.onclick=live?()=>openLiveViewer(task,button,nexusLiveLink,live):null;
  const observe=nexusObserverLink(meta),watch=$('nexus-live');watch.hidden=!observe;
- watch.onclick=observe?()=>{if(currentTask===task&&nexusObserverLink(task.liveMeta)===observe)openLink(observe)}:null;
+ watch.onclick=observe?()=>openLiveViewer(task,watch,nexusObserverLink,observe):null;
  const measured=nativePointId(meta?.point)&&Number.isSafeInteger(meta?.lastTick)&&meta.lastTick>=0;
  const refusal=t.state==='failed'&&nexusForkFailure(t.forkFailure);
  const native=$('task-native');native.hidden=!measured&&!meta?.execution&&!refusal&&!backgroundFailure;

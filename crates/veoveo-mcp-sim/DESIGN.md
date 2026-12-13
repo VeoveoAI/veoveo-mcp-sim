@@ -1053,11 +1053,24 @@ legacy inspection or controller. Host `scenarioUrl` input may fill the field
 but never starts a Task. Project browsing and historical inspection retain
 their caller-authorized read paths.
 
-**Follow in Earth** uses the run UUID in the authorized live resource. Both
-Task discovery and reopened Run status advertise geographic eligibility only
-while the current measured window has a validated anchor. The action checks
-the active Task again before opening Earth. Local and initializing runs keep
-their independent Sim viewer and live controls.
+**Watch live in 3D** and **Follow in Earth** use the native run UUID from
+the authorized live observation binding. Both actions recheck the active
+Task and the same binding before opening a viewer. Task discovery and reopened
+Run status advertise Earth eligibility while the current measured window has
+a validated anchor. Local and initializing runs keep their independent Sim
+viewer and live controls.
+
+When the Hub App host advertises `ai.veoveo/app-location`, both live
+actions replace the current Runs query with `view=task` and `task` set to
+the verified native run UUID before opening the viewer. The host preserves
+unrelated keys and creates no additional history entry for the replacement.
+The explicit Task view ignores remaining report, point and model selectors.
+Back uses the normal authorized Task reopen. When the Task has finished,
+the same reopen leads to its currently readable report. The active list's
+direct Task link still uses `view=runs&task`. The source query never contains a
+page-owned Task handle or an executor address. Full reviews and older hosts
+keep the normal link behavior. If the selection changes while reading the
+binding or replacing the query, the pending action cannot open the viewer.
 
 A retained Nexus report shows its actual mission outcome, final tick and
 delivery entity/tick facts. **Replay in
@@ -1068,13 +1081,13 @@ including tick zero. An unmapped point has no physical tick. If there is no
 mapped selection, the viewer opens at the initial state. Pending or changed
 selection cannot apply an older navigation response.
 For either replay action, a Hub host advertising `ai.veoveo/app-location`
-replaces `view`, `report` and a verified `point` on the current Runs entry
-before opening the viewer. The replacement preserves unrelated query keys and
-makes no history entry of its own. Back opens the report through its normal
-authorized reads and focuses the saved point on the full retained ancestry.
-An explicit Runs point takes precedence over other App intents in the query.
-Later deliveries remain selectable. Without the host capability or a verified
-point, the replay action uses the normal open-link behavior.
+replaces `view` with `runs` and sets the authorized `report` and verified
+`point` before opening the viewer. An empty point clears a previous selection
+when there is no verified point. This report selection takes precedence over
+any Task or model keys the host preserved. Back opens the report through its
+normal authorized reads and focuses a saved point on the full retained
+ancestry. Later deliveries remain selectable. Without the host capability,
+the replay action uses the normal open-link behavior.
 The recording actions sit directly under the selected tick and above the
 expanded TimelineTree. Changing native points updates the tick and tree
 without rebuilding or rebinding the recording actions.
@@ -2747,7 +2760,8 @@ separate from the native run UUID in authorized Sim observation metadata.
 An absent or changed observation binding retires live controls while the
 Task status remains available. Reopening a run
 does not enable those operations. Opening or closing its view leaves
-all other Tasks and their clocks running. The Task panel can return
+all other Tasks and their clocks running. Reopening observes the run or
+reads its report without starting or attaching an executor. The Task panel can return
 to its known parent and start another child in the same tab; returning retires
 only that tab’s observer. Reruns have independent
 native roots. A fork records its selected parent point without fabricating a
