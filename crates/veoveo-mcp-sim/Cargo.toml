@@ -89,7 +89,9 @@ uuid = { workspace = true, features = ["js"] }
 veoveo-skills = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
+futures.workspace = true
 tempfile.workspace = true
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 veoveo-hub-sdk = { workspace = true, features = ["testing"] }
 
 [[test]]

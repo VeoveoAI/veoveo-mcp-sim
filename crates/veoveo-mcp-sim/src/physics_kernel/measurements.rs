@@ -108,6 +108,26 @@ pub struct Verifier {
 }
 
 impl Verifier {
+    #[cfg(all(test, feature = "server"))]
+    pub(crate) fn initial_sample_for_test(&self) -> Sample {
+        Sample {
+            tick: 0,
+            roots: self
+                .vehicles
+                .iter()
+                .map(|vehicle| Root {
+                    entity: vehicle.entity.clone(),
+                    pose: vehicle.spawn.root,
+                })
+                .collect(),
+            links: self
+                .vehicles
+                .iter()
+                .flat_map(|vehicle| vehicle.spawn.parts.iter().copied())
+                .collect(),
+        }
+    }
+
     pub(crate) fn prepare(
         configs: &[VehicleConfig],
         rovers: &mut [vehicle::Vehicle],
