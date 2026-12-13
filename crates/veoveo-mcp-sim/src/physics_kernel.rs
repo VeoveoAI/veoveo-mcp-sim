@@ -4,11 +4,13 @@ pub(crate) mod assembly;
 pub mod browser;
 pub mod measurements;
 pub(crate) mod model;
+mod terrain;
 pub(crate) mod vehicle;
 
 use self::assembly::SolvedAssembly;
 use crate::api::{
     assembly::PartLayout,
+    ground::{ARENA_EDGE_M, GroundGrid},
     live::{ObservationFrame, ObservedVehicle, PoseObservation},
     vehicle::PropertyValue,
 };
@@ -21,6 +23,7 @@ use nexus3d::{
     },
     rbd::{
         math::{Pose, Vec3},
+        pipeline::max_collision_pairs,
         shaders::{
             dynamics::{MultibodyInfo, MultibodyLinkWorkspace},
             queries::MAX_MANIFOLD_POINTS,
@@ -122,6 +125,7 @@ pub struct PhysicalWorld {
     pub(crate) state: NexusState,
     pipeline: BuiltInNexusPipeline,
     pub(crate) vehicles: Vec<Vehicle>,
+    ground: Option<GroundGrid>,
     tick: u32,
     awaiting_measurement: bool,
 }
@@ -131,9 +135,59 @@ pub(crate) struct Measurements {
     links: Vec<MultibodyLinkWorkspace>,
 }
 
+struct TerrainLaunch {
+    heights: Vec<f32>,
+    terrain_pairs: u32,
+}
+
+fn prepare_terrain(
+    ground: &GroundGrid,
+    configs: &[VehicleConfig],
+    vehicles: &[vehicle::Vehicle],
+) -> Result<TerrainLaunch> {
+    ensure!(ground.valid(), "invalid scenario ground grid");
+    let mut shapes = Vec::new();
+    let mut heights = Vec::with_capacity(vehicles.len());
+    for (config, vehicle) in configs.iter().zip(vehicles) {
+        let (start, yaw) = spawn_heading(config);
+        let height = if let Some(assembly) = &vehicle.ground {
+            shapes.extend(
+                assembly
+                    .colliders()
+                    .map(|collider| collider.shared_shape().clone()),
+            );
+            assembly.launch_height(ground, start, yaw)?
+        } else {
+            shapes.push(terrain::chassis(vehicle.half_extents));
+            terrain::chassis_level(ground, vehicle.half_extents, start, yaw)?
+        };
+        heights.push(height);
+    }
+    let terrain_pairs =
+        terrain::additional_pairs(ground, shapes.iter().map(|shape| shape.as_ref()))?;
+    Ok(TerrainLaunch {
+        heights,
+        terrain_pairs,
+    })
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn validate_assembly_terrain(
+    ground: &GroundGrid,
+    config: &VehicleConfig,
+    assembly: &assembly::GroundAssembly,
+) -> Result<()> {
+    let (start, yaw) = spawn_heading(config);
+    assembly.launch_height(ground, start, yaw).map(|_| ())
+}
+
 impl PhysicalWorld {
     /// Open the world using an existing GPU device and the original bounded vehicle ABI.
-    pub async fn from_modules(backend: GpuBackend, inputs: Vec<VehicleInput<'_>>) -> Result<Self> {
+    pub async fn from_modules(
+        backend: GpuBackend,
+        inputs: Vec<VehicleInput<'_>>,
+        ground: Option<GroundGrid>,
+    ) -> Result<Self> {
         ensure!(
             (1..=4).contains(&inputs.len()),
             "scenario requires one to four vehicles"
@@ -160,18 +214,23 @@ impl PhysicalWorld {
             rovers.push(vehicle::Vehicle::from_effective(model, input.properties)?);
             configs.push(input.config);
         }
-        Self::new(backend, configs, rovers).await
+        Self::new(backend, configs, rovers, ground).await
     }
 
     pub(crate) async fn new(
         backend: GpuBackend,
         vehicles: Vec<VehicleConfig>,
         mut rovers: Vec<vehicle::Vehicle>,
+        ground: Option<GroundGrid>,
     ) -> Result<Self> {
         ensure!(
             vehicles.len() == rovers.len(),
             "the admitted configuration and controllers differ"
         );
+        let launch = ground
+            .as_ref()
+            .map(|ground| prepare_terrain(ground, &vehicles, &rovers))
+            .transpose()?;
         let articulated = rovers.iter().any(|model| model.ground.is_some());
         let bodies = 1 + rovers
             .iter()
@@ -184,30 +243,44 @@ impl PhysicalWorld {
             .sum::<u32>();
         // Each admitted shape has exactly one collider. Budget every pair and
         // maximum manifold size so the assembly cannot silently exhaust contacts.
-        let pair_capacity = (bodies * (bodies - 1) / 2).max(128);
+        let pair_capacity = (bodies * (bodies - 1) / 2).max(128)
+            + launch.as_ref().map_or(0, |launch| launch.terrain_pairs);
         let contact_capacity = pair_capacity * MAX_MANIFOLD_POINTS as u32 * 3;
+        if ground.is_some() {
+            ensure!(
+                pair_capacity <= max_collision_pairs(&backend),
+                "device cannot fit the admitted ground contact budget"
+            );
+        }
         let mut capacities = NexusCapacities::default()
             .rbd_bodies(bodies)
             .rbd_collisions(pair_capacity);
-        if articulated {
+        if articulated || ground.is_some() {
             capacities = capacities.rbd_mb_contact_constraints(contact_capacity);
         }
         let mut state = NexusState::new(capacities);
         state.set_rbd_timestep(DT_S, 4);
         state.set_deterministic(&backend, true);
+        let (floor, collider) = if let Some(ground) = &ground {
+            (RigidBodyBuilder::fixed(), terrain::collider(ground)?)
+        } else {
+            (
+                RigidBodyBuilder::fixed().translation(Vec3::new(0.0, -1.0, 0.0)),
+                ColliderBuilder::cuboid(ARENA_EDGE_M, 1.0, ARENA_EDGE_M),
+            )
+        };
         state.insert_rigid_body(
-            RigidBodyBuilder::fixed()
-                .translation(Vec3::new(0.0, -1.0, 0.0))
-                .build(),
-            ColliderBuilder::cuboid(105.0, 1.0, 105.0)
-                .friction(0.05)
-                .build(),
+            floor.build(),
+            collider.friction(0.05).build(),
             RbdCoupling::None,
         );
         let mut handles = Vec::with_capacity(vehicles.len());
         for (index, (rover, model)) in vehicles.iter().zip(&mut rovers).enumerate() {
             let [half_x, half_y, half_z] = model.half_extents;
-            let (start, yaw) = spawn_heading(rover);
+            let (mut start, yaw) = spawn_heading(rover);
+            if let Some(launch) = &launch {
+                start.y = launch.heights[index];
+            }
             if let Some(ground) = model.ground.take() {
                 let spawned = ground.spawn(
                     &mut state,
@@ -267,12 +340,14 @@ impl PhysicalWorld {
             .context("Nexus did not initialize rigid bodies")?;
         let multibodies = rbd.multibodies();
         let mut infos = Vec::new();
-        if articulated {
+        if articulated || ground.is_some() {
             ensure!(
                 rbd.collision_pairs_capacity() >= pair_capacity
                     && rbd.mb_contact_constraints_capacity() >= contact_capacity,
                 "Nexus could not reserve assembly contact capacity"
             );
+        }
+        if articulated {
             let buffer = multibodies.multibody_info();
             infos.resize(buffer.len() as usize, MultibodyInfo::default());
             backend
@@ -305,7 +380,7 @@ impl PhysicalWorld {
                         )
                     })
                     .transpose()?;
-                Ok(Vehicle {
+                let mut vehicle = Vehicle {
                     rover,
                     model,
                     slot: slot as usize,
@@ -316,7 +391,12 @@ impl PhysicalWorld {
                     velocity: Vec3::ZERO,
                     yaw_rate: 0.0,
                     delivered_tick: None,
-                })
+                    terrain_supported: None,
+                };
+                if let Some(ground) = &ground {
+                    vehicle.measure_terrain(ground, &poses)?;
+                }
+                Ok(vehicle)
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
@@ -324,6 +404,7 @@ impl PhysicalWorld {
             state,
             pipeline,
             vehicles: active,
+            ground,
             tick: 0,
             awaiting_measurement: false,
         })
@@ -447,6 +528,9 @@ impl PhysicalWorld {
         let measurements = self.measurements().await;
         for vehicle in &mut self.vehicles {
             vehicle.measure(&measurements)?;
+            if let Some(ground) = &self.ground {
+                vehicle.measure_terrain(ground, &measurements.poses)?;
+            }
         }
         self.awaiting_measurement = false;
         Ok(self.observation())
@@ -478,6 +562,7 @@ pub(crate) struct Vehicle {
     pub(crate) velocity: Vec3,
     pub(crate) yaw_rate: f32,
     pub(crate) delivered_tick: Option<u32>,
+    terrain_supported: Option<bool>,
 }
 
 impl Vehicle {
@@ -516,10 +601,32 @@ impl Vehicle {
     }
 
     pub(crate) fn grounded(&self) -> bool {
+        if let Some(supported) = self.terrain_supported {
+            return if self.assembly.is_some() {
+                assembly_grounded(self.pose, supported)
+            } else {
+                supported && (self.pose.rotation * Vec3::Y).y >= 0.95
+            };
+        }
         if let Some(assembly) = &self.assembly {
             return assembly_grounded(self.pose, assembly.grounded);
         }
         chassis_grounded(self.pose, self.model.half_extents[1])
+    }
+
+    fn measure_terrain(&mut self, ground: &GroundGrid, poses: &[Pose]) -> Result<()> {
+        let supported = match &self.assembly {
+            Some(assembly) => assembly.terrain_support(ground, poses)?,
+            None => terrain::supports(
+                ground,
+                [(
+                    terrain::chassis(self.model.half_extents).as_ref(),
+                    self.pose,
+                )],
+            )?,
+        };
+        self.terrain_supported = Some(supported);
+        Ok(())
     }
 
     fn effort(&mut self, tick: u32) -> Result<(Vec3, Vec3)> {

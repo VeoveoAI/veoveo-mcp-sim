@@ -2,7 +2,7 @@
 use super::economy::{AppliedMove, ApplyMove, InspectForkMoves, InspectMoves, MoveList};
 use super::{family, task};
 use crate::{
-    api::{RunExecution, SimPermission, live::*},
+    api::{RunExecution, SimPermission, ground::GroundGrid, live::*},
     retention::{self, Access, ArtifactUpload, AuthorityUnavailable},
     work::RUN,
 };
@@ -61,6 +61,7 @@ struct Window {
     frames: VecDeque<ObservationFrame>,
     vehicles: Vec<ObservedVehicle>,
     anchor: Option<GeographicAnchor>,
+    ground: Option<GroundGrid>,
     routes: Vec<ObservedRoute>,
     native: Option<NativeObservation>,
     compatibility_id: Option<crate::api::Digest>,
@@ -229,6 +230,7 @@ impl LiveRuns {
             },
             ticks_per_second: TICKS_PER_SECOND,
             geographic_anchor: None,
+            ground: None,
             vehicles: Vec::new(),
             first_tick: None,
             last_tick: None,
@@ -242,6 +244,7 @@ impl LiveRuns {
                 view.first_tick = current.frames.front().map(|frame| frame.tick);
                 view.last_tick = Some(latest.tick);
                 view.geographic_anchor = current.anchor.clone();
+                view.ground = current.ground.clone();
                 view.vehicles = current.vehicles.clone();
                 view.frames = current.frames.iter().cloned().collect();
                 view.routes = current.routes.clone();
@@ -345,6 +348,10 @@ impl RunLease {
             .lock()
             .expect("live observation window")
             .compatibility_id = digest;
+    }
+
+    pub(super) fn bind_ground(&self, ground: Option<GroundGrid>) {
+        self.window.lock().expect("live observation window").ground = ground;
     }
 
     pub(super) fn publish(
@@ -881,6 +888,7 @@ fn terminal_window(
         state: ObservationState::Stopped,
         ticks_per_second: replay.ticks_per_second,
         geographic_anchor: replay.geographic_anchor,
+        ground: replay.ground,
         vehicles,
         first_tick: Some(first),
         last_tick: Some(last),
@@ -1228,6 +1236,8 @@ mod tests {
         let parent = TaskId::new();
         let member = ArtifactId::new();
         let last = 417_u32;
+        let ground = crate::api::ground::test_grid();
+        let ground_digest = super::super::ground_digest(&ground).unwrap();
         let frames = (0..=last)
             .map(|tick| {
                 let x = f64::from(tick) / 60.;
@@ -1248,6 +1258,7 @@ mod tests {
             "format": crate::api::replay::RECORDING_FORMAT,
             "frame": NEXUS_FRAME,
             "invocation": run, "ticksPerSecond": TICKS_PER_SECOND,
+            "ground":ground,
             "geographicAnchor": {"latitude":59.0, "longitude":18.0, "ellipsoidHeightM":30.0},
             "vehicles": [
                 {"entity":"west","halfExtentsM":[0.4,0.3,0.2],"startXzM":[0.0,1.0],
@@ -1276,6 +1287,7 @@ mod tests {
             created_at: String::new(),
             sha256: crate::admission::digest(b"report"),
             document: json!({"backend":"nexus","taskId":run,
+                "inputDigests":{"ground":ground_digest},
                 "physical":{"mission":{"lastTick":last}},
                 "outputs":{"recording":{"artifact":member}}}),
             replay_arguments: None,
@@ -1283,6 +1295,7 @@ mod tests {
             review_uri: None,
         };
         let final_window = terminal_window(run, &report, &bytes).unwrap();
+        assert_eq!(final_window.ground, Some(ground));
         assert_eq!(final_window.state, ObservationState::Stopped);
         assert!(final_window.valid_window(run));
         assert_eq!(
@@ -1310,6 +1323,10 @@ mod tests {
         assert_eq!(final_window.destination(west, last), Some([6., 1.]));
 
         assert!(terminal_window(parent, &report, &bytes).is_none());
+        report.document["inputDigests"]["ground"] =
+            json!(crate::admission::digest(b"other ground"));
+        assert!(terminal_window(run, &report, &bytes).is_none());
+        report.document["inputDigests"]["ground"] = json!(ground_digest);
         report.document["physical"]["mission"]["lastTick"] = json!(416);
         assert!(terminal_window(run, &report, &bytes).is_none());
         report.document["physical"]["mission"]["lastTick"] = json!(last);

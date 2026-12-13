@@ -71,10 +71,13 @@ mod browser {
     }
 
     #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
     struct InspectionUpdate {
         index: u32,
         tick: u32,
         sample: Option<LinkSample>,
+        collider_gap_m: Option<f32>,
+        visual_gap_m: Option<f32>,
     }
 
     thread_local! {
@@ -331,6 +334,14 @@ mod browser {
         let update = InspectionUpdate {
             index: request.index,
             tick: request.tick,
+            collider_gap_m: sample
+                .as_ref()
+                .and_then(|sample| sample.collider_lowest_m)
+                .and_then(|point| display.ground_gap_m(point)),
+            visual_gap_m: sample
+                .as_ref()
+                .and_then(|sample| sample.visual_lowest_m)
+                .and_then(|point| display.ground_gap_m(point)),
             sample,
         };
         CANVAS.with_borrow_mut(|canvas| {

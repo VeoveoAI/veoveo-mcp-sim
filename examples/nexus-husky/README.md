@@ -6,6 +6,10 @@ lanes at a WGS84 street anchor. The same native warehouse economy as the
 delivery and offers an east-rover detour. `delivery.rhai` runs one Husky
 locally without a map or authored economy.
 
+`delivery-on-elevation.rhai` uses the same two lanes and warehouse on an
+independently authored elevation grid. Both lanes cross a 60 mm rise sampled
+every 0.5 m. The grid tapers to the level apron and has no geographic anchor.
+
 From this directory, build the controller and the existing warehouse package.
 
 ```sh

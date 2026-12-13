@@ -1,6 +1,7 @@
 //! Shared wire types for live observations and portable pose recordings.
 use super::SimProvider;
 use super::assembly::{PartLayout, PartTransform};
+use super::ground::GroundGrid;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -306,6 +307,8 @@ pub struct RunObservations {
     pub state: ObservationState,
     pub ticks_per_second: u32,
     pub geographic_anchor: Option<GeographicAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<GroundGrid>,
     pub vehicles: Vec<ObservedVehicle>,
     pub first_tick: Option<u32>,
     pub last_tick: Option<u32>,
@@ -326,6 +329,7 @@ impl RunObservations {
                 && self.first_tick.is_none()
                 && self.last_tick.is_none()
                 && self.geographic_anchor.is_none()
+                && self.ground.is_none()
                 && self.vehicles.is_empty()
                 && self.routes.is_empty();
         }
@@ -338,6 +342,7 @@ impl RunObservations {
             && (1..=LIVE_WINDOW_FRAMES).contains(&count)
             && first.checked_add(count as u32 - 1) == Some(last)
             && last <= super::replay::MAX_TICK
+            && self.ground.as_ref().is_none_or(GroundGrid::valid)
             && self
                 .geographic_anchor
                 .as_ref()
@@ -399,6 +404,7 @@ impl RunObservations {
         let first = next.frames[0].tick;
         if next.last_tick < self.last_tick
             || next.geographic_anchor != self.geographic_anchor
+            || next.ground != self.ground
             || !next.same_part_layout(self)
             || next
                 .vehicles
@@ -550,6 +556,7 @@ mod tests {
             state: ObservationState::Waiting,
             ticks_per_second: TICKS_PER_SECOND,
             geographic_anchor: None,
+            ground: None,
             vehicles: Vec::new(),
             first_tick: None,
             last_tick: None,
@@ -559,6 +566,7 @@ mod tests {
         let mut stopped = waiting.clone();
         stopped.state = ObservationState::Stopped;
         let mut terminal = stopped.clone();
+        terminal.ground = Some(crate::api::ground::test_grid());
         terminal.geographic_anchor = Some(GeographicAnchor {
             latitude: 59.,
             longitude: 18.,
@@ -590,6 +598,7 @@ mod tests {
         let mut view = waiting;
         assert!(view.update_window(terminal.clone()));
         assert_eq!(view.last_tick, Some(417));
+        assert_eq!(view.ground, terminal.ground);
 
         let mut advancing = terminal.clone();
         advancing.state = ObservationState::Advancing;
@@ -603,6 +612,9 @@ mod tests {
         let mut other_anchor = terminal.clone();
         other_anchor.geographic_anchor = None;
         assert!(!view.update_window(other_anchor));
+        let mut other_ground = terminal.clone();
+        other_ground.ground.as_mut().unwrap().heights_m[4] = 0.1;
+        assert!(!view.update_window(other_ground));
         let mut other_layout = terminal.clone();
         other_layout.vehicles[0].half_extents_m[0] = 1.;
         assert!(!view.update_window(other_layout));
@@ -640,6 +652,7 @@ mod tests {
             state: ObservationState::Advancing,
             ticks_per_second: 60,
             geographic_anchor: None,
+            ground: None,
             vehicles: vec![ObservedVehicle {
                 entity: "rover".to_owned(),
                 half_extents_m: [0.5; 3],

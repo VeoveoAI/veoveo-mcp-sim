@@ -59,6 +59,8 @@ pub(super) struct Recording {
     ticks_per_second: u32,
     pub input_digests: InputDigests,
     geographic_anchor: Option<GeographicAnchor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ground: Option<crate::api::ground::GroundGrid>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     route_ancestors: Vec<RouteAncestor>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -219,6 +221,7 @@ pub(super) fn run_at(
     task_state.live = live;
     if let Some(live) = &task_state.live {
         live.bind_compatibility(task_state.recording.continuation_id.clone());
+        live.bind_ground(task_state.recording.ground.clone());
     }
     task_state.publish(&[]);
     let mut app = App::new();
@@ -300,6 +303,7 @@ impl Simulation {
             vehicles,
             max_ticks,
             geographic_anchor,
+            ground,
             native_economy: _,
         } = scenario;
         let configs = vehicles
@@ -311,7 +315,13 @@ impl Simulation {
             if let Some((session, compatibility)) = browser {
                 let (physics, observed, first) =
                     physical_fork::open_for_device(fork_device, Some(&compatibility), || {
-                        Solver::browser(session, &configs, &mut rovers, &browser_inputs)
+                        Solver::browser(
+                            session,
+                            &configs,
+                            &mut rovers,
+                            &browser_inputs,
+                            ground.as_ref(),
+                        )
                     })?;
                 (
                     physics,
@@ -329,6 +339,7 @@ impl Simulation {
                             GpuBackend::WebGpu(webgpu),
                             configs.clone(),
                             rovers,
+                            ground.clone(),
                         ))
                     })?;
                 let observed = world.observed_vehicles();
@@ -368,6 +379,7 @@ impl Simulation {
             ticks_per_second: TICKS_PER_SECOND,
             input_digests: digests,
             geographic_anchor,
+            ground,
             route_ancestors: Vec::new(),
             continuation_id,
             native_economy: economics

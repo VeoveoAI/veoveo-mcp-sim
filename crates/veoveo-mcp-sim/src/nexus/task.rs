@@ -652,6 +652,7 @@ mod tests {
             vehicles: Vec::new(),
             setup_data: Vec::new(),
             visuals: Vec::new(),
+            ground: None,
         };
         drop(input);
 

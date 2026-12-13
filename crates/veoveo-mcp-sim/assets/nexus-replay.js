@@ -121,19 +121,19 @@ export function vehicleInspection(wasm, doc) {
       if (!requested) return;
       const result = wasm.replay_inspection();
       if (!result) return;
-      const { index, tick, sample } = JSON.parse(result);
+      const { index, tick, sample, colliderGapM, visualGapM } = JSON.parse(result);
       if (index !== requested.index || tick !== requested.tick) return;
       if (!sample) {
         clear(`Link unavailable at tick ${tick}.`);
         return;
       }
       const format = (values, digits) => values.map(value => value.toFixed(digits)).join(', ');
-      const height = point => point ? `${point[1].toFixed(4)} m` : 'Unavailable';
+      const height = gap => Number.isFinite(gap) ? `${gap.toFixed(4)} m` : 'Unavailable';
       fields.position.textContent = format(sample.translationM, 4) + ' m';
       fields.rotation.textContent = format(sample.rotationXyzw, 6);
       fields.geometry.textContent = { glb: 'Loaded GLB', collider: 'Collision primitive', absent: 'No visible geometry' }[sample.geometry];
-      fields.collider.textContent = height(sample.colliderLowestM);
-      fields.visual.textContent = height(sample.visualLowestM);
+      fields.collider.textContent = height(colliderGapM);
+      fields.visual.textContent = height(visualGapM);
       const held = `Held at tick ${tick}`;
       if (notice.textContent !== held) notice.textContent = held;
       values.hidden = false;
@@ -675,7 +675,7 @@ export async function openExecution(run, loadViewer = viewer) {
         let measurement;
         if (next.type === 'open' && !active && next.run === run) {
           state.textContent = 'Constructing the admitted vehicle world…';
-          measurement = await wasm.executor_open(run, JSON.stringify(next.vehicles));
+          measurement = await wasm.executor_open(run, JSON.stringify({vehicles: next.vehicles, ground: next.ground}));
           if (failed || leaving || terminal || socket.readyState !== WebSocket.OPEN) return;
           active = true;
           state.textContent = 'Waiting for Sim to accept the first physics measurement…';

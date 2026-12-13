@@ -2,6 +2,7 @@
 use super::{
     RunExecution,
     assembly::{PartLayout, recording_fits, valid_layout},
+    ground::GroundGrid,
     live::{AppliedReroute, GeographicAnchor, NEXUS_FRAME, ObservationFrame, REROUTES_PER_SOURCE},
 };
 use schemars::JsonSchema;
@@ -70,6 +71,8 @@ pub struct Replay {
     pub execution: Option<RunExecution>,
     pub ticks_per_second: u32,
     pub geographic_anchor: Option<GeographicAnchor>,
+    #[serde(default)]
+    pub ground: Option<GroundGrid>,
     pub vehicles: Vec<ReplayVehicle>,
     pub deliveries: Vec<ReplayDelivery>,
     pub reroutes: Vec<AppliedReroute>,
@@ -108,6 +111,7 @@ impl Replay {
         if self.format != RECORDING_FORMAT
             || self.frame != NEXUS_FRAME
             || self.ticks_per_second != 60
+            || self.ground.as_ref().is_some_and(|ground| !ground.valid())
             || !(1..=4).contains(&self.vehicles.len())
             || !(1..=MAX_TICK as usize + 1).contains(&self.frames.len())
         {
@@ -278,7 +282,7 @@ mod tests {
             "translationM": [0.02, 0.31, -0.10],
             "rotationXyzw": [0.0, 0.0, 0.0, 1.0],
         });
-        let recording = json!({
+        let mut recording = json!({
             "format": RECORDING_FORMAT, "frame": NEXUS_FRAME,
             "invocation": TaskId::new(), "ticksPerSecond": 60,
             "vehicles": [{
@@ -314,5 +318,12 @@ mod tests {
             replay.frame(0).part_poses[0].translation_m,
             [0.02, 0.31, -0.10]
         );
+        assert!(replay.ground.is_none());
+        let ground = crate::api::ground::test_grid();
+        recording["ground"] = json!(ground);
+        let replay = Replay::read(&serde_json::to_vec(&recording).unwrap()).unwrap();
+        assert_eq!(replay.ground, Some(ground));
+        recording["ground"]["heightsM"][0] = json!(0.1);
+        assert!(Replay::read(&serde_json::to_vec(&recording).unwrap()).is_err());
     }
 }

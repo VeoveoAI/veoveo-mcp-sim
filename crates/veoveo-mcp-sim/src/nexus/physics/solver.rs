@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use crate::{
-    api::live::PoseObservation,
+    api::{ground::GroundGrid, live::PoseObservation},
     physics_kernel::{
         Control, VehicleConfig,
         measurements::{Evidence, Verifier},
@@ -26,6 +26,8 @@ enum ServerMessage<'a> {
     Open {
         run: veoveo_types::TaskId,
         vehicles: &'a [VehicleModule],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ground: Option<&'a GroundGrid>,
     },
     Step {
         tick: u32,
@@ -42,12 +44,14 @@ impl Solver {
         configs: &[VehicleConfig],
         rovers: &mut [crate::physics_kernel::vehicle::Vehicle],
         modules: &[VehicleModule],
+        ground: Option<&GroundGrid>,
     ) -> Result<(Self, Vec<crate::api::live::ObservedVehicle>, Evidence)> {
-        let (mut verifier, layout) = Verifier::prepare(configs, rovers)?;
+        let (mut verifier, layout) = Verifier::prepare(configs, rovers, ground.cloned())?;
         session
             .send(&ServerMessage::Open {
                 run: session.run(),
                 vehicles: modules,
+                ground,
             })
             .map_err(|code| Failure::new(Phase::World, code, Some(0)))?;
         let evidence = session.measured(0, &mut verifier)?;

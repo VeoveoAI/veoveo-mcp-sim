@@ -76,10 +76,16 @@ pub(super) async fn read(
     tokio::task::spawn_blocking(move || -> Result<_> {
         let recording = Replay::read(&bytes)?;
         let facts: RecordingFacts = serde_json::from_slice(&bytes)?;
+        let ground = recording
+            .ground
+            .as_ref()
+            .map(super::ground_digest)
+            .transpose()?;
         ensure!(
             facts.input_digests
                 == serde_json::from_value::<InputDigests>(report.document["inputDigests"].clone())?
                 && facts.continuation_id == continuation_id
+                && facts.input_digests.ground == ground
                 && recording.invocation == parent_task
                 && report.document["taskId"] == parent_task.to_string()
                 && report.document["physical"]["mission"]["lastTick"] == recording.last_tick(),

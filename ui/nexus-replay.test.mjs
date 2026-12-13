@@ -292,12 +292,12 @@ test('vehicle inspection requests only the selected held tick and clears old rea
   panel.open = true;
   panel.events.toggle();
   assert.deepEqual(requests, [[0, 0]]);
-  reply = { index: 0, tick: 0, sample };
+  reply = { index: 0, tick: 0, sample, visualGapM: -0.105, colliderGapM: -0.09 };
   inspection.update();
   assert.equal(values.hidden, false);
   assert.equal(element('inspection-position').textContent, '1.0000, 2.0000, 3.0000 m');
-  assert.equal(element('inspection-visual').textContent, '-0.0050 m');
-  assert.equal(element('inspection-collider').textContent, '0.0100 m');
+  assert.equal(element('inspection-visual').textContent, '-0.1050 m');
+  assert.equal(element('inspection-collider').textContent, '-0.0900 m');
   assert.equal(element('inspection-geometry').textContent, 'Loaded GLB');
   assert.deepEqual(requests, [[0, 0]]);
 
@@ -310,7 +310,7 @@ test('vehicle inspection requests only the selected held tick and clears old rea
   assert.equal(values.hidden, true);
   inspection.update({ tick: 414, playing: false });
   assert.deepEqual(requests.at(-1), [1, 414]);
-  reply = { index: 1, tick: 414, sample: {...sample, geometry: 'collider', visualLowestM: null} };
+  reply = { index: 1, tick: 414, sample: {...sample, geometry: 'collider', visualLowestM: null}, colliderGapM: 0.01 };
   inspection.update();
   assert.equal(element('inspection-visual').textContent, 'Unavailable');
   assert.equal(element('inspection-geometry').textContent, 'Collision primitive');
@@ -396,17 +396,21 @@ function executorPage(t) {
     t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]);
   }
   let finishWorld, finishStep;
+  const worldInputs = [];
   const device = {
     start_executor() {},
     executor_device: () => 'fixture device',
     replay_status: () => null,
     replay_render_failure: () => renderFailure,
-    executor_open: () => new Promise(resolve => { finishWorld = resolve; }),
+    executor_open: (run, input) => {
+      worldInputs.push([run, JSON.parse(input)]);
+      return new Promise(resolve => { finishWorld = resolve; });
+    },
     executor_step: () => new Promise(resolve => { finishStep = resolve; }),
     executor_finish() {},
   };
   return {
-    run, report, device, methods, wire, nodes, frames, socket: () => socket,
+    run, report, device, methods, wire, nodes, frames, worldInputs, socket: () => socket,
     event: data => socket.onmessage({data: JSON.stringify(data)}),
     finishWorld: value => finishWorld(value),
     finishStep: value => finishStep(value),
@@ -637,8 +641,10 @@ test('executor stages keep the tab open only until physics hands off to retentio
   assert.match(app.status(), /Connecting to the browser Task/);
   app.socket().onopen();
   assert.deepEqual(app.methods, ['device']);
-  const world = app.event({type: 'open', run: app.run, vehicles: []});
+  const ground = {originXzM: [0, 0], spacingM: 1, columns: 2, rows: 2, heightsM: [0, 0, 0, 0]};
+  const world = app.event({type: 'open', run: app.run, vehicles: [], ground});
   assert.match(app.status(), /Constructing the admitted vehicle world/);
+  assert.deepEqual(app.worldInputs, [[app.run, {vehicles: [], ground}]]);
   app.finishWorld(measurement(0));
   await world;
   assert.match(app.status(), /accept the first physics measurement/);
@@ -679,6 +685,7 @@ test('a lost device closes once and reopens the authorized failure report link',
   await openExecution(app.run, async () => app.device);
   app.socket().onopen();
   const world = app.event({type: 'open', run: app.run, vehicles: []});
+  assert.deepEqual(app.worldInputs, [[app.run, {vehicles: []}]]);
   app.setRenderFailure('device-lost');
   app.setTaskStatus({terminal: true, state: 'failed', retainedReport: app.report,
     browserFailure: {phase: 'initialMeasurement', code: 'deviceLost', expectedTick: 0}});

@@ -2,6 +2,7 @@
 use crate::api::{
     Digest,
     assembly::{PartGeometry, PartLayout, PartTransform, PartVisual},
+    ground::GroundGrid,
     vehicle::{
         AssemblyBindings, AssemblyDescription, AssemblyJoint, AssemblyJointKind, ObservationSource,
         VehicleObservation,
@@ -93,12 +94,42 @@ impl GroundAssembly {
         }
     }
 
-    fn place(&mut self, position: Vector, heading: f32) {
+    fn ground_rotation(heading: f32) -> Rotation {
         // Package +X forward, +Y left, +Z up. Apply one proper rigid
         // rotation to every body; local joint and collider frames stay authored.
         let basis = Matrix::from_cols(-Vector::Z, -Vector::X, Vector::Y);
-        let rotation = Rotation::from_rotation_y(heading) * Rotation::from_mat3(&basis);
-        self.robot.append_transform(&Pose::from_rotation(rotation));
+        Rotation::from_rotation_y(heading) * Rotation::from_mat3(&basis)
+    }
+
+    pub(super) fn colliders(&self) -> impl Iterator<Item = &nexus3d::rapier::prelude::Collider> {
+        self.robot
+            .links
+            .iter()
+            .map(|link| &link.colliders[0].collider)
+    }
+
+    pub(super) fn launch_height(
+        &self,
+        ground: &GroundGrid,
+        position: Vector,
+        heading: f32,
+    ) -> Result<f32> {
+        let world = Pose::from_parts(position, Self::ground_rotation(heading));
+        super::terrain::launch_level(
+            ground,
+            self.robot.links.iter().map(|link| {
+                let collider = &link.colliders[0].collider;
+                (
+                    collider.shape(),
+                    world * *link.body.position() * *collider.position(),
+                )
+            }),
+        )
+    }
+
+    fn place(&mut self, position: Vector, heading: f32) {
+        self.robot
+            .append_transform(&Pose::from_rotation(Self::ground_rotation(heading)));
         let bottom = self
             .robot
             .links
@@ -331,6 +362,16 @@ impl SpawnedAssembly {
 }
 
 impl SolvedAssembly {
+    pub(super) fn terrain_support(&self, ground: &GroundGrid, poses: &[Pose]) -> Result<bool> {
+        // read_poses has already checked these slots and transformed each link.
+        super::terrain::supports(
+            ground,
+            self.parts
+                .iter()
+                .map(|(slot, shape, local)| (shape.as_ref(), poses[*slot] * *local)),
+        )
+    }
+
     pub fn joint(&self, name: &str) -> Result<(f32, f32)> {
         let sample = self
             .joints

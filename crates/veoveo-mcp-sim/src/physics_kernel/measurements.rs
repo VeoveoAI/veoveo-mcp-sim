@@ -92,7 +92,7 @@ pub struct Evidence {
 
 struct Vehicle {
     entity: String,
-    half_height: f32,
+    half_extents: [f32; 3],
     first_part: usize,
     colliders: Vec<(SharedShape, Pose)>,
     cargo: Option<usize>,
@@ -104,12 +104,14 @@ pub struct Verifier {
     vehicles: Vec<Vehicle>,
     part_count: usize,
     previous: Option<Sample>,
+    ground: Option<crate::api::ground::GroundGrid>,
 }
 
 impl Verifier {
     pub(crate) fn prepare(
         configs: &[VehicleConfig],
         rovers: &mut [vehicle::Vehicle],
+        ground: Option<crate::api::ground::GroundGrid>,
     ) -> Result<(Self, Vec<ObservedVehicle>)> {
         ensure!(
             configs.len() == rovers.len(),
@@ -117,7 +119,11 @@ impl Verifier {
         );
         let mut admitted = Vec::with_capacity(rovers.len());
         let mut spawns = Vec::with_capacity(rovers.len());
-        for (config, rover) in configs.iter().zip(rovers) {
+        let launch = ground
+            .as_ref()
+            .map(|ground| super::prepare_terrain(ground, configs, rovers))
+            .transpose()?;
+        for (index, (config, rover)) in configs.iter().zip(rovers).enumerate() {
             let mut vehicle = ObservedVehicle {
                 entity: config.entity.clone(),
                 half_extents_m: rover.half_extents,
@@ -127,7 +133,10 @@ impl Verifier {
                 parts: Vec::new(),
                 delivery_link: None,
             };
-            let (start, yaw) = spawn_heading(config);
+            let (mut start, yaw) = spawn_heading(config);
+            if let Some(launch) = &launch {
+                start.y = launch.heights[index];
+            }
             let spawn = if let Some(ground) = rover.ground.take() {
                 vehicle.parts.clone_from(&ground.description().parts);
                 vehicle.delivery_link = rover
@@ -149,10 +158,14 @@ impl Verifier {
             admitted.push(vehicle);
             spawns.push(spawn);
         }
-        Ok((Self::new(&admitted, spawns)?, admitted))
+        Ok((Self::new(&admitted, spawns, ground)?, admitted))
     }
 
-    fn new(admitted: &[ObservedVehicle], spawns: Vec<Spawn>) -> Result<Self> {
+    fn new(
+        admitted: &[ObservedVehicle],
+        spawns: Vec<Spawn>,
+        ground: Option<crate::api::ground::GroundGrid>,
+    ) -> Result<Self> {
         ensure!(
             (1..=4).contains(&admitted.len()) && spawns.len() == admitted.len(),
             "invalid admitted vehicle count"
@@ -199,7 +212,7 @@ impl Verifier {
                     .collect();
                 Ok(Vehicle {
                     entity: vehicle.entity.clone(),
-                    half_height: vehicle.half_extents_m[1],
+                    half_extents: vehicle.half_extents_m,
                     first_part,
                     colliders,
                     cargo,
@@ -211,6 +224,7 @@ impl Verifier {
             vehicles,
             part_count,
             previous: None,
+            ground,
         })
     }
 
@@ -255,28 +269,39 @@ impl Verifier {
                 previous.map(|last| last.roots[index].pose),
             )?;
             if let Some(part) = vehicle.cargo {
-                let bottom = vehicle
+                let colliders = vehicle
                     .colliders
                     .iter()
-                    .enumerate()
-                    .map(|(index, (shape, collider))| {
-                        let link = pose(sample.links[vehicle.first_part + index]);
-                        shape.compute_aabb(&(link * *collider)).mins.y
-                    })
-                    .fold(f32::INFINITY, f32::min);
-                verify_floor(root_pose, bottom)?;
-                grounded.push(assembly_grounded(
-                    pose(root_pose),
-                    assembly_touches_floor(bottom),
-                ));
+                    .zip(parts)
+                    .map(|((shape, local), link)| (shape.as_ref(), pose(*link) * *local));
+                let supported = if let Some(ground) = &self.ground {
+                    super::terrain::supports(ground, colliders)?
+                } else {
+                    let bottom = colliders
+                        .map(|(shape, pose)| shape.compute_aabb(&pose).mins.y)
+                        .fold(f32::INFINITY, f32::min);
+                    verify_floor(root_pose, bottom)?;
+                    assembly_touches_floor(bottom)
+                };
+                grounded.push(assembly_grounded(pose(root_pose), supported));
                 cargo.push(measured(
                     &vehicle.entity,
                     sample.links[part],
                     previous.map(|last| last.links[part]),
                 )?);
             } else {
-                verify_floor(root_pose, root_pose.translation_m[1] - vehicle.half_height)?;
-                grounded.push(chassis_grounded(pose(root_pose), vehicle.half_height));
+                if let Some(ground) = &self.ground {
+                    let shape = super::terrain::chassis(vehicle.half_extents);
+                    let chassis = pose(root_pose);
+                    grounded.push(
+                        super::terrain::supports(ground, [(shape.as_ref(), chassis)])?
+                            && (chassis.rotation * Vec3::Y).y >= 0.95,
+                    );
+                } else {
+                    let half_height = vehicle.half_extents[1];
+                    verify_floor(root_pose, root_pose.translation_m[1] - half_height)?;
+                    grounded.push(chassis_grounded(pose(root_pose), half_height));
+                }
                 cargo.push(chassis.clone());
             }
             live.push(chassis);
@@ -425,7 +450,7 @@ mod tests {
             parts: Vec::new(),
             joints: Vec::new(),
         };
-        let mut verifier = Verifier::new(&[admitted], vec![spawn]).unwrap();
+        let mut verifier = Verifier::new(&[admitted], vec![spawn], None).unwrap();
         assert!(verifier.accept(sample(1, 0.0), 1).is_err());
         assert!(verifier.accept(sample(0, 0.2), 0).is_err());
         let initial = verifier.accept(sample(0, 0.0), 0).unwrap();
@@ -488,7 +513,7 @@ mod tests {
                 to: Vec3::ZERO,
             }],
         };
-        let mut verifier = Verifier::new(&[admitted], vec![spawn]).unwrap();
+        let mut verifier = Verifier::new(&[admitted], vec![spawn], None).unwrap();
         let assembled = |tick, x| {
             let mut sample = sample(tick, x);
             sample.links = vec![transform(x, 0.2, 1.), transform(x, 0.2, 0.)];

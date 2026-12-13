@@ -82,7 +82,7 @@ pose components directly as typed numbers. The executing Wasm encodes the
 complete measurement message and the page forwards it unchanged.
 Each articulated sample agrees with its root link and admitted joint anchors.
 The server rejects a displacement above two metres per tick or penetration
-more than a quarter metre into the arena floor. These consistency checks leave
+more than a quarter metre into the admitted ground. These consistency checks leave
 browser measurements as caller-supplied evidence. The browser has no authority
 to post a native receipt.
 Execution mode and the device compatibility ID appear in live status, the
@@ -228,6 +228,46 @@ measurement to the exchange. Reopening this store can return the original
 point and receipt. Reusing the identity with changed facts fails. Artifact retains the native history and
 portable recording alongside the report. A route that exhausts its physics
 budget without a valid arrival has no delivery receipt.
+
+### Scenario ground
+
+The Rhai `scenario()` map may include `ground` with `originXzM`, `spacingM`,
+`columns`, `rows` and row-major `heightsM`, in the local metre frame. Columns
+increase toward +X and rows toward +Z. The author can return this map from
+the scenario itself or parse it from a text input read through the existing
+caller-authorized `fetch`. Sim admits two to 32 samples per axis, cell
+spacing from 0.5 to 10 m, finite heights from −2 to +2 m and an upward grade
+up to 1:4. The outer sample ring is level at Y=0 and strictly inside the
+arena. Sim adds one connected level ring from that perimeter to the
+existing arena edge at ±105 m. It splits each cell along the same diagonal
+with upward winding. This single static mesh supplies the collider and the
+local Bevy ground. Without `ground`, the existing flat collider and replay
+remain unchanged.
+
+Admitted starting colliders must fit over level ground at a common height.
+The level area covers each projected collider bound rounded out to the
+cells it overlaps. Initial placement keeps the chassis and articulated
+clearance rules. Both Nexus locations use the same topology. Sim allows up to
+8,192 potential terrain faces across the admitted collider footprints and
+requires capacity for the resulting contact rows on the actual device. Sim derives
+geometric support and deep penetration from the same primitive transforms
+and nearby triangles for background and browser samples. The geometric
+support check retains the existing upright, settled speed and delivery
+rules and requires a converged geometric query to qualify support. The
+measurement describes geometric clearance. The terrain surface covers
+all legal reroute destinations and their existing margin. A sample outside
+the covered arena is refused before it can establish a delivery.
+
+The verified world message and the retained recording carry the bounded
+ground definition once. The input digests bind its admitted values along
+with the original scenario and any fetched bytes. A physical fork also
+checks the retained definition against its freshly admitted source. Live
+windows carry the same definition with their immutable layout and reject a
+change across updates. Waiting or unavailable windows contain no geometry.
+The local held inspector measures each geometric lowest point against the
+triangle below its own horizontal footprint. The geographic viewer still
+draws and measures its own map, using the recorded metre-axis poses without
+adjustment.
 
 ### Live observations and control
 

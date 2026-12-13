@@ -2,14 +2,19 @@
 mod framing;
 
 use crate::api::assembly::{PartGeometry, PartLayout};
+use crate::api::ground::GroundGrid;
 use crate::api::live::{LiveCursor, ObservationFrame, ObservationState, RunObservations};
 use crate::api::replay::Replay;
 use crate::link_visuals::{
     self, LinkAppearance, LinkInspector, LinkVisualPlugin, LinkVisualSource, LinkVisualStatus,
 };
 use bevy::{
-    camera::primitives::Aabb, core_pipeline::tonemapping::Tonemapping,
-    light::CascadeShadowConfigBuilder, prelude::*,
+    asset::RenderAssetUsages,
+    camera::primitives::Aabb,
+    core_pipeline::tonemapping::Tonemapping,
+    light::CascadeShadowConfigBuilder,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
 };
 use framing::CourseBounds;
 use std::collections::HashMap;
@@ -265,6 +270,21 @@ impl Display {
         (!self.playing && matches!(self.source, Source::Recording(_))).then(|| self.tick())
     }
 
+    fn ground(&self) -> Option<&GroundGrid> {
+        match &self.source {
+            Source::Recording(replay) => replay.ground.as_ref(),
+            Source::Live(live) => live.observation.ground.as_ref(),
+        }
+    }
+
+    /// Measurement against the same triangles the local scene draws.
+    pub fn ground_gap_m(&self, [x, y, z]: [f32; 3]) -> Option<f32> {
+        match self.ground() {
+            Some(ground) => ground.height_at([x, z]).map(|height| y - height),
+            None => Some(y),
+        }
+    }
+
     pub fn recording_parts(&self) -> impl Iterator<Item = (&str, &PartLayout)> {
         let vehicles = match &self.source {
             Source::Recording(replay) => replay.vehicles.as_slice(),
@@ -494,6 +514,21 @@ struct CourseGrid {
     lines: i32,
 }
 
+#[derive(Component)]
+struct TerrainSurface;
+
+fn terrain_mesh(ground: &GroundGrid) -> Mesh {
+    let surface = ground.mesh();
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, surface.vertices)
+    .with_inserted_indices(Indices::U32(surface.faces.into_iter().flatten().collect()));
+    mesh.compute_normals();
+    mesh
+}
+
 fn setup(
     mut commands: Commands,
     display: Res<Display>,
@@ -565,17 +600,26 @@ fn setup(
             ..default()
         });
     }
-    commands.spawn((
-        Mesh3d(
-            meshes.add(
-                Plane3d::default()
-                    .mesh()
-                    .size(distance * 3.0, distance * 3.0),
+    let ground_material = MeshMaterial3d(materials.add(Color::srgb(0.12, 0.17, 0.19)));
+    if let Some(ground) = display.ground() {
+        commands.spawn((
+            TerrainSurface,
+            Mesh3d(meshes.add(terrain_mesh(ground))),
+            ground_material,
+        ));
+    } else {
+        commands.spawn((
+            Mesh3d(
+                meshes.add(
+                    Plane3d::default()
+                        .mesh()
+                        .size(distance * 3.0, distance * 3.0),
+                ),
             ),
-        ),
-        MeshMaterial3d(materials.add(Color::srgb(0.12, 0.17, 0.19))),
-        Transform::from_translation(target),
-    ));
+            ground_material,
+            Transform::from_translation(target),
+        ));
+    }
     let spacing = 2.0_f32.powf((distance / 20.0).log2().ceil()).max(0.25);
     commands.insert_resource(CourseGrid {
         centre: target,
@@ -771,6 +815,7 @@ fn advance(time: Res<Time>, mut display: ResMut<Display>) {
 fn draw(
     display: Res<Display>,
     mut rovers: Query<(&RenderPose, &mut Transform, &mut Visibility)>,
+    mut surface: Query<&mut Visibility, (With<TerrainSurface>, Without<RenderPose>)>,
     mut labels: Query<&mut Text, With<Status>>,
     grid: Res<CourseGrid>,
     mut gizmos: Gizmos,
@@ -779,6 +824,13 @@ fn draw(
     let tick = display.tick();
     let frame = display.frame();
     let unavailable = display.unavailable();
+    if let Ok(mut visibility) = surface.single_mut() {
+        *visibility = if unavailable {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+    }
     for (rover, mut transform, mut visibility) in &mut rovers {
         *visibility = if unavailable {
             Visibility::Hidden
@@ -793,7 +845,7 @@ fn draw(
     }
     let extent = grid.lines as f32 * grid.spacing;
     let grid_center = (grid.centre / grid.spacing).round() * grid.spacing;
-    for i in -grid.lines..=grid.lines {
+    for i in (-grid.lines..=grid.lines).filter(|_| display.ground().is_none()) {
         let m = i as f32 * grid.spacing;
         let color = Color::srgb(0.20, 0.27, 0.29);
         gizmos.line(
@@ -815,8 +867,31 @@ fn draw(
             };
             let [sx, sz] = vehicle.start_xz_m;
             let color = ROVER_COLORS[index];
-            gizmos.line(Vec3::new(sx, 0.025, sz), Vec3::new(x, 0.025, z), color);
-            gizmos.line(Vec3::new(x, 0.025, z), Vec3::new(x, 0.48, z), color);
+            let start = Vec2::new(sx, sz);
+            let end = Vec2::new(x, z);
+            let ground = display.ground();
+            let segments = ground.map_or(1, |ground| {
+                ((end - start).length() / (ground.spacing_m * 0.25))
+                    .ceil()
+                    .clamp(1.0, 1024.0) as u32
+            });
+            let point = |position: Vec2| {
+                let height = match ground {
+                    Some(ground) => ground.height_at(position.to_array())?,
+                    None => 0.0,
+                };
+                Some(Vec3::new(position.x, height + 0.025, position.y))
+            };
+            for segment in 0..segments {
+                let from = start.lerp(end, segment as f32 / segments as f32);
+                let to = start.lerp(end, (segment + 1) as f32 / segments as f32);
+                if let (Some(from), Some(to)) = (point(from), point(to)) {
+                    gizmos.line(from, to, color);
+                }
+            }
+            if let Some(end) = point(end) {
+                gizmos.line(end, end + Vec3::Y * 0.455, color);
+            }
         }
     }
     if labels.is_empty() {
@@ -990,6 +1065,7 @@ mod tests {
             state: ObservationState::Advancing,
             ticks_per_second: TICKS_PER_SECOND,
             geographic_anchor: None,
+            ground: None,
             vehicles: vec![ObservedVehicle {
                 entity: vehicle.entity.clone(),
                 half_extents_m: vehicle.half_extents_m,

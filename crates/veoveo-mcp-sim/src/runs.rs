@@ -951,7 +951,7 @@ pub(crate) async fn read_nexus_recording(
     .context("reading the retained recording timed out")?
 }
 
-/// Decode only a recording that matches the authorized report's run and final tick.
+/// Decode only a recording that matches the authorized report's run, final tick and ground.
 pub(crate) fn parse_nexus_recording(
     report: &RunInspection,
     bytes: &[u8],
@@ -966,9 +966,15 @@ pub(crate) fn parse_nexus_recording(
         .as_str()
         .context("missing run ID")?;
     let replay = crate::api::replay::Replay::read(bytes)?;
+    let ground = replay
+        .ground
+        .as_ref()
+        .map(crate::nexus::ground_digest)
+        .transpose()?;
     ensure!(
         replay.invocation == veoveo_types::TaskId::parse(task)?
-            && report.document["physical"]["mission"]["lastTick"] == replay.last_tick(),
+            && report.document["physical"]["mission"]["lastTick"] == replay.last_tick()
+            && report.document["inputDigests"]["ground"] == serde_json::to_value(ground)?,
         "recording differs from the report"
     );
     Ok(replay)

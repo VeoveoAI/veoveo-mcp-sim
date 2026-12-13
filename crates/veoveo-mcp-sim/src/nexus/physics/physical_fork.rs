@@ -92,6 +92,10 @@ impl Simulation {
         parent: Evidence,
         browser: Option<(crate::nexus::browser::Session, SimDigest)>,
     ) -> Result<Self> {
+        ensure!(
+            loaded.scenario.ground == parent.recording.ground,
+            "the retained parent ground differs from the scenario"
+        );
         let scratch =
             tempfile::tempdir_in(store_path.parent().context("missing child run directory")?)?;
         let boundary = parent.binding.tick;

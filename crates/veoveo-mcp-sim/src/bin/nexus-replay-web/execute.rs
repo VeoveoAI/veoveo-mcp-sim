@@ -15,6 +15,7 @@ use std::cell::RefCell;
 use veoveo_mcp_sim::{
     api::{
         Digest,
+        ground::GroundGrid,
         live::{LIVE_WINDOW_FRAMES, NEXUS_FRAME, ObservationState, ObservedRoute, RunObservations},
         vehicle::PropertyValue,
     },
@@ -53,6 +54,13 @@ struct Module {
     properties: Vec<PropertyValue>,
     #[serde(default)]
     visuals: std::collections::BTreeMap<String, Digest>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorldInput {
+    ground: Option<GroundGrid>,
+    vehicles: Vec<Module>,
 }
 
 #[derive(Resource)]
@@ -142,7 +150,10 @@ pub async fn executor_open(run: String, input: String) -> Result<String, JsError
             "The admitted world exceeds its browser input limit",
         ));
     }
-    let modules: Vec<Module> = serde_json::from_str(&input)?;
+    let WorldInput {
+        ground,
+        vehicles: modules,
+    } = serde_json::from_str(&input)?;
     if !(1..=4).contains(&modules.len()) {
         return Err(JsError::new("Invalid admitted vehicle count"));
     }
@@ -164,7 +175,7 @@ pub async fn executor_open(run: String, input: String) -> Result<String, JsError
     let backend = EXECUTOR
         .with_borrow_mut(|executor| executor.device.take().map(|(_, backend)| backend))
         .ok_or_else(|| JsError::new("The browser does not have an available WebGPU device"))?;
-    let world = PhysicalWorld::from_modules(backend, inputs)
+    let world = PhysicalWorld::from_modules(backend, inputs, ground.clone())
         .await
         .map_err(js_failure)?;
     let frame = world.observation();
@@ -189,6 +200,7 @@ pub async fn executor_open(run: String, input: String) -> Result<String, JsError
             state: ObservationState::Advancing,
             ticks_per_second: TICKS_PER_SECOND,
             geographic_anchor: None,
+            ground,
             vehicles,
             first_tick: Some(0),
             last_tick: Some(0),

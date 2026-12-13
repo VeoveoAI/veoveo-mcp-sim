@@ -16,6 +16,7 @@ pub(crate) use task::{Admitted, AdmittedNexus, run};
 
 use crate::api::{
     Digest, RunCall,
+    ground::GroundGrid,
     live::GeographicAnchor,
     vehicle::{PropertyValue, ScenarioVehicle, ScenarioVehicles, VehicleModel},
 };
@@ -48,6 +49,8 @@ pub(crate) struct InputDigests {
     setup_data: Vec<Digest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     visuals: Vec<Digest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ground: Option<Digest>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,8 +59,14 @@ struct Scenario {
     vehicles: Vec<Rover>,
     max_ticks: u32,
     geographic_anchor: Option<GeographicAnchor>,
+    ground: Option<GroundGrid>,
     #[serde(default)]
     native_economy: Option<economy::Specification>,
+}
+
+pub(crate) fn ground_digest(ground: &GroundGrid) -> Result<Digest> {
+    let normalized = serde_json::to_vec(ground)?;
+    Ok(crate::admission::digest(&normalized))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -84,6 +93,10 @@ impl Scenario {
         ensure!(
             (1..=3600).contains(&self.max_ticks),
             "physics tick budget must be in 1..=3600"
+        );
+        ensure!(
+            self.ground.as_ref().is_none_or(GroundGrid::valid),
+            "invalid scenario ground grid"
         );
         let mut identities = std::collections::BTreeSet::new();
         for vehicle in &self.vehicles {
@@ -454,6 +467,13 @@ async fn load(
             .join(&input.vehicle_url)
             .map_err(|_| anyhow::anyhow!("invalid vehicle URL"))?;
         let (mut model, module) = compiled(&urls.reader, url).await?;
+        if let (Some(ground), Some(assembly)) = (&scenario.ground, &model.ground) {
+            crate::physics_kernel::validate_assembly_terrain(
+                ground,
+                &input.physical_config(),
+                assembly,
+            )?;
+        }
         let visuals = match &mut model.ground {
             Some(ground) => visual_admission.bind(&urls.reader, &module, ground).await?,
             None => Default::default(),
@@ -486,6 +506,7 @@ async fn load(
         vehicles: vehicle_digests,
         setup_data,
         visuals: visual_digests,
+        ground: scenario.ground.as_ref().map(ground_digest).transpose()?,
     };
     ensure!(
         expected.is_none_or(|input| *input == digests),
@@ -632,6 +653,12 @@ where
             parent.as_ref().map(|(_, input, _)| input),
         )
         .await?;
+        if let Some((_, _, Some(fork))) = &parent {
+            ensure!(
+                fork.recording.ground == prepared.scenario.ground,
+                "the retained parent ground differs from the scenario"
+            );
+        }
         if let Some(choice) = &request.fork_move {
             let evidence = parent
                 .as_ref()
@@ -895,6 +922,7 @@ mod rerun_tests {
             ],
             setup_data: vec![crate::admission::digest(b"setup data")],
             visuals: Vec::new(),
+            ground: None,
         };
         let stored = Admitted {
             nexus: AdmittedNexus {
@@ -988,6 +1016,24 @@ mod gpu_integration {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "requires native WebGPU and a built Husky controller and warehouse package"]
     async fn independently_published_huskies_deliver_on_four_measured_wheels() {
+        check_independently_published_huskies(
+            include_str!("../../../../examples/nexus-husky/delivery-with-moves.rhai"),
+            false,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires native WebGPU and a built Husky controller and warehouse package"]
+    async fn independently_published_huskies_cross_an_authored_crown_and_deliver() {
+        check_independently_published_huskies(
+            include_str!("../../../../examples/nexus-husky/delivery-on-elevation.rhai"),
+            true,
+        )
+        .await;
+    }
+
+    async fn check_independently_published_huskies(scenario: &'static str, elevated: bool) {
         use nexus3d::rbd::glamx::Quat;
 
         veoveo_hub_sdk::tls::install().unwrap();
@@ -1004,9 +1050,7 @@ mod gpu_integration {
             let app = Router::new()
                 .route(
                     "/delivery-with-moves.rhai",
-                    get(|| async {
-                        include_str!("../../../../examples/nexus-husky/delivery-with-moves.rhai")
-                    }),
+                    get(move || async move { scenario }),
                 )
                 .route(
                     "/husky_drive.wasm",
@@ -1062,11 +1106,12 @@ mod gpu_integration {
         assert_eq!(admitted.input.visuals.len(), 10);
         let directory = tempfile::tempdir().unwrap();
         let store = directory.path().join("husky.redb");
+        let solver_store = store.clone();
         let result = tokio::task::spawn_blocking(move || {
             physics::run(
                 loaded,
                 TaskId::new(),
-                &store,
+                &solver_store,
                 &CancellationToken::new(),
                 None,
             )
@@ -1080,6 +1125,7 @@ mod gpu_integration {
             std::fs::write(file, &bytes).unwrap();
         }
         let replay = crate::api::replay::Replay::read(&bytes).unwrap();
+        assert_eq!(replay.ground.is_some(), elevated);
         assert_eq!(replay.vehicles.len(), 2);
         assert_eq!(replay.frame(0).part_poses.len(), 10);
         let first = replay.frame(0);
@@ -1110,6 +1156,24 @@ mod gpu_integration {
                         rover.entity,
                         layout.link
                     );
+                    if elevated {
+                        let wheel = index * 5 + part;
+                        let settled = final_frame.part_poses[wheel].translation_m;
+                        assert!(settled[0] > 6.5);
+                        let peak = (1..=replay.last_tick())
+                            .map(|tick| replay.frame(tick).part_poses[wheel].translation_m)
+                            .filter(|[x, _, _]| (3.5..=4.5).contains(x))
+                            .map(|[_, y, _]| y)
+                            .reduce(f32::max)
+                            .expect("the wheel did not cross the raised part of the course");
+                        assert!(
+                            peak - settled[1] > 0.03,
+                            "{} {} rose only {} m above its settled height",
+                            rover.entity,
+                            layout.link,
+                            peak - settled[1],
+                        );
+                    }
                 }
             }
             println!(
@@ -1120,6 +1184,7 @@ mod gpu_integration {
         assert_eq!(result.mission_outcome, "completed");
         assert_eq!(replay.deliveries.len(), 2);
         assert_ne!(replay.deliveries[0].tick, replay.deliveries[1].tick);
+        assert_husky_native_deliveries(&store, &result, &replay);
         println!(
             "recorded_bytes={} delivery_ticks={:?}",
             bytes.len(),
@@ -1128,6 +1193,92 @@ mod gpu_integration {
                 .iter()
                 .map(|delivery| delivery.tick)
                 .collect::<Vec<_>>()
+        );
+    }
+
+    fn assert_husky_native_deliveries(
+        path: &std::path::Path,
+        result: &physics::Recording,
+        replay: &crate::api::replay::Replay,
+    ) {
+        use crate::api::live::PoseObservation;
+        use axionomy::paths::Paths;
+        use axionomy_store::{Store, Target};
+
+        let store = Store::open(path).unwrap();
+        let mut previous = axionomy_engine::Engine::new(store.clone())
+            .unwrap()
+            .referred(&"warehouse/start".parse().unwrap())
+            .unwrap();
+        assert_eq!(previous.step, 0);
+        let reader = store.read().unwrap();
+        let root = format!("runs/{}", result.invocation);
+        assert_eq!(result.deliveries.len(), replay.deliveries.len());
+        for (delivery, recorded) in result.deliveries.iter().zip(&replay.deliveries) {
+            let point = delivery.point;
+            let segment = reader.run(point.run).unwrap().unwrap();
+            assert_eq!(segment.from, Some(previous));
+            assert_eq!(segment.first, previous.step);
+            assert_ne!(point.run, previous.run);
+            assert_eq!(point.step, previous.step + 1);
+            assert_eq!(reader.last_step(point.run).unwrap(), Some(point.step));
+            reader.verify::<Paths>(point.run).unwrap();
+
+            let mut state = reader.state::<Paths>(previous).unwrap().unwrap();
+            let receipts = reader
+                .replay(&mut state, point.run, previous.step, point.step)
+                .unwrap();
+            let [receipt] = receipts.as_slice() else {
+                panic!("each delivery must record exactly one native exchange");
+            };
+            assert_eq!(
+                serde_json::to_value(receipt).unwrap(),
+                serde_json::to_value(&delivery.receipt).unwrap()
+            );
+
+            assert_eq!(recorded.entity, delivery.entity);
+            assert_eq!(recorded.tick, delivery.tick);
+            assert_eq!(recorded.event, format!("delivery/{}", delivery.entity));
+            let event = format!("{root}/{}", recorded.event);
+            assert_eq!(
+                reader.reference(&event.parse().unwrap()).unwrap(),
+                Some(Target::Step(point))
+            );
+            let bytes = reader
+                .definition(&format!("{event}/observation").parse().unwrap())
+                .unwrap()
+                .unwrap();
+            let (tick, observed): (u32, PoseObservation) = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(tick, delivery.tick);
+            assert_eq!(observed.entity, delivery.entity);
+            let index = replay
+                .vehicles
+                .iter()
+                .position(|vehicle| vehicle.entity == delivery.entity)
+                .unwrap();
+            let (predecessors, selected) = replay.vehicles.split_at(index);
+            let vehicle = &selected[0];
+            let link = vehicle
+                .parts
+                .iter()
+                .position(|part| Some(part.link.as_str()) == vehicle.delivery_link.as_deref())
+                .unwrap();
+            let offset = predecessors
+                .iter()
+                .map(|vehicle| vehicle.parts.len())
+                .sum::<usize>();
+            let measured = replay.frame(tick).part_poses[offset + link];
+            assert_eq!(observed.translation_m, measured.translation_m);
+            assert_eq!(observed.rotation_xyzw, measured.rotation_xyzw);
+
+            previous = point;
+        }
+        assert_eq!(previous, result.native_head);
+        assert_eq!(
+            reader
+                .reference(&format!("{root}/head").parse().unwrap())
+                .unwrap(),
+            Some(Target::Step(previous))
         );
     }
 
