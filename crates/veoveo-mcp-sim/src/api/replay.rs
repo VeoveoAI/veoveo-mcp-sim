@@ -12,7 +12,7 @@ use veoveo_types::TaskId;
 
 pub const RECORDING_FORMAT: &str = "https://veoveo.ai/formats/simulation-recording";
 pub const MAX_RECORDING_BYTES: usize = 16 * 1024 * 1024;
-pub(super) const MAX_TICK: u32 = 3600;
+pub(crate) const MAX_TICK: u32 = 3600;
 pub(crate) const MAX_ROUTE_ANCESTORS: usize = 16;
 
 #[derive(Debug, thiserror::Error)]
@@ -222,7 +222,7 @@ fn route_ancestry_is_valid(ancestors: &[RouteAncestor], current: TaskId, last_ti
             .all(|ancestor| ancestor.through_tick <= last_tick && runs.insert(ancestor.run))
 }
 
-pub(super) fn valid_entity(value: &str) -> bool {
+pub(crate) fn valid_entity(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
             .bytes()

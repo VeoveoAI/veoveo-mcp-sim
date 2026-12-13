@@ -2787,6 +2787,14 @@ open. Automatic report selection, including a deferred initial report link,
 requires an idle view and a current selection generation. An explicit
 report, project or Task selection can still replace the current view.
 
+Recent Nexus rows use the existing caller-authorized report reads to show
+an optional `nexusSummary` with the recorded execution, fork tick, last
+measured tick and delivery count where known. A recorded zero
+remains visible, and a known execution or fork tick can accompany a failed
+status. The summary contains only facts about that report. Native family
+rows keep their labels based on the verified relationship. Recent row
+labels include the available facts, outcome and time for screen readers.
+
 The Hub App bridge still reserves `tasks/get`, `tasks/update` and
 `tasks/cancel` for Tasks started by the current page. The page keeps that Task handle
 separate from the native run UUID in authorized Sim observation metadata.

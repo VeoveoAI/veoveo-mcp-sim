@@ -229,6 +229,22 @@ pub struct RunCandidate {
     /// Present only for a verified Nexus relationship on a parent-filtered page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nexus_relation: Option<NexusRunRelation>,
+    /// Facts from this candidate's caller-authorized retained Nexus report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nexus_summary: Option<NexusRunSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NexusRunSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<RunExecution>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork_tick: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_tick: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_count: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

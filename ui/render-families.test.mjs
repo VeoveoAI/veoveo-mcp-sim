@@ -1961,6 +1961,43 @@ test('Recent runs keeps comparison controls and exposes a deliberate watch actio
  watch.onclick();await settle();
  assert.equal(app.nativeCalls.filter(call=>call.method==='ui/open-link').length,1);
 });
+test('Recent Nexus runs distinguish recorded forks, execution, outcomes and known zero values',async()=>{
+ const first={report:'fixture-report',scenario:'Nexus delivery',outcome:'completed',
+  createdAt:'2026-11-24T06:02:00Z',recordingAvailable:true,
+  nexusSummary:{execution:'browser',forkTick:253,lastTick:570,deliveryCount:2}};
+ const app=fixture('motion',{ownOrigin:false,listing:[first,
+  {...first,report:'background',recordingAvailable:false,outcome:'failed',
+   nexusSummary:{execution:'background',forkTick:0,lastTick:0,deliveryCount:0}},
+  {...first,report:'failed-before-measuring',recordingAvailable:false,outcome:'infrastructure_failed',
+   nexusSummary:{execution:'browser'}},
+  {...first,report:'one-delivery',recordingAvailable:false,
+   nexusSummary:{execution:'background',lastTick:351,deliveryCount:1}},
+  {...first,report:'unknown',recordingAvailable:false,nexusSummary:{execution:'other'}},
+  {...first,report:'denied',recordingAvailable:false,detailsUnavailable:true}
+ ]});
+ await settle();
+ const rows=app.ids.get('reports').querySelectorAll('.run-item');
+ assert.deepEqual(rows.map(row=>row.querySelector('strong').textContent),[
+  'Fork at tick 253','Fork at tick 0','Browser run','1 delivery','Nexus Delivery','Nexus Delivery'
+ ]);
+ assert.equal(rows[0].querySelector('small').textContent,'Browser · 2 deliveries · Ended at tick 570');
+ assert.equal(rows[1].querySelector('small').textContent,'Background · 0 deliveries · Ended at tick 0');
+ assert.match(rows[0].attributes['aria-label'],/^Fork at tick 253 · Browser · 2 deliveries · Ended at tick 570 · Completed · .+$/);
+ assert.match(rows[1].attributes['aria-label'],/Ended at tick 0 · Failed · .+$/);
+ assert.match(rows[2].attributes['aria-label'],/^Browser run · Infrastructure Failed · .+$/);
+ assert.match(rows[3].attributes['aria-label'],/^1 delivery · Background · Ended at tick 351/);
+ assert.doesNotMatch(rows[2].textContent,/0 deliveries|Ended at tick/);
+ assert.doesNotMatch(rows[3].textContent,/Original|Rerun/);
+ assert.doesNotMatch(rows[5].textContent,/Browser|Fork at|deliveries|Ended at/);
+ assert.equal(rows[0].attributes['aria-pressed'],'true');
+ assert.equal(rows[0].parentElement.querySelector('input').attributes['aria-label'],`Select ${rows[0].attributes['aria-label']} for comparison`);
+ const watch=rows[0].parentElement.querySelector('.run-watch');
+ assert.equal(watch.attributes['aria-label'],`Watch recording of ${rows[0].attributes['aria-label']}`);
+ assert.deepEqual(app.openedReports,['fixture-report']);
+ rows[1].onclick();await settle();
+ assert.equal(rows[1].attributes['aria-pressed'],'true');
+ assert.deepEqual(app.openedReports,['fixture-report','background']);
+});
 test('native first screen shows original player and expanded Timeline while optional previews wait',async()=>{
  const app=fixture('motion',{deferredAssets:true,holdNativeAssets:true});await settle();
  const root=app.ids.get('inspection'),player=root.querySelector('video');

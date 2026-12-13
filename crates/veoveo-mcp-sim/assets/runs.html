@@ -1506,6 +1506,19 @@ function rowTitle(item,selection,participants=null){
  }
  return [item.participant,human(item.scenario)].filter(Boolean).join(' · ');
 }
+function nexusRecentRow(item){
+ const summary=item.nexusSummary;
+ if(!summary||item.detailsUnavailable)return null;
+ const known=value=>Number.isSafeInteger(value)&&value>=0;
+ const execution=summary.execution==='browser'?'Browser':summary.execution==='background'?'Background':null;
+ const fork=known(summary.forkTick)?`Fork at tick ${summary.forkTick}`:null;
+ const deliveries=known(summary.deliveryCount)?`${summary.deliveryCount} ${summary.deliveryCount===1?'delivery':'deliveries'}`:null;
+ const end=known(summary.lastTick)?`Ended at tick ${summary.lastTick}`:null;
+ const title=fork||deliveries||end||(execution&&`${execution} run`);
+ if(!title)return null;
+ const details=[title===`${execution} run`?null:execution,deliveries,end].filter(detail=>detail&&detail!==title).join(' · ');
+ return {title,details};
+}
 /* run-launch:end */
 /* run-narrative:start */
 function runTitle(value,selection,row){
@@ -1670,8 +1683,27 @@ async function listing(append=false,choose=false){
   const page=await tool('list_runs',{cursor:append?cursor:null});
   if(!current())return;
   if(!append){$('reports').replaceChildren();rows.clear();comparisonSelections.clear();updateComparisonButton()}
-  for(const item of page.reports){rows.set(item.report,item);const b=node('button',undefined,'run-item');b.dataset.report=item.report;b.setAttribute('aria-pressed',String(selected?.report===item.report));
-   b.append(node('strong',rowTitle(item,null)));const meta=node('small');meta.append(node('i',undefined,'status-dot '+(item.outcome||'')),document.createTextNode(`${item.outcome||'retained report'} · ${when(item.createdAt)}`));b.append(meta);if(item.recordingAvailable)b.append(node('small','Recording available'));b.onclick=()=>selectListedReport(item);const choice=node('input');choice.type='checkbox';choice.setAttribute('aria-label','Select '+[item.participant,human(item.scenario)].filter(Boolean).join(' · ')+' from '+when(item.createdAt)+' for comparison');choice.checked=comparisonSelections.has(item.report);choice.onchange=()=>{if(choice.checked){if(comparisonSelections.size>=2){choice.checked=false;return}comparisonSelections.add(item.report)}else comparisonSelections.delete(item.report);updateComparisonButton()};const watch=node('button',item.recordingAvailable?'Watch recording':'Open review','run-watch');watch.setAttribute('aria-label',(item.recordingAvailable?'Watch recording of ':'Open review of ')+rowTitle(item,null));watch.onclick=()=>{const trial=listedTrial(item);selectReport(item.report,trial,null,{input:{report:item.report,trial},trial,point:null,reviewIntent:true})};const wrapper=node('div',undefined,'comparison-select');wrapper.append(choice,b,watch);$('reports').append(wrapper);
+  for(const item of page.reports){
+   rows.set(item.report,item);
+   const b=node('button',undefined,'run-item');b.dataset.report=item.report;
+   const recent=nexusRecentRow(item),title=recent?.title||rowTitle(item,null),time=when(item.createdAt);
+   const status=recent?human(item.outcome||'Retained report'):item.outcome||'retained report';
+   const stamp=[status,time].filter(Boolean).join(' · ');
+   const label=recent?[title,recent.details,stamp].filter(Boolean).join(' · '):title;
+   b.append(node('strong',title));
+   if(recent?.details)b.append(node('small',recent.details));
+   const meta=node('small');meta.append(node('i',undefined,'status-dot '+(item.outcome||'')),document.createTextNode(stamp));b.append(meta);
+   if(recent){b.setAttribute('title',label);b.setAttribute('aria-label',label)}
+   if(item.recordingAvailable)b.append(node('small','Recording available'));
+   b.onclick=()=>selectListedReport(item);
+   const choice=node('input');choice.type='checkbox';
+   const compareLabel=recent?label:[item.participant,human(item.scenario)].filter(Boolean).join(' · ')+' from '+time;
+   choice.setAttribute('aria-label','Select '+compareLabel+' for comparison');choice.checked=comparisonSelections.has(item.report);
+   choice.onchange=()=>{if(choice.checked){if(comparisonSelections.size>=2){choice.checked=false;return}comparisonSelections.add(item.report)}else comparisonSelections.delete(item.report);updateComparisonButton()};
+   const watch=node('button',item.recordingAvailable?'Watch recording':'Open review','run-watch');
+   watch.setAttribute('aria-label',(item.recordingAvailable?'Watch recording of ':'Open review of ')+label);
+   watch.onclick=()=>{const trial=listedTrial(item);selectReport(item.report,trial,null,{input:{report:item.report,trial},trial,point:null,reviewIntent:true})};
+   const wrapper=node('div',undefined,'comparison-select');wrapper.append(choice,b,watch);$('reports').append(wrapper);
   }
   markSelection();cursor=page.nextCursor;$('more').hidden=!cursor;$('page-status').textContent=!page.reports.length?(cursor?'Continue to earlier records.':'No further reports.'):'';
   if(canChoose()){
@@ -1727,7 +1759,7 @@ const ownReview=fullReview?.report?.report===id,listed=rows.get(id),named=id===p
 function markSelection(){for(const b of document.querySelectorAll('.run-item')){
  const active=b.dataset.report===selected?.report;b.setAttribute('aria-pressed',String(active));
  const item=rows.get(b.dataset.report),heading=b.querySelector('strong');
- if(item&&heading){heading.textContent=rowTitle(item,active?assets?.selection:null,active?pairedRowParticipants(selected,assets):null);b.setAttribute('title',heading.textContent);b.setAttribute('aria-label',heading.textContent)}
+ if(item&&heading&&!nexusRecentRow(item)){heading.textContent=rowTitle(item,active?assets?.selection:null,active?pairedRowParticipants(selected,assets):null);b.setAttribute('title',heading.textContent);b.setAttribute('aria-label',heading.textContent)}
 }}
 function bindPointAssets(value,result){
  const projected={...result};

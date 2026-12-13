@@ -1,13 +1,15 @@
 //! Read-only projection of retained Sim products through the current caller's Artifact access.
 use crate::{
     api::{
-        InspectRunRequest, ListRunsRequest, NexusRunRelation, RunCandidate, RunInspection,
-        RunListing,
+        InspectRunRequest, ListRunsRequest, NexusRunRelation, NexusRunSummary, RunCandidate,
+        RunExecution, RunInspection, RunListing,
+        replay::{MAX_TICK, ReplayDelivery, valid_entity},
     },
     relationships::{NexusForkOrigin, ParentRun},
 };
 use axionomy_studio_api::PointId;
 use rmcp::{RoleServer, service::RequestContext};
+use serde::Deserialize as _;
 use serde_json::Value;
 use std::{collections::BTreeSet, future::Future, sync::Arc, time::Duration};
 use tokio::io::AsyncReadExt as _;
@@ -145,6 +147,7 @@ fn candidate(record: &ArtifactRecord) -> Option<RunCandidate> {
         recording_trial: None,
         source: None,
         nexus_relation: None,
+        nexus_summary: None,
     })
 }
 
@@ -447,6 +450,7 @@ fn enrich_candidate(report: &mut RunCandidate, inspection: &RunInspection, retai
     if inspection.document["backend"] == "nexus" {
         report.scenario = "Nexus delivery".to_owned();
     }
+    report.nexus_summary = retained_nexus_summary(&inspection.document);
     report.outcome = Some(
         retained_outcome(&inspection.document)
             .unwrap_or("infrastructure_failed")
@@ -474,6 +478,54 @@ fn enrich_candidate(report: &mut RunCandidate, inspection: &RunInspection, retai
     }
     report.details_unavailable = false;
     report.participant = participant(&inspection.document).or_else(|| report.participant.take());
+}
+
+fn retained_nexus_summary(document: &Value) -> Option<NexusRunSummary> {
+    if document["backend"] != "nexus" {
+        return None;
+    }
+    let execution = RunExecution::deserialize(&document["execution"]).ok();
+    let mission = &document["physical"]["mission"];
+    let last_tick = u32::deserialize(&mission["lastTick"])
+        .ok()
+        .filter(|tick| *tick <= MAX_TICK);
+    let fork_tick = NexusForkOrigin::deserialize(&document["forkOrigin"])
+        .ok()
+        .filter(|origin| {
+            origin.tick <= MAX_TICK
+                && last_tick.is_none_or(|last| origin.tick <= last)
+                && origin.point.parse::<PointId>().is_ok_and(|point| {
+                    point.to_string() == origin.point
+                        && point.point().step <= crate::history::MAX_STEPS
+                })
+        })
+        .map(|origin| origin.tick);
+    let delivery_count = last_tick.and_then(|last| measured_delivery_count(mission, last));
+    (execution.is_some() || fork_tick.is_some() || last_tick.is_some()).then_some(NexusRunSummary {
+        execution,
+        fork_tick,
+        last_tick,
+        delivery_count,
+    })
+}
+
+fn measured_delivery_count(mission: &Value, last_tick: u32) -> Option<u8> {
+    let deliveries = mission["deliveries"].as_array()?;
+    let count = u8::try_from(deliveries.len())
+        .ok()
+        .filter(|count| *count <= 4)?;
+    let mut delivered = BTreeSet::new();
+    for delivery in deliveries {
+        let delivery = ReplayDelivery::deserialize(delivery).ok()?;
+        if !valid_entity(&delivery.entity)
+            || !(1..=last_tick).contains(&delivery.tick)
+            || delivery.event != format!("delivery/{}", delivery.entity)
+            || !delivered.insert(delivery.entity)
+        {
+            return None;
+        }
+    }
+    Some(count)
 }
 
 fn retained_nexus_relation(child: &Value, parent: &Value) -> Option<NexusRunRelation> {
@@ -1456,6 +1508,73 @@ mod tests {
                 "revision":format!("@{}","cd".repeat(32)),"scenario":"scenarios/locomotion.json"}))
             .unwrap(),
         }
+    }
+
+    #[test]
+    fn recent_nexus_summary_uses_only_admitted_report_facts() {
+        let native = record();
+        let mut candidate = candidate(&native).unwrap();
+        candidate.details_unavailable = true;
+        let discovery = serde_json::to_value(&candidate).unwrap();
+        assert!(discovery.get("nexusSummary").is_none());
+        let parent = ParentRun {
+            artifact: ArtifactId::new(),
+            sha256: crate::admission::digest(b"parent"),
+        };
+        let mut inspection = derived_inspection(native.artifact_id, &parent);
+        inspection.replay_arguments = None;
+        inspection.document = json!({
+            "backend":"nexus","execution":"browser","parentReport":parent,
+            "forkOrigin":{"parentTask":veoveo_types::TaskId::new(),
+                "point":format!("run-{}:1", "10".repeat(16)),"tick":253},
+            "physical":{"mission":{"status":"completed","lastTick":570,"deliveries":[
+                {"entity":"rover-west","event":"delivery/rover-west","tick":253},
+                {"entity":"rover-east","event":"delivery/rover-east","tick":570}
+            ]}}
+        });
+        enrich_candidate(&mut candidate, &inspection, false);
+        let enriched = serde_json::to_value(&candidate).unwrap();
+        assert_eq!(
+            enriched["nexusSummary"],
+            json!({"execution":"browser","forkTick":253,"lastTick":570,"deliveryCount":2})
+        );
+        assert_eq!(enriched["outcome"], "completed");
+        assert_eq!(enriched["detailsUnavailable"], false);
+        assert!(enriched.get("nexusRelation").is_none());
+        assert!(!enriched.to_string().contains(&parent.artifact.to_string()));
+    }
+
+    #[test]
+    fn recent_nexus_summary_keeps_zero_values_and_omits_unknown_or_invalid_facts() {
+        let mut document = json!({
+            "backend":"nexus","execution":"background",
+            "forkOrigin":{"parentTask":veoveo_types::TaskId::new(),
+                "point":format!("run-{}:0", "10".repeat(16)),"tick":0},
+            "physical":{"mission":{"lastTick":0,"deliveries":[]}}
+        });
+        let summary =
+            |document: &Value| serde_json::to_value(retained_nexus_summary(document)).unwrap();
+        assert_eq!(
+            summary(&document),
+            json!({"execution":"background","forkTick":0,"lastTick":0,"deliveryCount":0})
+        );
+        document["physical"] = Value::Null;
+        assert_eq!(
+            summary(&document),
+            json!({"execution":"background","forkTick":0})
+        );
+        document["execution"] = json!("worker");
+        document["forkOrigin"]["tick"] = json!(MAX_TICK + 1);
+        document["physical"]["mission"] = json!({"lastTick":MAX_TICK + 1,"deliveries":[]});
+        assert!(summary(&document).is_null());
+        document["forkOrigin"]["tick"] = json!(6);
+        document["physical"]["mission"] = json!({"lastTick":5,"deliveries":[
+            {"entity":"rover-east","event":"delivery/rover-east","tick":4},
+            {"entity":"rover-east","event":"delivery/rover-east","tick":5}
+        ]});
+        assert_eq!(summary(&document), json!({"lastTick":5}));
+        document["backend"] = json!("legacy");
+        assert!(summary(&document).is_null());
     }
 
     #[tokio::test]
