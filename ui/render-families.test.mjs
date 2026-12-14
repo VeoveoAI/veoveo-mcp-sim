@@ -2065,8 +2065,11 @@ test('a direct report or native Product result uses a fresh authorized report UR
 });
 
 const checkedProjectVehicles={scenarioSha256:'cd'.repeat(32),vehicles:[{
- entity:'warehouse-rover',model:{descriptor:{name:'Pinned ground rover',properties:[{key:'traction',name:'Traction',unit:'N'}]}},
- effectiveProperties:[{key:'traction',value:48}]
+ entity:'warehouse-rover',model:{descriptor:{name:'Pinned ground rover',properties:[
+  {key:'traction',name:'Traction',unit:'N'},{key:'drive_scale',name:'Drive scale',unit:'1'},
+  {key:'steering_gain',name:'Steering gain',unit:'1/s'},
+ ]}},
+ effectiveProperties:[{key:'traction',value:48},{key:'drive_scale',value:1},{key:'steering_gain',value:2.7}]
 }]};
 
 test('the form-free marked-project App inspects and runs the exact pinned URL only on demand', async () => {
@@ -2085,7 +2088,8 @@ test('the form-free marked-project App inspects and runs the exact pinned URL on
  await button('Inspect vehicles').onclick();await settle();
  assert.deepEqual(JSON.parse(JSON.stringify(app.projectCalls.at(-1))),{name:'list_scenario_vehicles',args:{scenarioUrl:url}});
  assert.match(panel.textContent,/warehouse-rover · Pinned ground rover/);
- assert.match(panel.textContent,/Traction48 N/);
+ assert.deepEqual(panel.querySelector('dl').children.map(element=>element.textContent),
+  ['Traction','48 N','Drive scale','1','Steering gain','2.7 1/s']);
  app.ids.get('nexus-url').focus=()=>{};
  button('Use this pinned scenario with Nexus').onclick();
  assert.equal(app.ids.get('nexus-url').value,url);
@@ -2353,7 +2357,8 @@ test('bookmark inspection reads just the current URL and clears earlier results 
   {name:'list_scenario_vehicles',args:{scenarioUrl:bookmarkUrl}});
  app.releaseScenarioReads();await first;
  assert.match(panel.textContent,/warehouse-rover · Pinned ground rover/);
- assert.match(panel.textContent,/Traction48 N/);
+ assert.deepEqual(panel.querySelector('dl').children.map(element=>element.textContent),
+  ['Traction','48 N','Drive scale','1','Steering gain','2.7 1/s']);
  const late=vehicleButton(app).onclick();await settle();
  field.value=next;field.emit('input');
  assert.match(panel.textContent,/new-course\.rhai/);

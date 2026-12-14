@@ -1285,7 +1285,8 @@ function showScenarioVehicles(details,data){
     if(typeof property?.key!=='string'||!Number.isFinite(property.value))throw Error('Invalid effective property');
     const definition=descriptor.properties?.find(entry=>entry.key===property.key);
     const unit=definition?.unit;
-    properties.append(node('dt',definition?.name??property.key),node('dd',String(property.value)+(unit?' '+unit:'')));
+    const suffix=unit&&unit!=='1'?' '+unit:'';
+    properties.append(node('dt',definition?.name??property.key),node('dd',String(property.value)+suffix));
    }
    item.append(properties);
   }
