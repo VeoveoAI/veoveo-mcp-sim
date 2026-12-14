@@ -2546,7 +2546,8 @@ Malformed selected references or wrong types in displayed fields remain errors.
 The review consumes upstream Axionomy's `timelines` API, `TimelinesView` and
 unmodified `TimelineTree`. A timeline contains the browsable steps and branches;
 a point's history remains its immutable past. `inspect_timeline` keeps the existing
-report/trial/point selection and caller-authorized snapshot boundary. Its native
+report/trial/point selection and caller-authorized snapshot boundary. Typed and
+web clients omit `trial` and `point` when no explicit selection is supplied. Its native
 DTOs are projected directly, without another event or branch schema. Recorded
 exchange labels come from the native document, not inferred mission rate names.
 

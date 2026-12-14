@@ -295,7 +295,7 @@ pub struct InspectTimelineRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<String>,
     /// Optional native point within the authorized snapshot's actual Timeline tree.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<String>,
 }
 
@@ -603,6 +603,24 @@ mod tests {
             serde_json::to_value(page).unwrap()["nextCursor"],
             "next-page"
         );
+    }
+
+    #[test]
+    fn timeline_tool_arguments_omit_unselected_trial_and_point() {
+        use serde_json::{from_value, json, to_value};
+
+        let report = ArtifactId::new();
+        let trial = "trial-0000";
+        let point = "run-abcd0000000000000000000000000000:2";
+        for arguments in [
+            json!({"report": report}),
+            json!({"report": report, "trial": trial}),
+            json!({"report": report, "point": point}),
+            json!({"report": report, "trial": trial, "point": point}),
+        ] {
+            let request: InspectTimelineRequest = from_value(arguments.clone()).unwrap();
+            assert_eq!(to_value(request).unwrap(), arguments);
+        }
     }
 
     #[test]
