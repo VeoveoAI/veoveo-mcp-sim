@@ -60,10 +60,12 @@ function observerPage(t, responses) {
   };
   const calls = [];
   const cameraCommands = [];
+  const playbackCommands = [];
+  const visits = [];
   let refused = false;
   let status;
   const environment = {
-    location: {href},
+    location: {href, origin: new URL(href).origin, assign: url => visits.push(url)},
     navigator: {gpu: {}},
     document: {getElementById: element, createElement: newNode, addEventListener() {}},
     window: {
@@ -99,11 +101,12 @@ function observerPage(t, responses) {
     replay_inspection_parts: () => '[]',
     replay_focus_vehicle: entity => cameraCommands.push(['focus', entity]),
     replay_reset_camera: () => cameraCommands.push(['reset']),
+    replay_control: (action, value) => playbackCommands.push([action, value]),
   };
   return {element, open: () => openObserver(async () => wasm),
     panel: (live, observer) => replayPanel(wasm, live, observer),
     render: next => { status = next; frame.shift()?.(); },
-    cameraCommands, focusButtons: () => created.filter(node => node.className === 'vehicle-focus'),
+    cameraCommands, playbackCommands, visits, focusButtons: () => created.filter(node => node.className === 'vehicle-focus'),
     draw: () => frame.shift()?.(), calls: () => {
       assert.ok(calls.every(([url, redirect]) => url === href + '/observations' && redirect === 'manual'));
       return calls.length;
@@ -191,6 +194,42 @@ for (const [mode, live, observer] of [
     assert.equal(east.disabled, true);
   });
 }
+
+test('an executor delivery either seeks the exact recent sample or opens its retained tick', t => {
+  const page = observerPage(t, []);
+  const report = '00000000-0000-0000-0000-000000000002';
+  const panel = page.panel(true, false);
+  const status = {
+    tick: 480, firstTick: 300, lastTick: 480, playing: true, stopped: false,
+    vehicles: [{entity:'rover-east',deliveryTick:351}, {entity:'rover-west',deliveryTick:420}],
+  };
+  page.render(status);
+  const [east,west] = page.element('deliveries').children;
+  east.click();
+  assert.deepEqual(page.playbackCommands, [['seek-exact',351]]);
+  assert.match(page.element('playback-help').textContent, /holds or follows live/);
+  page.render({...status, firstTick:361});
+  assert.equal(east.disabled, true);
+  assert.equal(page.element('delivery-window-note').hidden, false);
+  east.click();
+  assert.deepEqual(page.playbackCommands, [['seek-exact',351]]);
+  assert.deepEqual(page.visits, []);
+
+  panel.finishExecution();
+  assert.equal(page.element('play').hidden, true);
+  assert.match(page.element('playback-help').textContent, /Final observation window/);
+  assert.equal(east.disabled, true);
+  page.element('play').click();
+  assert.deepEqual(page.playbackCommands, [['seek-exact',351]]);
+  panel.finishExecution(report);
+  assert.equal(page.element('delivery-window-note').hidden, true);
+  assert.equal(east.textContent, 'Replay rover-east · tick 351');
+  assert.equal(east.disabled, false);
+  east.click();
+  west.click();
+  assert.deepEqual(page.visits, [`https://sim.example/review/${report}/3d?tick=351`]);
+  assert.deepEqual(page.playbackCommands, [['seek-exact',351],['seek-exact',420]]);
+});
 
 test('recording and Wasm load together and the remaining stage stays actionable after a long wait', async () => {
   for (const first of ['recording', 'bundle']) {
@@ -360,6 +399,7 @@ function executorPage(t) {
   let socket, renderFailure;
   let taskStatus = {};
   let now = 0, statusReads = 0, refuseAfter = Infinity;
+  const delayedStatus = new Map();
   class Connection {
     static OPEN = 1;
     readyState = 1;
@@ -384,10 +424,12 @@ function executorPage(t) {
     fetch: async url => {
       assert.equal(url, `/execute/${run}/status`);
       if (++statusReads > refuseAfter) return {ok: false, status: 403};
-      return {ok: true, json: async () => ({
+      const value = {
         run, execution: 'browser', terminal: false,
         attachment: taskStatus.terminal ? null : 'waiting', ...taskStatus,
-      })};
+      };
+      await delayedStatus.get(statusReads);
+      return {ok: true, json: async () => value};
     },
   };
   for (const [key, value] of Object.entries(environment)) {
@@ -420,6 +462,11 @@ function executorPage(t) {
     finishWorld: value => finishWorld(value),
     finishStep: value => finishStep(value),
     setTaskStatus: value => { taskStatus = value; },
+    delayStatusRead: count => {
+      let release;
+      delayedStatus.set(count,new Promise(resolve => { release = resolve; }));
+      return release;
+    },
     setNoWebGpu: () => { delete environment.navigator.gpu; },
     refuseStatusAfter: count => { refuseAfter = count; },
     statusReads: () => statusReads,
@@ -455,6 +502,9 @@ test('an already failed Task keeps its report link without asking the user to ke
   assert.equal(app.pendingTimers(), 0);
   assert.equal(app.status(), 'Simulation failed. Report retained.');
   assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
+  assert.equal(app.nodes('execution-task').textContent, 'Open Task');
+  assert.equal(app.nodes('execution-replay-3d').hidden, true);
+  assert.equal(app.nodes('execution-replay-earth').hidden, true);
 });
 
 test('absent WebGPU skips Wasm and reports a device failure to exactly one waiting Task', async t => {
@@ -823,4 +873,61 @@ test('a failure while closing the Wasm world uses the existing execution failure
   assert.deepEqual(app.methods, ['device', 'measure', 'executionFailed']);
   assert.equal(app.keepOpen(), false);
   assert.match(app.status(), /could not complete this physics step/);
+});
+
+for (const [label, recording, geographic, expected] of [
+  ['geographic recording', '00000000-0000-0000-0000-000000000003', true, [true,true]],
+  ['local recording', '00000000-0000-0000-0000-000000000003', false, [true,false]],
+  ['refused recording', null, true, [false,false]],
+  ['invalid recording value', ['00000000-0000-0000-0000-000000000003'], true, [false,false]],
+]) {
+  test('reopening a stopped executor offers only its authorized replay actions: '+label, async t => {
+    const app = executorPage(t);
+    app.setTaskStatus({terminal:true,state:'succeeded',retainedReport:app.report,
+      poseRecording:recording,recordingGeographic:geographic});
+    await openExecution(app.run, async () => assert.fail('a terminal Task cannot load another world'));
+    assert.equal(app.socket(), undefined);
+    assert.equal(app.statusReads(), 1);
+    assert.equal(app.nodes('execution-task').textContent, 'Open Task');
+    assert.equal(app.nodes('execution-report').hidden, false);
+    const local=app.nodes('execution-replay-3d'),earth=app.nodes('execution-replay-earth');
+    assert.deepEqual([!local.hidden,!earth.hidden],expected);
+    if(expected[0])assert.equal(local.href,`https://sim.example/review/${app.report}/3d?tick=0`);
+    if(expected[1])assert.equal(earth.href,`https://hub.example/apps/earth/globe?recording=${recording}&tick=0`);
+  });
+}
+
+test('the executor withholds replay when no current retained report is readable', async t => {
+  const app = executorPage(t);
+  app.setTaskStatus({terminal:true,state:'failed',poseRecording:'00000000-0000-0000-0000-000000000003',
+    recordingGeographic:true});
+  await openExecution(app.run, async () => assert.fail('a terminal Task cannot load another world'));
+  assert.equal(app.nodes('execution-report').hidden, true);
+  assert.equal(app.nodes('execution-replay-3d').hidden, true);
+  assert.equal(app.nodes('execution-replay-earth').hidden, true);
+  assert.match(app.status(), /No readable retained report is available/);
+});
+
+test('a late executor status read cannot replace the newer retained admission result', async t => {
+  const app = executorPage(t);
+  await openExecution(app.run, async () => app.device);
+  app.socket().onopen();
+  app.setTaskStatus({terminal:true,state:'succeeded',retainedReport:app.report,
+    poseRecording:'00000000-0000-0000-0000-000000000003',recordingGeographic:true});
+  const release=app.delayStatusRead(3);
+  const world=app.event({type:'open',run:app.run,vehicles:[]});
+  app.finishWorld(measurement(0));
+  await world;
+  assert.equal(app.statusReads(), 3);
+  assert.equal(app.nodes('execution-replay-3d').hidden,true);
+  app.setTaskStatus({terminal:true,state:'succeeded',retainedReport:app.report,poseRecording:null});
+  await app.event({type:'retaining',controls:[]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(app.statusReads(), 4);
+  assert.equal(app.nodes('execution-task').textContent,'Open Task');
+  assert.equal(app.nodes('execution-report').hidden,false);
+  release();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(app.nodes('execution-replay-3d').hidden,true);
+  assert.equal(app.nodes('execution-replay-earth').hidden,true);
 });

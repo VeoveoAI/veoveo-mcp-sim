@@ -19,6 +19,12 @@ export function recordingRequest(page) {
   return { recording, tick };
 }
 
+function executorReplayUrl(report, tick) {
+  const url = new URL(`/review/${report}/3d`, location.origin);
+  url.searchParams.set('tick', tick);
+  return url.href;
+}
+
 function listen(canvas, wasm, seek, play, control) {
   play.addEventListener('click', () => control('toggle'));
   seek.addEventListener('input', () => control('seek', seek.valueAsNumber));
@@ -151,22 +157,50 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
   const vehicles = document.getElementById('vehicles');
   const appearance = document.getElementById('vehicle-appearance');
   const controls = ['camera', 'camera-help', 'vehicles', 'transport'].map(id => document.getElementById(id));
+  const executor = live && !observer;
+  const windowNote = document.getElementById('delivery-window-note');
+  const help = document.getElementById('playback-help');
   let ready = false;
   let stopped = false;
+  let executionEnded = false;
+  let retainedReport, status;
   const inspection = live ? null : vehicleInspection(wasm, document);
   const control = (action, value = 0) => {
+    if (executor && (stopped || (action === 'toggle' && (executionEnded || status?.stopped)))) return;
     inspection?.invalidate();
     wasm.replay_control(action, value);
   };
   listen(canvas, wasm, seek, play, control);
   const rows = new Map();
+  const outsideWindow = tick => tick < status.firstTick || tick > status.lastTick;
+  function syncExecutorControls() {
+    if (!executor || !status) return;
+    const ended = executionEnded || status.stopped || stopped;
+    play.hidden = ended;
+    const guidance = ended
+      ? 'Final observation window. Left and right step a tick within it. Home and End jump to either end.'
+      : 'Space holds or follows live. Left and right step within the recent observation window.';
+    if (guidance !== help.textContent) help.textContent = guidance;
+    let hiddenDelivery = false;
+    for (const { entity, deliveryTick } of status.vehicles) {
+      const jump = rows.get(entity).jump;
+      if (!jump) continue;
+      const outside = outsideWindow(deliveryTick);
+      const canReplay = outside && retainedReport;
+      const label = `${canReplay ? 'Replay ' : ''}${entity} · tick ${deliveryTick}`;
+      if (jump.textContent !== label) jump.textContent = label;
+      jump.disabled = !canReplay && (outside || stopped);
+      hiddenDelivery ||= outside && !canReplay;
+    }
+    windowNote.hidden = !hiddenDelivery;
+  }
   const renderUi = () => {
     if (stopped) return;
     const failure = renderFailed ? wasm.replay_render_failure() : null;
     if (failure) return renderFailed(failure);
     const current = wasm.replay_status();
     if (current) {
-      const status = JSON.parse(current);
+      status = JSON.parse(current);
       if (!ready) {
         ready = true;
         message.hidden = true;
@@ -213,7 +247,15 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
           row.jump = document.createElement('button');
           row.jump.type = 'button';
           row.jump.textContent = `${vehicle.entity} · tick ${vehicle.deliveryTick}`;
-          row.jump.addEventListener('click', () => control('seek', vehicle.deliveryTick));
+          row.jump.addEventListener('click', () => {
+            if (!executor) {
+              control('seek', vehicle.deliveryTick);
+            } else if (outsideWindow(vehicle.deliveryTick)) {
+              if (retainedReport) location.assign(executorReplayUrl(retainedReport, vehicle.deliveryTick));
+            } else {
+              control('seek-exact', vehicle.deliveryTick);
+            }
+          });
           deliveries.append(row.jump);
         }
         const { value, jump, focus } = row;
@@ -224,6 +266,7 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
         const pressed = String(status.focusedVehicle === vehicle.entity);
         if (focus.getAttribute('aria-pressed') !== pressed) focus.setAttribute('aria-pressed', pressed);
       }
+      syncExecutorControls();
       inspection?.update(status);
     } else {
       inspection?.update();
@@ -233,8 +276,14 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
   window.requestAnimationFrame(renderUi);
   return {
     ready: () => ready,
+    finishExecution(report) {
+      executionEnded = true;
+      retainedReport = report;
+      syncExecutorControls();
+    },
     stop() {
       stopped = true;
+      syncExecutorControls();
       inspection?.stop();
       for (const { focus } of rows.values()) {
         focus.disabled = true;
@@ -501,6 +550,9 @@ export async function openExecution(run, loadViewer = viewer) {
   const state = document.getElementById('execution-status');
   const keepOpen = document.getElementById('execution-keep-open');
   const report = document.getElementById('execution-report');
+  const task = document.getElementById('execution-task');
+  const replay3d = document.getElementById('execution-replay-3d');
+  const replayEarth = document.getElementById('execution-replay-earth');
   const scene = document.querySelector('.scene');
   document.getElementById('execution').hidden = false;
   document.getElementById('replay-title').textContent = 'Browser simulation';
@@ -511,10 +563,12 @@ export async function openExecution(run, loadViewer = viewer) {
   let handshakeSent = false, active = false, processing = false, advancing = false, retaining = false;
   let failed = false, leaving = false, terminal = false;
   let retentionControls, latestStep = 0;
+  let statusRead = 0;
   const queue = [];
   const statusError = 'The browser Task could not be checked. Open the Task to check access.';
   const attachError = 'This page could not attach to the browser Task. Open the Task for its outcome.';
   const readStatus = async () => {
+    const read = ++statusRead;
     const response = await fetch(path + '/status', {
       credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
     });
@@ -522,6 +576,7 @@ export async function openExecution(run, loadViewer = viewer) {
     const value = await response.json();
     if (value.run !== run || value.execution !== 'browser' || typeof value.terminal !== 'boolean' ||
         ![null, 'waiting', 'claimed'].includes(value.attachment)) throw new Error('The browser Task changed.');
+    if (read !== statusRead || leaving) return value;
     if (/^[a-f0-9]{64}$/.test(value.compatibilityId ?? '')) {
       document.getElementById('execution-compatibility').textContent = 'Device compatibility ' + value.compatibilityId;
     }
@@ -529,12 +584,15 @@ export async function openExecution(run, loadViewer = viewer) {
       terminal = true;
       queue.length = 0;
       keepOpen.hidden = true;
+      task.textContent = 'Open Task';
       const diagnostic = value.state === 'failed' && value.forkFailure === 'incompatibleContinuation'
         ? 'This fork needs the parent run’s simulator build and GPU profile. Open the parent run and choose Run again to start at tick zero.'
         : browserFailureText(value.browserFailure);
       const outcome = value.state === 'succeeded' ? 'Simulation complete.'
         : value.state === 'failed' ? 'Simulation failed.' : 'Simulation stopped.';
-      if (uuid.test(value.retainedReport ?? '')) {
+      const hasReport = typeof value.retainedReport === 'string' && uuid.test(value.retainedReport);
+      const hasRecording = hasReport && typeof value.poseRecording === 'string' && uuid.test(value.poseRecording);
+      if (hasReport) {
         const link = new URL(report.dataset.app);
         link.searchParams.set('view', 'runs');
         link.searchParams.set('report', value.retainedReport);
@@ -542,6 +600,17 @@ export async function openExecution(run, loadViewer = viewer) {
         report.hidden = false;
         state.textContent = diagnostic ?? `${outcome} Report retained.`;
       } else state.textContent = diagnostic ?? `${outcome} No readable retained report is available.`;
+      if (hasRecording) {
+        replay3d.href = executorReplayUrl(value.retainedReport, 0);
+        replay3d.hidden = false;
+        if (value.recordingGeographic === true) {
+          const url = new URL('/apps/earth/globe', report.dataset.app);
+          url.search = new URLSearchParams({recording: value.poseRecording, tick: '0'});
+          replayEarth.href = url.href;
+          replayEarth.hidden = false;
+        }
+      }
+      panel?.finishExecution(hasRecording ? value.retainedReport : undefined);
     }
     return value;
   };
@@ -578,6 +647,7 @@ export async function openExecution(run, loadViewer = viewer) {
     failed = true;
     queue.length = 0;
     keepOpen.hidden = true;
+    task.textContent = 'Open Task';
     state.textContent = text;
     panel?.stop();
     if (signal && socket?.readyState === WebSocket.OPEN) {
@@ -726,6 +796,8 @@ export async function openExecution(run, loadViewer = viewer) {
           retentionControls = next.controls;
           retaining = true;
           keepOpen.hidden = true;
+          task.textContent = 'Open Task';
+          panel?.finishExecution();
           state.textContent = 'Physics finished. Retaining the report…';
           finish();
         } else throw new Error();

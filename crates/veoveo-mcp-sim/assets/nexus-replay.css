@@ -220,6 +220,9 @@ h1 {
   align-items: center;
   gap: .85rem;
 }
+.clock:has(#play[hidden]) {
+  grid-template-columns: auto 1fr;
+}
 .clock output {
   font-variant-numeric: tabular-nums;
   font-size: .9rem;

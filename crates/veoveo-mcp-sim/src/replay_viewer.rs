@@ -85,6 +85,7 @@ impl Plugin for ReplayScene {
 pub enum PlaybackControl {
     Toggle,
     Seek(u32),
+    SeekExact(u32),
     Step(i32),
     Second(i32),
     First,
@@ -220,6 +221,8 @@ impl Display {
                         return;
                     }
                     Seek(target) => target,
+                    SeekExact(target) if target <= last => target,
+                    SeekExact(_) => return,
                     Step(delta) => tick.saturating_add_signed(delta),
                     Second(delta) => tick.saturating_add_signed(
                         delta.saturating_mul(replay.ticks_per_second as i32),
@@ -250,6 +253,16 @@ impl Display {
                         return;
                     }
                     Seek(target) => target,
+                    SeekExact(target) => {
+                        if window
+                            .frames
+                            .binary_search_by_key(&target, |frame| frame.tick)
+                            .is_err()
+                        {
+                            return;
+                        }
+                        target
+                    }
                     Step(delta) => tick.saturating_add_signed(delta),
                     Second(delta) => tick.saturating_add_signed(
                         delta.saturating_mul(window.ticks_per_second as i32),
@@ -1169,7 +1182,10 @@ mod tests {
                 .x,
             1.
         );
-        display.control(PlaybackControl::Seek(2));
+        display.control(PlaybackControl::SeekExact(2));
+        assert_eq!(display.frame(), replay.frame(2));
+        // A delivery click can reach Bevy after the rolling window has moved.
+        display.control(PlaybackControl::SeekExact(0));
         assert_eq!(display.frame(), replay.frame(2));
         let mut camera = ReplayCamera::default();
         camera.toggle_focus(&display, "cart".into());

@@ -243,6 +243,7 @@ mod browser {
         let control = match action {
             "toggle" => PlaybackControl::Toggle,
             "seek" => PlaybackControl::Seek(value),
+            "seek-exact" => PlaybackControl::SeekExact(value),
             "previous" => PlaybackControl::Step(-1),
             "next" => PlaybackControl::Step(1),
             "previous-second" => PlaybackControl::Second(-1),

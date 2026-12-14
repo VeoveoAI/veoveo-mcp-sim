@@ -163,6 +163,25 @@ initial evidence from later measurements and preserves the existing deadlines,
 sample checks and caller authorization. Peer error text and device details are
 absent from these diagnostics.
 
+The stopped executor offers **Replay in 3D** from tick zero when its existing
+authorized terminal status identifies a readable report and recording member.
+The status uses the inspected report's admitted recording. It offers **Replay
+in Earth** when the same bounded header check as `inspect_run` verifies a
+geographic anchor. Sim replay opens on the same App origin. Earth opens through
+the canonical App entry on the configured Hub. Both destinations independently
+check current access and the recording. The retained report link still opens
+the Timeline, and the Task link drops its live-controls label when execution
+stops. Opening an already terminal executor shows these actions without
+loading a world or attaching a socket.
+
+The executor's canvas still holds its recent observation window. Its controls
+describe live hold and follow while running, and stepping within the last
+window when stopped. A delivery cue outside that window is disabled with an
+explanation until an admitted recording is available, then opens Sim replay at
+the actual delivery tick. A cue inside the window uses an exact seek so an
+expiry between clicking and rendering cannot select a different sample. The
+independent live observer keeps its own controls and authorization.
+
 When WebGPU is absent or Bevy cannot supply a compatible device, the page
 shows the device problem and stops requesting that the tab stay open. For a
 waiting browser Task it uses the same authorized attachment to send the

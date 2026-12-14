@@ -19,6 +19,8 @@
       <p>Browser-supplied physics measurements. Sim records the native receipts.</p>
       <details><summary>Execution details</summary><p id="execution-compatibility"></p></details>
       <p id="execution-status" role="status"></p>
+      <a id="execution-replay-3d" hidden>Replay in 3D</a>
+      <a id="execution-replay-earth" hidden>Replay in Earth</a>
       <a href="__TASK_URL__" id="execution-task" target="_blank" rel="noopener">Open Task and live controls</a>
       <a href="__APP_URL__" id="execution-report" data-app="__APP_URL__" hidden>Open retained report</a>
     </section>
@@ -49,6 +51,7 @@
       <dl id="vehicles" class="vehicles" aria-label="Vehicles and delivery status" hidden></dl>
       <p id="vehicle-appearance" class="shortcuts" role="status" hidden></p>
       <div id="deliveries" class="deliveries" aria-label="Delivery ticks"></div>
+      <p id="delivery-window-note" class="shortcuts" hidden>Earlier deliveries are outside this observation window.</p>
       <details id="vehicle-inspection" hidden>
         <summary>Inspect vehicle</summary>
         <label for="inspection-link">Vehicle link</label>
@@ -62,7 +65,7 @@
           <div><dt>Lowest visual point above ground</dt><dd id="inspection-visual"></dd></div>
         </dl>
       </details>
-      <p class="shortcuts">Space plays or pauses. Left and right step a tick. Home and End jump to either end.</p>
+      <p id="playback-help" class="shortcuts">Space plays or pauses. Left and right step a tick. Home and End jump to either end.</p>
     </section>
   </main>
 </body>

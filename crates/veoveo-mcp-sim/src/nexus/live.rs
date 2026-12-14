@@ -481,6 +481,7 @@ impl LiveRoutes {
         let run = task.task_id;
         let mut compatibility = self.runs.compatibility(run);
         let mut report = None;
+        let mut replay = None;
         let mut fork_failure = None;
         let mut failure = task
             .error
@@ -490,8 +491,9 @@ impl LiveRoutes {
             .and_then(|diagnostic| {
                 serde_json::from_value::<super::browser::Failure>(diagnostic.clone()).ok()
             });
-        if let Some(candidate) = retained_report(task)
-            && let Some(readable) = readable_report(candidate, run, artifacts).await
+        if task.is_terminal()
+            && let Some(candidate) = retained_report(task)
+            && let Some(mut readable) = readable_report(candidate, run, artifacts).await
         {
             compatibility = serde_json::from_value(
                 readable.document["executables"]["nexusContinuation"].clone(),
@@ -499,11 +501,16 @@ impl LiveRoutes {
             .ok();
             failure = serde_json::from_value(readable.document["browserFailure"].clone()).ok();
             fork_failure = retained_fork_failure(task.status, &readable.document);
-            report = Some(candidate);
+            readable.recording_geographic =
+                super::recording_geography::authorized(&readable, artifacts).await;
+            replay = browser_replay(&readable);
+            report = Some(readable.report);
         }
         serde_json::json!({"run":run,"execution":"browser","terminal":task.is_terminal(),
             "attachment":self.runs.browser_attachment(run, task.status),
             "retainedReport":report,"compatibilityId":compatibility,
+            "poseRecording":replay.map(|(recording, _)| recording),
+            "recordingGeographic":replay.is_some_and(|(_, geographic)| geographic),
             "state":task.status,"browserFailure":failure,"forkFailure":fork_failure})
     }
 
@@ -918,6 +925,10 @@ async fn readable_report(
         .then_some(report)
 }
 
+fn browser_replay(report: &crate::api::RunInspection) -> Option<(ArtifactId, bool)> {
+    Some((report.pose_recording?, report.recording_geographic))
+}
+
 fn retained_fork_failure(status: TaskStatus, document: &serde_json::Value) -> Option<ForkFailure> {
     if status != TaskStatus::Failed || !document["physical"].is_null() {
         return None;
@@ -990,6 +1001,28 @@ impl ResourceSubscriptions for LiveRoutes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_browser_replay_uses_only_the_admitted_recording() {
+        let recording = ArtifactId::new();
+        let mut report = crate::api::RunInspection {
+            report: ArtifactId::new(),
+            name: "fixture".into(),
+            created_at: String::new(),
+            sha256: crate::admission::digest(b"retained report"),
+            document: serde_json::json!({"outputs":{"recording":{"artifact":recording}}}),
+            replay_arguments: None,
+            pose_recording: None,
+            recording_geographic: true,
+            review_uri: None,
+        };
+        assert_eq!(browser_replay(&report), None);
+        report.pose_recording = Some(recording);
+        report.recording_geographic = false;
+        assert_eq!(browser_replay(&report), Some((recording, false)));
+        report.recording_geographic = true;
+        assert_eq!(browser_replay(&report), Some((recording, true)));
+    }
 
     #[test]
     fn background_queue_and_terminal_failure_have_distinct_status_boundaries() {
