@@ -1,4 +1,5 @@
 """Assemble authentic Clearpath meshes in the axes of each measured URDF link."""
+from array import array
 import math
 from pathlib import Path
 import sys
@@ -145,29 +146,92 @@ if not (0.9 < body_size[0] < 1.25 and 0.5 < body_size[1] < 0.9 and 0.45 < body_s
     raise ValueError(f"Husky body orientation or scale disagrees with the source: {body_size}")
 export("body.glb", body)
 
+# The flank texture gives the authored example subtle molded rings. It varies
+# the rubber's base color only and has no light, shadow, lettering or logos.
+FLANK_IMAGE_SIZE = 512
+FLANK_UV_SPAN_M = 0.360
+FLANK_RIBS_M = (0.105, 0.110, 0.115, 0.152, 0.157, 0.162)
+FLANK_SRGB = (54, 58, 61)
+FLANK_UV = "Wheel flank"
+
+
+def wheel_flank_image():
+    image = bpy.data.images.new("Husky rubber flank rings", width=FLANK_IMAGE_SIZE,
+                                height=FLANK_IMAGE_SIZE, alpha=False, float_buffer=False)
+    image.colorspace_settings.name = "sRGB"
+    image.file_format = "PNG"
+    pixels = array("f")
+    for row in range(FLANK_IMAGE_SIZE):
+        z = ((row + 0.5) / FLANK_IMAGE_SIZE - 0.5) * FLANK_UV_SPAN_M
+        for column in range(FLANK_IMAGE_SIZE):
+            x = ((column + 0.5) / FLANK_IMAGE_SIZE - 0.5) * FLANK_UV_SPAN_M
+            radius = math.hypot(x, z)
+            distance = min(abs(radius - rib) for rib in FLANK_RIBS_M)
+            rib = 0.5 + 0.5 * math.cos(math.pi * min(distance / 0.0016, 1.0))
+            pixels.extend((channel + 5 * rib) / 255 for channel in FLANK_SRGB)
+            pixels.append(1.0)
+    image.pixels.foreach_set(pixels)
+    image.update()
+    image.pack()
+    return image
+
+
 rubber = material("Tread rubber", (0.029, 0.036, 0.043), 0.0, 0.88)
-sidewall = material("Sidewall rubber", (0.046, 0.055, 0.063), 0.0, 0.74)
+sidewall = material("Sidewall rubber", (1.0, 1.0, 1.0), 0.0, 0.86)
+inner_rubber = material("Shoulder and inner rubber", (0.046, 0.055, 0.063), 0.0, 0.74)
 hub = material("Brushed hub", (0.24, 0.27, 0.3), 0.62, 0.44)
+flank_texture = sidewall.node_tree.nodes.new("ShaderNodeTexImage")
+flank_texture.image = wheel_flank_image()
+flank_texture.interpolation = "Linear"
+flank_texture.extension = "EXTEND"
+flank_uv = sidewall.node_tree.nodes.new("ShaderNodeUVMap")
+flank_uv.uv_map = FLANK_UV
+sidewall.node_tree.links.new(flank_uv.outputs["UV"], flank_texture.inputs["Vector"])
+flank_shader = next(node for node in sidewall.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+sidewall.node_tree.links.new(flank_texture.outputs["Color"], flank_shader.inputs["Base Color"])
+
 wheel = geometry(intermediate / "wheel.glb")
 wheel_size = aabb(wheel)
 if not (0.30 < wheel_size[0] < 0.37 and 0.10 < wheel_size[1] < 0.15 and 0.30 < wheel_size[2] < 0.37):
     raise ValueError(f"Husky wheel orientation or scale disagrees with the source: {wheel_size}")
-counts = [0, 0, 0]
+axle_limits = [
+    extreme(vertex.co.y for part in wheel for vertex in part.data.vertices)
+    for extreme in (min, max)
+]
+flank_faces = [0, 0]
+counts = [0, 0, 0, 0]
 for part in wheel:
-    for coating in (rubber, sidewall, hub):
+    for coating in (rubber, sidewall, hub, inner_rubber):
         part.data.materials.append(coating)
+    # The local axle is Y. One continuous XZ projection maps both faces,
+    # so splitting GLB primitives does not split the sidewall texture.
+    uv = part.data.uv_layers.get(FLANK_UV) or part.data.uv_layers.new(name=FLANK_UV)
+    part.data.uv_layers.active = uv
+    for loop in part.data.loops:
+        x, _, z = part.data.vertices[loop.vertex_index].co
+        uv.data[loop.index].uv = (0.5 + x / FLANK_UV_SPAN_M, 0.5 + z / FLANK_UV_SPAN_M)
     for face in part.data.polygons:
-        # Keep the exact authored tread and shape. Distinguish wheel regions by
-        # measured radius around the manufacturer's lateral Y axle.
         x, y, z = face.center
-        radius = math.hypot(x, z)
-        index = 0 if radius >= 0.143 else 1 if radius >= 0.097 else 2
-        if index >= 2 and abs(y) < 0.012:
+        side = int(y > 0)
+        # Classify each axial flank by its measured outer plane and face normal.
+        # A wide fan triangle still belongs to the flank when it spans the rim
+        # radius threshold. The hub and tread around the flank keep their roles.
+        axial_flank = (
+            abs(face.normal.y) >= math.cos(math.radians(5))
+            and abs(y - axle_limits[side]) <= 0.00035
+            and any(math.hypot(part.data.vertices[v].co.x, part.data.vertices[v].co.z) >= 0.097
+                    for v in face.vertices)
+        )
+        if axial_flank:
             index = 1
+            flank_faces[side] += 1
+        else:
+            radius = math.hypot(x, z)
+            index = 0 if radius >= 0.143 else 3 if radius >= 0.097 or abs(y) < 0.012 else 2
         face.material_index = index
         counts[index] += 1
-if not all(counts):
-    raise ValueError(f"Husky wheel regions are not separately represented: {counts}")
+if not all(counts[:3]) or not all(flank_faces):
+    raise ValueError(f"Husky wheel regions are not separately represented: {counts}, flank faces: {flank_faces}")
 export("wheel.glb", wheel)
 print({"bodySizeM": body_size, "hokuyoMount": mount_check,
        "wheelSizeM": wheel_size, "wheelFaceMaterials": counts})

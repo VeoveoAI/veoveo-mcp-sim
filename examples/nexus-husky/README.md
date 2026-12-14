@@ -34,7 +34,12 @@ chassis and wheel colliders and sets its own bounded motor speed and effort.
 The chassis visual combines the manufacturer's chassis, deck, bumpers,
 side rail, sensor arch and Hokuyo meshes. The separate wheel mesh retains
 the manufacturer's tread and hub geometry. The conversion assigns material
-regions and preserves the meshes' metre-scale link-local positions. The
+regions and preserves the meshes' metre-scale link-local positions. It
+uses the measured axle planes and actual face normals to shade each rubber
+sidewall continuously, with a distinct tread and metal hub. Both flank
+planes share a local XZ projection and an embedded matte rubber texture
+with subtle concentric rings. The texture is an authored example finish
+and does not represent the manufacturer's markings or change the wheel shape. The
 optional 300 mm arch and front Hokuyo use separate mounts on the standard
 top plate. Conversion checks that the Hokuyo bracket meets the plate at
 its actual footprint.
