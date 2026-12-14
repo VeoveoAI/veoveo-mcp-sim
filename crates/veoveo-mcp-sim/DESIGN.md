@@ -129,9 +129,12 @@ a stepped fork's signed parent continuation ID as soon as it has the actual
 build and device profile. The check precedes physical world initialization,
 the browser world message and the first measurement. A mismatch retains a
 closed `forkFailure: "incompatibleContinuation"` diagnostic in the failed
-Task and its report. Authorized status reads and viewers show that the user
-can open the parent and choose **Run again** to start at tick zero. A refused
-fork produces no child recording, sample or device detail. Device
+Task and its report. The retained refusal shows the selected parent tick
+when recorded and opens the readable parent at its valid native point.
+Without a usable point it opens the parent report directly. In Runs, a caller
+with run access can choose **Run again from tick zero** on the refusal. The
+new Task uses the parent's pinned inputs and the selected next-run location.
+A refused fork produces no child recording, sample or device detail. Device
 unavailability remains a separate failure.
 
 The signed executor status describes its attachment as waiting, claimed or
@@ -156,9 +159,12 @@ automatic renderer initializes its WebGPU resources on the browser event
 loop. Once plugins are ready, the executor finishes the App and checks
 Nexus compatibility against the existing render device and queue. It then
 starts the same App's window runner. Device admission can complete before
-the first window update or presentation. It shows advancement once it has
-measured a requested physics step. Keep-open guidance applies while the page
-can still execute physics. It disappears when execution fails, the Task is
+the first window update or presentation. The executor shows advancement once
+it has measured a requested physics step. A failed executor keeps the measured
+scene if it produced a physical sample. Before the first sample, failure hides
+the empty scene and its layout area while keeping status, Task and retained
+report actions available. Keep-open guidance applies while the page can still
+execute physics. It disappears when execution fails, the Task is
 terminal, or Sim takes over to retain the report. A failed attachment has a
 closed diagnostic in the Task failure. An execution failure reaching retention
 includes `browserFailure` in the report when the connection or physical

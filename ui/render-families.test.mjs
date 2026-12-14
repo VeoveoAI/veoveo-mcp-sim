@@ -3396,6 +3396,85 @@ test('a retained unavailable background run can rerun pinned inputs in a capable
  }
 });
 
+test('a retained incompatible fork navigates to the original point and can rerun the parent at the chosen location',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
+ const point='run-'+'a'.repeat(32)+':1';
+ const document={backend:'nexus',execution:'browser',forkFailure:'incompatibleContinuation',
+  physical:null,outputs:{},parentReport:{artifact:parent},forkOrigin:{point,tick:351}};
+ const label='Run again from tick zero';
+ const launchArgs=app=>app.readRequests.filter(call=>call.name==='run').map(call=>JSON.parse(JSON.stringify(call.args)));
+ for(const placement of ['browser','background']){
+  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,failedProjection:document,
+   nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',holdLaunch:true,
+   liveFamily:{manualPoll:true,launchIds:['gtr_'+'A'.repeat(43)]}});
+  await settle();
+  const panel=app.ids.get('inspection');
+  const button=text=>panel.querySelectorAll('button').find(item=>item.textContent===text);
+  assert.match(panel.textContent,/Fork refused/);
+  assert.match(panel.textContent,/This fork needs the parent run’s simulator build and GPU profile/);
+  assert.match(panel.textContent,/Selected parent boundary · tick 351/);
+  assert.match(panel.textContent,/Uses the parent’s pinned inputs and the selected run location/);
+  assert.equal(app.calls.includes('inspect_timeline'),false);
+  assert.deepEqual(launchArgs(app),[]);
+  await button('Open parent run').onclick();
+  const link=new URL(app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url,'https://hub.example');
+  assert.equal(link.pathname,'/apps/sim/runs');
+  assert.deepEqual(Object.fromEntries(link.searchParams),{view:'runs',report:parent,point});
+  app.ids.get('nexus-execution').value=placement;
+  const recover=button(label).onclick;
+  const sent=recover();
+  await settle();
+  await recover();
+  const expected=placement==='browser'?{parentReport:parent,execution:'browser'}:{parentReport:parent};
+  assert.deepEqual(launchArgs(app),[expected]);
+  app.releaseLaunch();await sent;await settle();
+  await recover();
+  assert.deepEqual(launchArgs(app),[expected]);
+  assert.equal(app.ids.get('nexus-execution').value,placement);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+test('failed fork actions respect run permission and ignore stale or malformed selections',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
+ const other='019a5b30-0000-7000-8000-000000000003',point='run-'+'a'.repeat(32)+':1';
+ const document={backend:'nexus',execution:'browser',forkFailure:'incompatibleContinuation',
+  physical:null,outputs:{},parentReport:{artifact:parent},forkOrigin:{point,tick:351}};
+ const opts={ownOrigin:false,explicitReport:true,nexusReportId:report,failedProjection:document,
+  nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
+ const button=(app,text)=>app.ids.get('inspection').querySelectorAll('button').find(item=>item.textContent===text);
+ const label='Run again from tick zero';
+ const valid=fixture('motion',opts);await settle();
+ const stale=button(valid,label).onclick;
+ valid.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:other}});await settle();
+ assert.equal(valid.openedReports.at(-1),other);
+ await stale();
+ assert.equal(valid.calls.includes('run'),false);
+ valid.sendNotification('ui/resource-teardown',{});
+
+ for(const restrictions of [{nexusCanRun:false},{ownOrigin:true}]){
+  const app=fixture('motion',{...opts,...restrictions});await settle();
+  assert.ok(button(app,'Open parent run'));
+  assert.equal(button(app,label),undefined);
+  assert.equal(app.calls.includes('run'),false);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+ for(const artifact of [undefined,report,'invalid',[parent]]){
+  const app=fixture('motion',{...opts,failedProjection:{...document,parentReport:{artifact}}});await settle();
+  assert.equal(button(app,'Open parent run'),undefined);
+  assert.equal(button(app,label),undefined);
+  assert.equal(app.calls.includes('run'),false);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+ const fallback=fixture('motion',{...opts,failedProjection:{...document,forkOrigin:{point:'invalid',tick:-1}}});await settle();
+ await button(fallback,'Open parent run').onclick();
+ const link=new URL(fallback.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url,'https://hub.example');
+ assert.deepEqual(Object.fromEntries(link.searchParams),{view:'runs',report:parent});
+ assert.doesNotMatch(fallback.ids.get('inspection').textContent,/Selected parent boundary/);
+ assert.ok(button(fallback,label));
+ fallback.sendNotification('ui/resource-teardown',{});
+});
+
 test('the next launch placement stays separate from retained execution and replay',async()=>{
  const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
  const point='run-'+'a'.repeat(32)+':0';

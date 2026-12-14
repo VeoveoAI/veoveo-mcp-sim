@@ -632,10 +632,11 @@ export async function openExecution(run, loadViewer = viewer) {
     if (value.terminal) {
       terminal = true;
       queue.length = 0;
+      if (!active) scene.hidden = true;
       keepOpen.hidden = true;
       task.textContent = 'Open Task';
-      const diagnostic = value.state === 'failed' && value.forkFailure === 'incompatibleContinuation'
-        ? 'This fork needs the parent run’s simulator build and GPU profile. Open the parent run and choose Run again to start at tick zero.'
+      const incompatible = value.state === 'failed' && value.forkFailure === 'incompatibleContinuation';
+      const diagnostic = incompatible ? 'This fork needs the parent run’s simulator build and GPU profile.'
         : browserFailureText(value.browserFailure);
       const outcome = value.state === 'succeeded' ? 'Simulation complete.'
         : value.state === 'failed' ? 'Simulation failed.' : 'Simulation stopped.';
@@ -647,7 +648,8 @@ export async function openExecution(run, loadViewer = viewer) {
         link.searchParams.set('report', value.retainedReport);
         report.href = link.href;
         report.hidden = false;
-        state.textContent = diagnostic ?? `${outcome} Report retained.`;
+        state.textContent = incompatible ? diagnostic + ' Open the retained report for details.'
+          : diagnostic ?? `${outcome} Report retained.`;
       } else state.textContent = diagnostic ?? `${outcome} No readable retained report is available.`;
       if (hasRecording) {
         replay3d.href = retainedReplayUrl(value.retainedReport, 0);
@@ -712,6 +714,7 @@ export async function openExecution(run, loadViewer = viewer) {
     if (failed || (retaining && !failedRetention) || leaving || terminal) return;
     failed = true;
     queue.length = 0;
+    if (!active) scene.hidden = true;
     keepOpen.hidden = true;
     task.textContent = 'Open Task';
     state.textContent = text;

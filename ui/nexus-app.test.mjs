@@ -33,7 +33,7 @@ const run = { report, document: { backend: 'nexus', physical: { mission: facts }
 test('a typed incompatible fork shows the parent rerun path without a child Timeline', () => {
   const root = dashboard();
   const app = vm.createContext({
-    URL, URLSearchParams, node, ...timeline, fullReview: false, $: () => root,
+    URL, URLSearchParams, node, ...timeline, fullReview: false, nexusCanRun: false, $: () => root,
     human: value => value,
     link: (text, href) => ({ ...node('button', text), href }),
     runsWorkspaceUrl: (id, point) => `/report/${id}?point=${point ?? ''}`,
@@ -48,7 +48,7 @@ test('a typed incompatible fork shows the parent rerun path without a child Time
   };
   app.renderNexus(refusal);
   assert.ok(root.children.some(item => item.text === 'Fork refused'));
-  assert.ok(root.children.some(item => /choose Run again to start at tick zero/.test(item.text)));
+  assert.ok(root.children.some(item => item.text === 'This fork needs the parent run’s simulator build and GPU profile.'));
   assert.equal(root.children.find(item => item.text === 'Open parent run')?.href, `/report/${recording}?point=`);
   assert.ok(!root.children.some(item => ['Outcome unavailable', 'Timeline', 'Compare with parent'].includes(item.text)));
   assert.equal(app.nexusForkFailure({ message: 'peer-provided diagnostics' }), null);

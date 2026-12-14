@@ -56,6 +56,10 @@ main {
 main:has(#execution:not([hidden]),#observer:not([hidden])) {
   grid-template-rows: auto auto minmax(20rem,1fr) auto;
 }
+main:has(#execution:not([hidden])):has(.scene[hidden]) {
+  grid-template-rows: none;
+  align-content: start;
+}
 #execution p,#observer p {
   margin: .22rem 0;
   color: var(--quiet);

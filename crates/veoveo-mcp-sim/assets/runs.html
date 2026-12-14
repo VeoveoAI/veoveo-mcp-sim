@@ -1194,7 +1194,7 @@ function nexusFacts(value){
 }
 function nexusForkFailure(value){
  return value==='incompatibleContinuation'
-  ?'This fork needs the parent run’s simulator build and GPU profile. Open the parent run and choose Run again to start at tick zero.'
+  ?'This fork needs the parent run’s simulator build and GPU profile.'
   :null;
 }
 function nexusBackgroundFailure(value){
@@ -2110,7 +2110,20 @@ function renderNexus(value,comparisonTick){
  }
  if(forkFailure){
   root.append(node('p',forkFailure,'error'));
-  if(uuidPattern.test(parent))root.append(link('Open parent run',runsWorkspaceUrl(parent,null)));
+  if(typeof parent==='string'&&uuidPattern.test(parent)&&parent!==value.report){
+   const point=typeof origin?.point==='string'?nativePointId(origin.point):null,tick=origin?.tick;
+   if(Number.isInteger(tick)&&tick>=0&&tick<=4294967295)root.append(node('p','Selected parent boundary · tick '+tick,'source-note'));
+   root.append(link('Open parent run',runsWorkspaceUrl(parent,point)));
+   if(!fullReview&&nexusCanRun){
+    const rerun=node('button','Run again from tick zero','primary');
+    rerun.type='button';rerun.disabled=startingTask||!!currentTask;
+    rerun.onclick=()=>{
+     if(closed||selected!==value||startingTask||currentTask)return;
+     return runAgain({parentReport:parent});
+    };
+    root.append(rerun,node('p','Uses the parent’s pinned inputs and the selected run location.','source-note'));
+   }
+  }
   return;
  }
  if(origin&&uuidPattern.test(parent)&&nativePointId(origin.point)&&Number.isSafeInteger(origin.tick)){
@@ -2857,7 +2870,9 @@ function taskView(t){
  const observe=nexusObserverLink(meta),watch=$('nexus-live');watch.hidden=!observe;
  watch.onclick=observe?()=>openLiveViewer(task,watch,nexusObserverLink,observe):null;
  const measured=nativePointId(meta?.point)&&Number.isSafeInteger(meta?.lastTick)&&meta.lastTick>=0;
- const refusal=t.state==='failed'&&nexusForkFailure(t.forkFailure);
+ const forkFailure=t.state==='failed'&&nexusForkFailure(t.forkFailure);
+ const refusal=forkFailure&&typeof t.report==='string'&&uuidPattern.test(t.report)
+  ?forkFailure+' Open the retained report for details.':forkFailure;
  const native=$('task-native');native.hidden=!measured&&!meta?.execution&&!refusal&&!backgroundFailure;
  const placement=meta?.execution==='browser'?'Browser execution · caller-supplied measurements':meta?.execution==='background'?'Background execution':'';
  native.textContent=[placement,measured?'Observed tick '+meta.lastTick+' · native point '+meta.point:'',meta?.serverGpu==='busy'?'Waiting for a server GPU slot':'',refusal,backgroundFailure].filter(Boolean).join(' · ');

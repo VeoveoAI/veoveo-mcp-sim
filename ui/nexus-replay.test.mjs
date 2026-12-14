@@ -1016,6 +1016,7 @@ test('a lost device closes once and reopens the authorized failure report link',
     browserFailure: {phase: 'initialMeasurement', code: 'deviceLost', expectedTick: 0}});
   app.frames.shift()();
   assert.equal(app.keepOpen(), false);
+  assert.equal(app.nodes('.scene').hidden, true);
   app.finishWorld(measurement(0));
   await world;
   await new Promise(resolve => setImmediate(resolve));
@@ -1028,15 +1029,22 @@ test('a lost device closes once and reopens the authorized failure report link',
 test('an incompatible stepped fork reports its retained refusal without opening a world', async t => {
   const app = executorPage(t);
   await openExecution(app.run, async () => app.device);
+  assert.equal(app.nodes('.scene').hidden, false);
   app.socket().onopen();
   app.setTaskStatus({terminal: true, state: 'failed', retainedReport: app.report,
     forkFailure: 'incompatibleContinuation'});
   app.socket().close();
+  assert.equal(app.nodes('.scene').hidden, true);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(app.methods, ['device']);
   assert.equal(app.keepOpen(), false);
+  assert.equal(app.nodes('.scene').hidden, true);
+  assert.equal(app.nodes('execution-task').textContent, 'Open Task');
+  assert.equal(app.nodes('execution-report').hidden, false);
+  assert.equal(app.nodes('execution-replay-3d').hidden, true);
+  assert.equal(app.nodes('execution-replay-earth').hidden, true);
   assert.match(app.status(), /parent run’s simulator build and GPU profile/);
-  assert.match(app.status(), /choose Run again to start at tick zero/);
+  assert.match(app.status(), /Open the retained report for details/);
   assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
   assert.equal(app.nodes('tick').textContent, '');
 });
@@ -1057,6 +1065,7 @@ test('a closed connection clears the instruction before reading the retained ste
   assert.match(app.status(), /connection closed/);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.status(), 'Physics step at tick 172 lost its connection.');
+  assert.equal(app.nodes('.scene').hidden, false);
   assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
 });
 
