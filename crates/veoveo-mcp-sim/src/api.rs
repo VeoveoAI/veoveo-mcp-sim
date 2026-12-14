@@ -245,6 +245,8 @@ pub struct NexusRunSummary {
     pub last_tick: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery_count: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork_failure: Option<live::ForkFailure>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

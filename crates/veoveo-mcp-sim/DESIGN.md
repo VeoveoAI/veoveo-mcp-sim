@@ -129,10 +129,14 @@ a stepped fork's signed parent continuation ID as soon as it has the actual
 build and device profile. The check precedes physical world initialization,
 the browser world message and the first measurement. A mismatch retains a
 closed `forkFailure: "incompatibleContinuation"` diagnostic in the failed
-Task and its report. The retained refusal shows the selected parent tick
-when recorded and opens the readable parent at its valid native point.
-Without a usable point it opens the parent report directly. In Runs, a caller
-with run access can choose **Run again from tick zero** on the refusal. The
+Task and its report. The Task summary and the retained report call this
+**Fork refused**. Recent runs and completed children show the same label
+when the current caller's authorized Nexus report has the typed refusal and
+no physical result. Other outcomes retain their normal labels. The retained
+refusal shows the selected parent tick when recorded and opens the readable
+parent at its valid native point. Without a usable point it opens the parent
+report directly. In Runs, a caller with run access can choose **Run again from
+tick zero** on the refusal. The
 new Task uses the parent's pinned inputs and the selected next-run location.
 A refused fork produces no child recording, sample or device detail. Device
 unavailability remains a separate failure.

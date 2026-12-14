@@ -1999,6 +1999,43 @@ test('Recent Nexus runs distinguish recorded forks, execution, outcomes and know
  assert.equal(rows[1].attributes['aria-pressed'],'true');
  assert.deepEqual(app.openedReports,['fixture-report','background']);
 });
+test('a typed Nexus refusal labels Recent runs and derived children without changing their selection',async()=>{
+ const parent='019a5b30-0000-7000-8000-000000000007',child='019a5b30-0000-7000-8000-000000000008';
+ const point='run-'+'a'.repeat(32)+':1';
+ const item={report:child,scenario:'Nexus delivery',outcome:'infrastructure_failed',
+  createdAt:'2026-11-24T06:02:00Z',nexusSummary:{execution:'browser',forkTick:351,forkFailure:'incompatibleContinuation'},
+  nexusRelation:{kind:'fork',parentPoint:point,parentTick:351}};
+ const rows=[item,
+  {...item,report:'relation-alone',nexusSummary:{execution:'browser',forkTick:351}},
+  {...item,report:'unknown',nexusSummary:{execution:'browser',forkTick:351,forkFailure:'unexpected'}},
+  {...item,report:'denied',detailsUnavailable:true},
+ ];
+ const report={report:parent,scenario:'Nexus delivery',outcome:'completed',createdAt:item.createdAt};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:parent,
+  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}},
+  listing:[report,...rows],derivedPages:{initial:{reports:rows,nextCursor:null}}});
+ await settle();
+ const recent=app.ids.get('reports').querySelectorAll('.run-item');
+ assert.equal(recent[0].attributes['aria-pressed'],'true');
+ assert.match(recent[1].textContent,/Fork at tick 351BrowserFork refused · /);
+ assert.match(recent[1].attributes['aria-label'],/^Fork at tick 351 · Browser · Fork refused · /);
+ assert.equal(recent[1].parentElement.querySelector('input').attributes['aria-label'],
+  `Select ${recent[1].attributes['aria-label']} for comparison`);
+ for(const row of recent.slice(2))assert.doesNotMatch(row.textContent,/Fork refused/);
+ assert.match(recent[2].textContent,/Infrastructure Failed/);
+ assert.deepEqual(app.openedReports,[parent]);
+ await derivedAction(app).onclick();await settle();
+ const derived=app.ids.get('inspection').querySelector('.derived-runs');
+ const buttons=derived.querySelectorAll('.run-item');
+ assert.match(buttons[0].textContent,/^Fork · parent tick 351 · Nexus Delivery · Fork refused · /);
+ for(const button of buttons.slice(1))assert.doesNotMatch(button.textContent,/Fork refused/);
+ assert.equal(app.readRequests.filter(call=>call.name==='list_runs'&&call.args.parentReport===parent).length,1);
+ assert.deepEqual(app.openedReports,[parent]);
+ await buttons[0].onclick();await settle();
+ assert.equal(app.openedReports.at(-1),child);
+ assert.equal(recent[1].attributes['aria-pressed'],'true');
+ app.sendNotification('ui/resource-teardown',{});
+});
 test('native first screen shows original player and expanded Timeline while optional previews wait',async()=>{
  const app=fixture('motion',{deferredAssets:true,holdNativeAssets:true});await settle();
  const root=app.ids.get('inspection'),player=root.querySelector('video');
@@ -3414,6 +3451,8 @@ test('a retained incompatible fork navigates to the original point and can rerun
   assert.match(panel.textContent,/This fork needs the parent run’s simulator build and GPU profile/);
   assert.match(panel.textContent,/Selected parent boundary · tick 351/);
   assert.match(panel.textContent,/Uses the parent’s pinned inputs and the selected run location/);
+  const actions=panel.querySelector('.row');
+  assert.deepEqual(actions.querySelectorAll('button').map(action=>action.textContent),['Open parent run',label]);
   assert.equal(app.calls.includes('inspect_timeline'),false);
   assert.deepEqual(launchArgs(app),[]);
   await button('Open parent run').onclick();
@@ -3505,6 +3544,35 @@ test('the next launch placement stays separate from retained execution and repla
  }
 });
 
+test('Task summaries distinguish a typed Nexus refusal from generic failures',async()=>{
+ const run='019a5b30-0000-7000-8000-000000000007',report='019a5b30-0000-7000-8000-000000000008';
+ const title='Fork refused',forkFailure='incompatibleContinuation';
+ const options={ownOrigin:false,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
+ const beforeInitialize=[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}];
+ for(const [diagnostic,label] of [[forkFailure,title],['unknown','Failed'],[undefined,'Failed']]){
+  const status={run,report,state:'failed',execution:'browser',forkFailure:diagnostic};
+  const app=fixture('motion',{...options,beforeInitialize,liveFamily:{statuses:{[run]:status}}});
+  await settle();
+  assert.equal(app.ids.get('task-status').textContent,label);
+  assert.equal(app.ids.get('task-report').textContent,'Open retained report');
+  assert.equal(app.ids.get('task-report').hidden,false);
+  assert.equal(app.calls.includes('run'),false);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+ const handle='gtr_'+'X'.repeat(43);
+ const liveFamily={launchIds:[handle],manualPoll:true,tasks:{[handle]:{
+  taskId:handle,status:'failed',error:{data:{taskCode:'mission_failed',details:{forkFailure}}}
+ }}};
+ const app=fixture('motion',{...options,liveFamily});await settle();
+ app.ids.get('nexus-url').value='https://example.test/scenario.rhai';
+ app.ids.get('nexus-execution').value='browser';
+ await app.ids.get('nexus-start').onclick();
+ await app.pollTask();
+ assert.equal(app.ids.get('task-status').textContent,title);
+ assert.equal(app.ids.get('task-report').hidden,true);
+ assert.equal(app.readRequests.filter(call=>call.name==='run').length,1);
+ app.sendNotification('ui/resource-teardown',{});
+});
 test('a running background Task shows the slot wait and a failed Task keeps its device reason and publication retry',async()=>{
  const run='019a5b30-0000-7000-8000-000000000007',handle='gtr_'+'X'.repeat(43);
  const observations='sim://runs/'+run+'/observations';

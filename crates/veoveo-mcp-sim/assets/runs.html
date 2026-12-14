@@ -1192,10 +1192,14 @@ function nexusFacts(value){
   fact&&typeof fact.entity==='string'&&Number.isSafeInteger(fact.tick)&&fact.tick>=0&&fact.tick<=lastTick):[];
  return {outcome:typeof mission.status==='string'?mission.status:null,lastTick,deliveries};
 }
+const forkRefusedLabel='Fork refused';
 function nexusForkFailure(value){
  return value==='incompatibleContinuation'
   ?'This fork needs the parent run’s simulator build and GPU profile.'
   :null;
+}
+function candidateForkStatus(item){
+ return !item.detailsUnavailable&&nexusForkFailure(item.nexusSummary?.forkFailure)?forkRefusedLabel:null;
 }
 function nexusBackgroundFailure(value){
  return value==='deviceUnavailable'?'The server has no compatible WebGPU device for background simulation.':null;
@@ -1589,10 +1593,11 @@ function nexusRecentRow(item){
  const fork=known(summary.forkTick)?`Fork at tick ${summary.forkTick}`:null;
  const deliveries=known(summary.deliveryCount)?`${summary.deliveryCount} ${summary.deliveryCount===1?'delivery':'deliveries'}`:null;
  const end=known(summary.lastTick)?`Ended at tick ${summary.lastTick}`:null;
- const title=fork||deliveries||end||(execution&&`${execution} run`);
+ const refusal=candidateForkStatus(item);
+ const title=fork||deliveries||end||(execution&&`${execution} run`)||(refusal&&(rowTitle(item,null)||'Nexus run'));
  if(!title)return null;
  const details=[title===`${execution} run`?null:execution,deliveries,end].filter(detail=>detail&&detail!==title).join(' · ');
- return {title,details};
+ return {title,details,status:refusal||human(item.outcome||'Retained report')};
 }
 /* run-launch:end */
 /* run-narrative:start */
@@ -1762,7 +1767,7 @@ async function listing(append=false,choose=false){
    rows.set(item.report,item);
    const b=node('button',undefined,'run-item');b.dataset.report=item.report;
    const recent=nexusRecentRow(item),title=recent?.title||rowTitle(item,null),time=when(item.createdAt);
-   const status=recent?human(item.outcome||'Retained report'):item.outcome||'retained report';
+   const status=recent?.status||item.outcome||'retained report';
    const stamp=[status,time].filter(Boolean).join(' · ');
    const label=recent?[title,recent.details,stamp].filter(Boolean).join(' · '):title;
    b.append(node('strong',title));
@@ -1916,7 +1921,8 @@ function drawDerivedRuns(state){
    &&Number.isSafeInteger(relation.parentTick)&&relation.parentTick>=0&&relation.parentTick<=4294967295
    ?nativePointId(relation.parentPoint):null;
   const label=point?`Fork · parent tick ${relation.parentTick} · `:relation?.kind==='rerun'?'Rerun · ':state.nexus?'Relation unavailable · ':'';
-  const button=node('button',`${label}${rowTitle(item,null)} · ${item.outcome||'retained'} · ${when(item.createdAt)}`,'run-item');
+  const status=candidateForkStatus(item)||item.outcome||'retained';
+  const button=node('button',`${label}${rowTitle(item,null)} · ${status} · ${when(item.createdAt)}`,'run-item');
   button.onclick=()=>selectListedReport(item);panel.append(button);
   if(point){
    const selectPoint=node('button','Select parent point','link');
@@ -2067,7 +2073,7 @@ function pairRounds(m){
 }
 function renderNexus(value,comparisonTick){
  const root=$('inspection'),facts=nexusFacts(value);
- const forkFailure=!value.document.physical&&nexusForkFailure(value.document.forkFailure);
+ const forkFailure=value.document.physical==null&&nexusForkFailure(value.document.forkFailure);
  const backgroundFailure=!value.document.physical&&value.document.execution==='background'&&
   !value.document.outputs?.recording&&!value.document.outputs?.semanticSnapshot&&nexusBackgroundFailure(value.document.backgroundFailure);
  const title=node('div');title.append(node('div','Simulation run','eyebrow'),node('h1','Nexus simulation'));
@@ -2077,7 +2083,7 @@ function renderNexus(value,comparisonTick){
   openLink(runsWorkspaceUrl(value.report,history?.nexusPending?null:history?.nexusSelectedPoint??null));
  };
  header.append(title,open);
- root.replaceChildren(header,node('p',backgroundFailure?'Background device unavailable':forkFailure?'Fork refused':facts.outcome?human(facts.outcome):'Outcome unavailable','outcome'));
+ root.replaceChildren(header,node('p',backgroundFailure?'Background device unavailable':forkFailure?forkRefusedLabel:facts.outcome?human(facts.outcome):'Outcome unavailable','outcome'));
  const placement=value.document.execution==='browser'?'Browser execution · caller-supplied physics measurements':'Background execution';
  root.append(node('p',placement,'source-note'));
  const failure=value.document.browserFailure;
@@ -2113,7 +2119,9 @@ function renderNexus(value,comparisonTick){
   if(typeof parent==='string'&&uuidPattern.test(parent)&&parent!==value.report){
    const point=typeof origin?.point==='string'?nativePointId(origin.point):null,tick=origin?.tick;
    if(Number.isInteger(tick)&&tick>=0&&tick<=4294967295)root.append(node('p','Selected parent boundary · tick '+tick,'source-note'));
-   root.append(link('Open parent run',runsWorkspaceUrl(parent,point)));
+   const actions=node('div',undefined,'row');
+   actions.append(link('Open parent run',runsWorkspaceUrl(parent,point)));
+   root.append(actions);
    if(!fullReview&&nexusCanRun){
     const rerun=node('button','Run again from tick zero','primary');
     rerun.type='button';rerun.disabled=startingTask||!!currentTask;
@@ -2121,7 +2129,8 @@ function renderNexus(value,comparisonTick){
      if(closed||selected!==value||startingTask||currentTask)return;
      return runAgain({parentReport:parent});
     };
-    root.append(rerun,node('p','Uses the parent’s pinned inputs and the selected run location.','source-note'));
+    actions.append(rerun);
+    root.append(node('p','Uses the parent’s pinned inputs and the selected run location.','source-note'));
    }
   }
   return;
@@ -2857,10 +2866,15 @@ function taskView(t){
  const identity=task?liveTaskMetadata(t,task):null,meta=active?identity:null;
  const execution=t.execution??identity?.execution??task?.requestedExecution;
  const backgroundFailure=nexusTaskBackgroundFailure(t,execution);
+ const status=t.state??t.status,taskFailure=t.error?.data;
+ const forkFailure=status==='failed'&&(nexusForkFailure(t.forkFailure)||
+  (task?.nexus&&taskFailure?.taskCode==='mission_failed'&&nexusForkFailure(taskFailure.details?.forkFailure)));
  const discovery={...t._meta};
  if(!meta)delete discovery['ai.veoveo/sim-live'];
  const shown={...t,_meta:Object.keys(discovery).length?discovery:undefined};
- $('task').hidden=false;$('task-status').textContent=backgroundFailure?'Background device unavailable':human(t.state??t.status);$('task-detail').textContent=JSON.stringify(shown,null,2);$('cancel').hidden=!active||!task||task.reopened===true;
+ $('task').hidden=false;
+ $('task-status').textContent=backgroundFailure?'Background device unavailable':forkFailure?forkRefusedLabel:human(status);
+ $('task-detail').textContent=JSON.stringify(shown,null,2);$('cancel').hidden=!active||!task||task.reopened===true;
  if(task){task.liveMeta=meta;if(meta){task.nexus=true;task.run=meta.run;}}
  if(meta?.execution==='browser'&&task?.requestedExecution==='browser'&&!task.executionOpened){
   const url=nexusExecutorLink(meta);
@@ -2870,7 +2884,6 @@ function taskView(t){
  const observe=nexusObserverLink(meta),watch=$('nexus-live');watch.hidden=!observe;
  watch.onclick=observe?()=>openLiveViewer(task,watch,nexusObserverLink,observe):null;
  const measured=nativePointId(meta?.point)&&Number.isSafeInteger(meta?.lastTick)&&meta.lastTick>=0;
- const forkFailure=t.state==='failed'&&nexusForkFailure(t.forkFailure);
  const refusal=forkFailure&&typeof t.report==='string'&&uuidPattern.test(t.report)
   ?forkFailure+' Open the retained report for details.':forkFailure;
  const native=$('task-native');native.hidden=!measured&&!meta?.execution&&!refusal&&!backgroundFailure;

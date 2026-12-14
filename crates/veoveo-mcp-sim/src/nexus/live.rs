@@ -933,10 +933,10 @@ fn browser_replay(report: &crate::api::RunInspection) -> Option<(ArtifactId, boo
 }
 
 fn retained_fork_failure(status: TaskStatus, document: &serde_json::Value) -> Option<ForkFailure> {
-    if status != TaskStatus::Failed || !document["physical"].is_null() {
+    if status != TaskStatus::Failed {
         return None;
     }
-    serde_json::from_value(document["forkFailure"].clone()).ok()
+    ForkFailure::from_report(document)
 }
 
 fn task_background_failure(
@@ -1092,8 +1092,9 @@ mod tests {
 
     #[test]
     fn fork_status_exposes_only_the_closed_refusal_from_a_failed_report() {
-        let mut report =
-            serde_json::json!({"forkFailure":"incompatibleContinuation","physical":null});
+        let mut report = serde_json::json!({
+            "backend":"nexus","forkFailure":"incompatibleContinuation","physical":null
+        });
         assert_eq!(
             retained_fork_failure(TaskStatus::Failed, &report),
             Some(ForkFailure::IncompatibleContinuation)

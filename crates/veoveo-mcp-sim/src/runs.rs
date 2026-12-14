@@ -3,6 +3,7 @@ use crate::{
     api::{
         InspectRunRequest, ListRunsRequest, NexusRunRelation, NexusRunSummary, RunCandidate,
         RunExecution, RunInspection, RunListing,
+        live::ForkFailure,
         replay::{MAX_TICK, ReplayDelivery, valid_entity},
     },
     relationships::{NexusForkOrigin, ParentRun},
@@ -501,12 +502,15 @@ fn retained_nexus_summary(document: &Value) -> Option<NexusRunSummary> {
         })
         .map(|origin| origin.tick);
     let delivery_count = last_tick.and_then(|last| measured_delivery_count(mission, last));
-    (execution.is_some() || fork_tick.is_some() || last_tick.is_some()).then_some(NexusRunSummary {
-        execution,
-        fork_tick,
-        last_tick,
-        delivery_count,
-    })
+    let fork_failure = ForkFailure::from_report(document);
+    (execution.is_some() || fork_tick.is_some() || last_tick.is_some() || fork_failure.is_some())
+        .then_some(NexusRunSummary {
+            execution,
+            fork_tick,
+            last_tick,
+            delivery_count,
+            fork_failure,
+        })
 }
 
 fn measured_delivery_count(mission: &Value, last_tick: u32) -> Option<u8> {
@@ -1542,6 +1546,44 @@ mod tests {
         assert_eq!(enriched["detailsUnavailable"], false);
         assert!(enriched.get("nexusRelation").is_none());
         assert!(!enriched.to_string().contains(&parent.artifact.to_string()));
+    }
+
+    #[test]
+    fn recent_nexus_summary_projects_only_typed_refusals_without_physics() {
+        let native = record();
+        let parent = ParentRun {
+            artifact: ArtifactId::new(),
+            sha256: crate::admission::digest(b"parent"),
+        };
+        let mut inspection = derived_inspection(native.artifact_id, &parent);
+        let mut candidate = candidate(&native).unwrap();
+        inspection.document = json!({
+            "backend":"nexus","forkFailure":"incompatibleContinuation","physical":null
+        });
+        enrich_candidate(&mut candidate, &inspection, false);
+        let listed = serde_json::to_value(&candidate).unwrap();
+        assert_eq!(
+            listed["nexusSummary"],
+            json!({"forkFailure":"incompatibleContinuation"})
+        );
+        assert_eq!(listed["outcome"], "infrastructure_failed");
+        assert!(listed.get("nexusRelation").is_none());
+
+        let summary =
+            |document: &Value| serde_json::to_value(retained_nexus_summary(document)).unwrap();
+        for document in [
+            json!({"backend":"nexus","execution":"browser","physical":null,
+                "infrastructureError":"incompatibleContinuation"}),
+            json!({"backend":"nexus","execution":"browser","physical":null,
+                "forkFailure":"unknown"}),
+        ] {
+            assert_eq!(summary(&document), json!({"execution":"browser"}));
+        }
+        inspection.document["physical"] = json!({"mission":{"status":"completed","lastTick":0}});
+        assert_eq!(summary(&inspection.document), json!({"lastTick":0}));
+        inspection.document["physical"] = Value::Null;
+        inspection.document["backend"] = json!("legacy");
+        assert!(summary(&inspection.document).is_null());
     }
 
     #[test]

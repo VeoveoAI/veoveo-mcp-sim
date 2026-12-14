@@ -149,6 +149,16 @@ pub enum ForkFailure {
     IncompatibleContinuation,
 }
 
+#[cfg(feature = "server")]
+impl ForkFailure {
+    pub(crate) fn from_report(report: &serde_json::Value) -> Option<Self> {
+        if report["backend"] != "nexus" || !report["physical"].is_null() {
+            return None;
+        }
+        Self::deserialize(&report["forkFailure"]).ok()
+    }
+}
+
 /// A server-authored refusal before the background solver starts.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,

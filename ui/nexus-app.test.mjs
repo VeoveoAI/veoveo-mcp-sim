@@ -49,7 +49,7 @@ test('a typed incompatible fork shows the parent rerun path without a child Time
   app.renderNexus(refusal);
   assert.ok(root.children.some(item => item.text === 'Fork refused'));
   assert.ok(root.children.some(item => item.text === 'This fork needs the parent run’s simulator build and GPU profile.'));
-  assert.equal(root.children.find(item => item.text === 'Open parent run')?.href, `/report/${recording}?point=`);
+  assert.equal(root.children.flatMap(item => item.children).find(item => item.text === 'Open parent run')?.href, `/report/${recording}?point=`);
   assert.ok(!root.children.some(item => ['Outcome unavailable', 'Timeline', 'Compare with parent'].includes(item.text)));
   assert.equal(app.nexusForkFailure({ message: 'peer-provided diagnostics' }), null);
 });
@@ -268,7 +268,7 @@ test('same-title retained reruns and forks have distinct actions, and only a cur
   const app = vm.createContext({ node, derivedState: state, activeHistory: history, selected: run,
     rowTitle: item => item.scenario, when: () => 'same date', selectListedReport: item => opened.push(item.report),
     loadHistory: async (value, element, wanted) => focused.push([value.report, element.report, wanted]) });
-  vm.runInContext(nativePoint + family, app);
+  vm.runInContext(logic + nativePoint + family, app);
   app.drawDerivedRuns(state);
   const buttons = panel.children.filter(item => item.tag === 'button');
   assert.match(buttons[0].text, /^Rerun · Nexus delivery/);
@@ -299,7 +299,7 @@ test('refusal of a selected retained fork parent point clears the previously sho
     fullReview: false, rowTitle: value => value.scenario, when: () => 'same date', updateNexusTick() {}, updateNexusTimeline() {},
     window: { SimNativeHistory: { close: element => historyCalls.push(element) } },
     tool: async (...args) => { calls.push(args); throw Error('not readable'); } });
-  vm.runInContext(nativePoint + family + nativeRead, app);
+  vm.runInContext(logic + nativePoint + family + nativeRead, app);
   app.drawDerivedRuns(state);
   await panel.children.find(item => item.text === 'Select parent point').onclick();
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['inspect_timeline', { report }]]);
