@@ -1110,9 +1110,16 @@ authorizes every source. Opening or filling the URL field does not read or
 execute the script. A marked Lore project's selected pinned path offers an
 explicit “Use with Nexus” action that fills the same field with the ordinary
 immutable Hub file URL. The action does not infer backend from the file extension or require a
-legacy inspection or controller. Host `scenarioUrl` input may fill the field
-but never starts a Task. Project browsing and historical inspection retain
-their caller-authorized read paths.
+legacy inspection or controller. A valid, permitted host `scenarioUrl` opens an
+independent launch in Runs using the same form. The main panel names the scenario
+file and host as text and keeps the Recent list available without opening a
+report automatically during load or refresh. The launch has no parent or fork,
+and opening the link reads neither the scenario nor its vehicles. An explicit
+**Inspect vehicles** request uses the same caller-authorized read and
+presentation as Projects. A result stays bound to that URL and selection.
+Editing the URL or navigating away clears the vehicle inspection. A pending or
+active Task keeps its existing controls and placement. Project browsing and
+historical inspection retain their caller-authorized read paths.
 
 **Watch live in 3D** and **Follow in Earth** use the native run UUID from
 the authorized live observation binding. Both actions recheck the active

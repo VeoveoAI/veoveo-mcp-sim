@@ -1071,6 +1071,7 @@ output {
 #nexus-launch:not([hidden]){display:flex;align-items:end;flex-wrap:wrap;gap:.6rem;padding:.65rem 0}
 #nexus-launch label{display:grid;gap:.25rem;min-width:min(23rem,100%);flex:1}
 #nexus-url{width:100%;box-sizing:border-box}
+.scenario-entry{overflow-wrap:anywhere}
 </style>
 <!--SIM_HISTORY_STYLE-->
 </head>
@@ -1109,7 +1110,7 @@ const nexusCanRun=$('nexus-launch').dataset.nexusRun==='true';
 const nexusAppOrigin=$('nexus-launch').dataset.nexusAppOrigin;
 const nexusCanRunInBrowser=$('nexus-launch').dataset.nexusBrowserRun==='true';
 let startingTask=false;
-let nexusParentReport=null,nexusForkPoint=null,nexusForkMove=null;
+let nexusParentReport=null,nexusForkPoint=null,nexusForkMove=null,scenarioEntry=null;
 /* nexus-navigation:start */
 const uuidPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 function scenarioUrl(input){
@@ -1222,6 +1223,76 @@ function setNexusParent(report,point=null,move=null){
  $('nexus-new-run').hidden=!report;
  $('nexus-start').textContent=point?'Fork with this URL':report?'Rerun with this URL':'Run Nexus scenario';
 }
+function selectScenarioEntry(input){
+ const url=nexusCanRun&&!fullReview&&scenarioUrl(input);
+ if(!url||startingTask||currentTask)return;
+ openGeneration++;
+ requestedNexusTask=null;requestedProjects=false;requestedSource=null;pushedScenario=null;pushedReport=null;
+ nativeEntry=null;nativeInput=null;requestedPoint=null;requestedTrial=null;selectedTrial=null;
+ sourceEntryRead=false;sourceLinkStarted=null;acceptScenarioResult=false;
+ selected=null;assets=null;activeFamily=null;derivedState=null;requestedDerivedReport=null;
+ modelRunsState=null;requestedModelRuns=null;
+ if(activeHistory){window.SimNativeHistory.close(activeHistory.element);closeForkMoves(activeHistory);activeHistory=null;}
+ if(activePlayer){activePlayer.video.pause();activePlayer=null;}
+ clearNexusTask();
+ prefillNexus(url);
+ $('error').textContent='';$('report-id').value='';$('open').disabled=false;
+ projects.mode(false);markSelection();renderScenarioEntry();
+}
+function closeScenarioEntry(){
+ if(!scenarioEntry)return;
+ scenarioEntry=null;$('inspection').replaceChildren();
+}
+function renderScenarioEntry(){
+ const entry=scenarioEntry=Symbol();
+ const url=scenarioUrl($('nexus-url').value);
+ const root=$('inspection'),panel=node('div',undefined,'scenario-entry');
+ root.replaceChildren(panel);
+ if(!url){
+  panel.append(node('h1','New simulation'),node('p','Enter a valid scenario URL.','source-note'));
+  return;
+ }
+ const address=new URL(url);
+ let file=address.pathname.split('/').filter(Boolean).at(-1)||'';
+ try{file=decodeURIComponent(file)}catch{}
+ file=file.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,160);
+ panel.append(node('div','New simulation','eyebrow'),node('h1',file||'Scenario'),
+  node('p',address.host,'source-note'),node('p','Choose a location and run this scenario independently.'));
+ const action=node('button','Inspect vehicles'),details=node('section');
+ panel.append(action,details);
+ const current=()=>!closed&&scenarioEntry===entry&&scenarioUrl($('nexus-url').value)===url;
+ action.onclick=async()=>{
+  if(!current()||action.disabled)return;
+  action.disabled=true;details.replaceChildren(node('p','Reading scenario vehicles…','muted'));
+  try{
+   const data=await tool('list_scenario_vehicles',{scenarioUrl:url});
+   if(current())showScenarioVehicles(details,data);
+  }catch{
+   if(current())details.replaceChildren(node('p','The scenario or its vehicle packages could not be inspected.','source-note'));
+  }finally{if(current())action.disabled=false}
+ };
+}
+function showScenarioVehicles(details,data){
+ if(!/^[a-f0-9]{64}$/.test(data?.scenarioSha256)||!Array.isArray(data.vehicles))throw Error('Invalid scenario vehicle listing');
+ const vehicles=node('ul');
+ for(const vehicle of data.vehicles){
+  const descriptor=vehicle?.model?.descriptor;
+  if(typeof vehicle?.entity!=='string'||typeof descriptor?.name!=='string'||!Array.isArray(vehicle.effectiveProperties))throw Error('Invalid vehicle description');
+  const item=node('li');item.append(node('h3',vehicle.entity+' · '+descriptor.name));
+  if(vehicle.effectiveProperties.length){
+   const properties=node('dl');
+   for(const property of vehicle.effectiveProperties){
+    if(typeof property?.key!=='string'||!Number.isFinite(property.value))throw Error('Invalid effective property');
+    const definition=descriptor.properties?.find(entry=>entry.key===property.key);
+    const unit=definition?.unit;
+    properties.append(node('dt',definition?.name??property.key),node('dd',String(property.value)+(unit?' '+unit:'')));
+   }
+   item.append(properties);
+  }
+  vehicles.append(item);
+ }
+ details.replaceChildren(node('h2','Scenario vehicles'),vehicles);
+}
 function pinnedNexusAction(container,url){
  if(!url||!nexusCanRun)return;
  const button=node('button','Use this pinned scenario with Nexus');
@@ -1243,7 +1314,7 @@ addEventListener('message',event=>{
  if(m.method){
   if(m.method==='ui/resource-teardown'){closed=true;clearTimeout(pollTimer);clearTimeout(retentionTimer);for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('The view has closed'))}pending.clear();post({id:m.id,result:{}})}
   else if(m.method==='ping'&&m.id!==undefined)post({id:m.id,result:{}});
-  else if(m.method==='ui/notifications/tool-result')selectToolResult(m.params);
+  else if(m.method==='ui/notifications/tool-result'&&!scenarioEntry)selectToolResult(m.params);
   else if(m.method==='ui/notifications/tool-input')selectToolInput(m.params?.arguments);
   return;
  }
@@ -1435,12 +1506,13 @@ function openSourceEntry(){
  projects?.accept(requestedSource,pushedScenario,inspectLink);
 }
 function selectSource(source,data=null,fromLink=false){
+ closeScenarioEntry();
  requestedProjects=false;derivedState=null;requestedDerivedReport=null;modelRunsState=null;requestedModelRuns=null;
  if(fromLink&&sameSource(sourceLinkStarted,source))return;
  nativeInput=null;nativeEntry=null;requestedPoint=null;requestedSource=source;pushedScenario=data;pushedReport=null;acceptScenarioResult=true;sourceEntryRead=fromLink&&!data;openGeneration++;
  if(initialized)openSourceEntry();
 }
-function selectReport(report,trial,point=null,entry=null){if(currentTask?.nexus)clearNexusTask();requestedNexusTask=null;requestedProjects=false;modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
+function selectReport(report,trial,point=null,entry=null){closeScenarioEntry();if(currentTask?.nexus)clearNexusTask();requestedNexusTask=null;requestedProjects=false;modelRunsState=null;requestedModelRuns=null;if(derivedState?.report!==report)derivedState=null;if(requestedDerivedReport!==report)requestedDerivedReport=null;pushedReport=report;nativeEntry=entry;nativeInput=entry?.input??null;requestedPoint=point;requestedSource=null;pushedScenario=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;requestedTrial=trial??null;if(selected?.report===report&&trial!==undefined)selectedTrial=trial;if(initialized){projects?.mode(false);open(report,entry)}}
 function selectToolInput(provided){
  const {compareTick,...args}=provided??{};
  if(args?.view==='task'){
@@ -1450,15 +1522,17 @@ function selectToolInput(provided){
  if(args?.view==='runs'&&Object.keys(args).length===2&&typeof args.task==='string'&&uuidPattern.test(args.task)){
   selectNexusTask(args.task);return;
  }
+ if(typeof args?.scenarioUrl==='string'&&Object.keys(args).length===1){selectScenarioEntry(args.scenarioUrl);return}
  requestedNexusTask=null;
- if(typeof args?.scenarioUrl==='string'&&Object.keys(args).length===1){prefillNexus(args.scenarioUrl);return}
  if(args?.view==='runs'&&Object.keys(args).length===1){
+  closeScenarioEntry();
   if(nativeEntry?.reviewIntent){selected=null;assets=null}
   requestedProjects=false;requestedSource=null;pushedScenario=null;pushedReport=null;nativeEntry=null;nativeInput=null;requestedPoint=null;requestedTrial=null;acceptScenarioResult=false;openGeneration++;
   if(currentTask?.nexus)clearNexusTask();
   if(initialized)$('view-runs').onclick();return;
  }
  if(args?.view==='projects'&&Object.keys(args).length===1){
+  closeScenarioEntry();
   requestedProjects=true;requestedSource=null;pushedScenario=null;pushedReport=null;nativeInput=null;nativeEntry=null;requestedPoint=null;acceptScenarioResult=false;sourceEntryRead=false;sourceLinkStarted=null;openGeneration++;
   if(currentTask?.nexus)clearNexusTask();
   if(initialized)$('view-projects').onclick();return;
@@ -1670,7 +1744,7 @@ function recordingEvidence(report,authorizedAssets,playback=null){
 /* recording-evidence:end */
 
 function canAutoOpenRun(generation){
- return !closed&&generation===openGeneration&&!startingTask&&!currentTask&&!requestedNexusTask;
+ return !closed&&generation===openGeneration&&!startingTask&&!currentTask&&!requestedNexusTask&&!scenarioEntry;
 }
 let listingGeneration=0;
 async function listing(append=false,choose=false){
@@ -2644,6 +2718,7 @@ function clearNexusTask(){
  $('nexus-live').hidden=true;$('nexus-live').onclick=null;$('earth-live').hidden=true;$('earth-live').onclick=null;$('task-parent').hidden=true;$('cancel').hidden=true;taskReport(null);retentionStatus('');updateNexusLaunch();
 }
 function selectNexusTask(id){
+ closeScenarioEntry();
  requestedNexusTask=id;requestedProjects=false;pushedReport=null;requestedSource=null;pushedScenario=null;
  requestedDerivedReport=null;requestedModelRuns=null;
  nativeEntry=null;nativeInput=null;requestedPoint=null;requestedTrial=null;acceptScenarioResult=false;
@@ -2806,6 +2881,7 @@ async function runAgain(args,placement){
   if(closed||generation!==openGeneration)return;
   if(value.resultType!=='task')throw Error(value.content?.find(x=>x.text)?.text||'The simulation did not start as a Task');
   if(nexusParentReport&&nexusParentReport===args.parentReport)setNexusParent(null);
+  closeScenarioEntry();
   currentTask={id:value.taskId,nexus:true,parent:args.parentReport,requestedExecution:execution};taskView(value);render();schedule(value.pollIntervalMs);
  }catch(e){if(generation===openGeneration&&!closed)error(placement==='browser'
   ?'The browser rerun could not start. Check that you can read the original inputs and run a simulation in this browser.':e)}finally{startingTask=false;updateNexusLaunch()}
@@ -2941,6 +3017,7 @@ function projectBrowser() {
  function mode(active) {
   if(!active&&state.active)++state.query;
   if(active&&!state.active)++openGeneration;
+  if(active)closeScenarioEntry();
   state.active = active;
   $('project-view').hidden = !active;
   $('run-view').hidden = active;
@@ -3091,27 +3168,6 @@ function projectBrowser() {
   for(const button of definitions.children) button.setAttribute('aria-pressed',String(button.dataset.scenario === path));
   return {...state.pin,scenario:path};
  }
- function showVehicles(details,data){
-  if(!/^[a-f0-9]{64}$/.test(data?.scenarioSha256)||!Array.isArray(data.vehicles))throw Error('Invalid scenario vehicle listing');
-  const vehicles=node('ul');
-  for(const vehicle of data.vehicles){
-   const descriptor=vehicle?.model?.descriptor;
-   if(typeof vehicle?.entity!=='string'||typeof descriptor?.name!=='string'||!Array.isArray(vehicle.effectiveProperties))throw Error('Invalid vehicle description');
-   const item=node('li');item.append(node('h3',vehicle.entity+' · '+descriptor.name));
-   if(vehicle.effectiveProperties.length){
-    const properties=node('dl');
-    for(const property of vehicle.effectiveProperties){
-     if(typeof property?.key!=='string'||!Number.isFinite(property.value))throw Error('Invalid effective property');
-     const definition=descriptor.properties?.find(entry=>entry.key===property.key);
-     const unit=definition?.unit;
-     properties.append(node('dt',definition?.name??property.key),node('dd',String(property.value)+(unit?' '+unit:'')));
-    }
-    item.append(properties);
-   }
-   vehicles.append(item);
-  }
-  details.replaceChildren(node('h2','Scenario vehicles'),vehicles);
- }
  function chooseDefinition(path,inspectLink=false){
   if(!nexusOrigin)return inspect(path);
   const source=chooseSource(path);if(!source)return;
@@ -3126,7 +3182,7 @@ function projectBrowser() {
    try{
     const data=await tool('list_scenario_vehicles',{scenarioUrl:url});
     if(query!==state.query)return;
-    showVehicles(details,data);state.inspection={source};related(state.inspection,details);
+    showScenarioVehicles(details,data);state.inspection={source};related(state.inspection,details);
    }catch{
     if(query!==state.query)return;
     details.replaceChildren(node('p','The pinned Nexus scenario or its vehicle packages could not be inspected.','source-note'));
@@ -3171,7 +3227,7 @@ function projectBrowser() {
  projectSelect.onchange = () => {acceptScenarioResult=false;branches(projectSelect.value)};
  branchSelect.onchange = () => {acceptScenarioResult=false;selectBranch(branchSelect.value)};
  $('view-projects').onclick = () => {if(currentTask?.nexus)clearNexusTask();acceptScenarioResult=false;requestedProjects=true;mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(!state.repositories.length)repositories();};
- $('view-runs').onclick = () => {if(currentTask?.nexus)clearNexusTask();requestedProjects=false;acceptScenarioResult=false;requestedSource=null;pushedScenario=null;++state.query;mode(false);if(!selected)listing(false,true);};
+ $('view-runs').onclick = () => {closeScenarioEntry();if(currentTask?.nexus)clearNexusTask();requestedProjects=false;acceptScenarioResult=false;requestedSource=null;pushedScenario=null;++state.query;mode(false);if(!selected)listing(false,true);};
  return {state,mode,repositories,branches,selectBranch,inspect,accept,failed,refreshRelated};
 }
 /* project-browser:end */
@@ -3189,6 +3245,7 @@ const placementGuidance=()=>{
 executionChoice.addEventListener('change',placementGuidance);placementGuidance();
 $('nexus-launch').hidden=!nexusCanRun||!!fullReview;
 $('nexus-new-run').onclick=()=>setNexusParent(null);
+$('nexus-url').addEventListener('input',()=>{if(scenarioEntry)renderScenarioEntry()});
 bindInputAction($('nexus-url'),$('nexus-start'),()=>{
  if(!nexusCanRun||fullReview)return;
  const url=scenarioUrl($('nexus-url').value);

@@ -69,7 +69,6 @@ test('project action uses the exact server pin and segment encoding, and manual 
   assert.equal(app.scenarioUrl('http://host.test/source.rhai?x=1'), 'http://host.test/source.rhai?x=1');
   assert.match(html, /button.onclick=\(\)=>prefillNexus\(url,true\)/);
   assert.match(html, /const input=\{scenarioUrl:url\}/);
-  assert.match(html, /scenarioUrl==='string'.*prefillNexus\(args.scenarioUrl\);return/);
 });
 
 test('a live Earth link requires geographic metadata and the same authoritative run URI', () => {

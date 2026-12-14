@@ -176,6 +176,7 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
   if(modelIdentity){assets.selection.robot={...assets.selection.robot,...modelIdentity};if(assets.participants)for(const role of ['red','blue'])assets.participants[role].robot={...assets.participants[role].robot,...modelIdentity};}
   const body = new Element('body'), ids = new Map();
   for (const id of ['nexus-placement','nexus-execution','nexus-execution-guidance','nexus-launch','nexus-url','nexus-start','nexus-rerun-context','nexus-new-run','nexus-live','earth-live','refresh','library','error','task','cancel','task-status','task-parent','task-native','live-moves','live-moves-panel','retention-status','task-report','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
+  ids.get('project-view').hidden=/<section id="project-view"[^>]*\shidden(?:\s|>)/.test(html);
   Object.assign(ids.get('nexus-launch').dataset,{nexusOrigin,nexusAppOrigin,nexusRun:String(nexusCanRun),
     nexusBrowserRun:String(nexusBrowserRun)});
   const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection'].includes(n.id)));
@@ -2257,15 +2258,159 @@ test('current Projects omits the retired backend and still consumes typed histor
  assert.equal(initiated.calls.includes('list_scenario_vehicles'),false);
 });
 
-test('a host scenario URL fills the launcher without starting a Task or revealing it on the read-only App', async () => {
- const notification={method:'ui/notifications/tool-input',params:{arguments:{scenarioUrl:'https://team.example/delivery.rhai'}}};
- for(const origin of ['', 'https://hub.example']){
-  const app=fixture('motion',{ownOrigin:false,nexusOrigin:origin,listing:[],beforeInitialize:[notification]});
+const bookmarkUrl='https://team.example/pinned/Street%20delivery.rhai?draft=private-query';
+const bookmarkInput=scenarioUrl=>({method:'ui/notifications/tool-input',params:{arguments:{scenarioUrl}}});
+const bookmarkRun=app=>app.nativeCalls.filter(call=>call.method==='tools/call'&&call.params.name==='run');
+const vehicleButton=app=>app.ids.get('inspection').querySelectorAll('button').find(b=>b.textContent==='Inspect vehicles');
+
+test('a permitted scenario bookmark keeps Recent usable and starts an independent run only on action',async()=>{
+ for(const [listing,placement] of [[null,'browser'],[[],'background']]){
+  const older={method:'ui/notifications/tool-input',params:{arguments:{view:'runs',report:'old-report'}}};
+  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',
+   nexusAppOrigin:placement==='browser'?'https://sim.apps.example':'',
+   listing,beforeInitialize:[older,bookmarkInput(bookmarkUrl)],liveFamily:{manualPoll:true}});
+  await settle();
+  const panel=app.ids.get('inspection');
+  assert.equal(app.ids.get('run-view').hidden,false);
+  assert.equal(app.ids.get('project-view').hidden,true);
+  assert.equal(app.ids.get('nexus-url').value,bookmarkUrl);
+  assert.equal(app.ids.get('nexus-rerun-context').hidden,true);
+  assert.equal(app.ids.get('nexus-start').textContent,'Run Nexus scenario');
+  assert.equal(panel.querySelector('h1').textContent,'Street delivery.rhai');
+  assert.match(panel.textContent,/New simulation.*team\.example.*independently/);
+  assert.doesNotMatch(panel.textContent,/private-query|draft=|pinned\//);
+  assert.ok(vehicleButton(app));
+  assert.deepEqual(app.openedReports,[]);
+  assert.equal(app.calls.includes('list_scenario_vehicles'),false);
+  assert.equal(app.calls.includes('inspect_scenario'),false);
+  assert.equal(bookmarkRun(app).length,0);
+  assert.equal(app.ids.get('reports').querySelectorAll('.run-item').length,listing?0:1);
+  await app.ids.get('refresh').onclick();await settle();
+  assert.equal(app.calls.filter(name=>name==='list_runs').length,2);
+  assert.deepEqual(app.openedReports,[]);
+  assert.match(panel.textContent,/New simulation/);
+  assert.equal(app.ids.get('nexus-placement').hidden,placement==='background');
+  app.ids.get('nexus-execution').value=placement;
+  await app.ids.get('nexus-start').onclick();await settle();
+  assert.equal(bookmarkRun(app).length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(bookmarkRun(app)[0].params.arguments)),
+   placement==='browser'?{scenarioUrl:bookmarkUrl,execution:'browser'}:{scenarioUrl:bookmarkUrl});
+  assert.equal(app.ids.get('task').hidden,false);
+ }
+});
+
+test('a URL bookmark does not expose launch or inspection on a read-only App and rejects invalid input',async()=>{
+ for(const [origin,url] of [['',bookmarkUrl],['https://hub.example','https://secret:password@team.example/demo.rhai'],
+                           ['https://hub.example','file:///private/demo.rhai']]){
+  const app=fixture('motion',{ownOrigin:false,nexusOrigin:origin,listing:[],beforeInitialize:[bookmarkInput(url)]});
   await settle();
   assert.equal(app.ids.get('nexus-launch').hidden,!origin);
-  assert.equal(app.ids.get('nexus-url').value,origin?'https://team.example/delivery.rhai':undefined);
-  assert.equal(app.calls.includes('run'),false);
+  assert.equal(app.ids.get('nexus-url').value,undefined);
+  assert.equal(vehicleButton(app),undefined);
+  assert.doesNotMatch(app.ids.get('inspection').textContent,/New simulation|secret|password/);
+  assert.equal(app.calls.includes('list_scenario_vehicles'),false);
+  assert.equal(bookmarkRun(app).length,0);
  }
+});
+
+test('a late bookmark wins over earlier startup listing and report reads',async()=>{
+ for(const pending of ['listing','report','default Projects']){
+  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',
+   holdListing:pending==='listing',holdRunRead:pending==='report',
+   bareEntry:pending==='default Projects',holdProjectList:pending==='default Projects'});
+  await settle();
+  assert.equal(app.ids.get('project-view').hidden,pending!=='default Projects');
+  const reads=app.openedReports.length;
+  assert.equal(reads,pending==='report'?1:0);
+  const entry=bookmarkInput(bookmarkUrl);
+  app.sendNotification(entry.method,entry.params);
+  await settle();
+  app.releaseListingReads();app.releaseRunReads();app.releaseProjectLists();await settle();
+  assert.equal(app.ids.get('project-view').hidden,true);
+  assert.equal(app.ids.get('run-view').hidden,false);
+  const old=inspectedDefinition({name:'Prior Projects result'});
+  app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(old)});
+  app.sendNotification('ui/notifications/tool-result',{result:{structuredContent:{report:app.report.report}}});
+  await settle();
+  assert.equal(app.openedReports.length,reads);
+  assert.equal(app.ids.get('open').disabled,false);
+  assert.match(app.ids.get('inspection').textContent,/New simulation/);
+  assert.doesNotMatch(app.ids.get('inspection').textContent,/Prior Projects result|Go2 locomotion/);
+  assert.equal(app.ids.get('reports').querySelectorAll('.run-item').length,1);
+  assert.equal(bookmarkRun(app).length,0);
+ }
+});
+
+test('bookmark inspection reads just the current URL and clears earlier results on edit',async()=>{
+ const next='https://team.example/new-course.rhai';
+ const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',holdScenarioRead:true,
+  beforeInitialize:[bookmarkInput(bookmarkUrl)],scenarioVehicles:url=>url===bookmarkUrl?checkedProjectVehicles:null});
+ await settle();
+ const panel=app.ids.get('inspection'),field=app.ids.get('nexus-url');
+ const first=vehicleButton(app).onclick();await settle();
+ assert.match(panel.textContent,/Reading scenario vehicles/);
+ assert.deepEqual(JSON.parse(JSON.stringify(app.projectCalls.at(-1))),
+  {name:'list_scenario_vehicles',args:{scenarioUrl:bookmarkUrl}});
+ app.releaseScenarioReads();await first;
+ assert.match(panel.textContent,/warehouse-rover · Pinned ground rover/);
+ assert.match(panel.textContent,/Traction48 N/);
+ const late=vehicleButton(app).onclick();await settle();
+ field.value=next;field.emit('input');
+ assert.match(panel.textContent,/new-course\.rhai/);
+ assert.doesNotMatch(panel.textContent,/warehouse-rover|Reading scenario vehicles/);
+ const denied=vehicleButton(app).onclick();await settle();app.releaseScenarioReads();await Promise.all([late,denied]);
+ assert.match(panel.textContent,/could not be inspected/);
+ assert.doesNotMatch(panel.textContent,/warehouse-rover|private provider refusal/);
+ assert.equal(vehicleButton(app).disabled,false);
+ assert.equal(app.ids.get('nexus-start').disabled,false);
+ assert.deepEqual(JSON.parse(JSON.stringify(app.projectCalls.filter(call=>call.name==='list_scenario_vehicles').at(-1))),
+  {name:'list_scenario_vehicles',args:{scenarioUrl:next}});
+ field.value='https://user:secret@team.example/demo.rhai';field.emit('input');
+ assert.equal(vehicleButton(app),undefined);
+ assert.doesNotMatch(panel.textContent,/user|secret|warehouse-rover/);
+ assert.equal(bookmarkRun(app).length,0);
+});
+
+test('a bookmark vehicle read cannot overwrite Projects, a report, or a live Task',async()=>{
+ const run='019a5b30-0000-7000-8000-000000000007';
+ for(const view of ['projects','report','task']){
+  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',holdScenarioRead:true,
+   beforeInitialize:[bookmarkInput(bookmarkUrl)],scenarioVehicles:checkedProjectVehicles,
+   liveFamily:{manualPoll:true,statuses:{[run]:{run,state:'running',execution:'browser',
+    observations:'sim://runs/'+run+'/observations',lastTick:5}}}});
+  await settle();
+  const inspect=vehicleButton(app).onclick();await settle();
+  if(view==='projects')app.ids.get('view-projects').onclick();
+  if(view==='report')app.ids.get('reports').querySelector('.run-item').onclick();
+  if(view==='task')app.sendNotification('ui/notifications/tool-input',{arguments:{view:'task',task:run}});
+  await settle();
+  const panel=app.ids.get('inspection');
+  if(view==='projects')assert.equal(app.ids.get('project-view').hidden,false);
+  if(view==='report')assert.deepEqual(app.openedReports,[app.report.report]);
+  if(view==='task')assert.equal(app.ids.get('task').hidden,false);
+  assert.equal(vehicleButton(app),undefined);
+  const visible=panel.textContent;
+  app.releaseScenarioReads();await inspect;await settle();
+  assert.equal(panel.textContent,visible);
+  assert.doesNotMatch(panel.textContent,/warehouse-rover/);
+  assert.equal(bookmarkRun(app).length,0);
+ }
+});
+
+test('another scenario bookmark leaves a pending launch and its acknowledged Task intact',async()=>{
+ const handle='current-owner-opaque-task';
+ const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',beforeInitialize:[bookmarkInput(bookmarkUrl)],
+  holdLaunch:true,liveFamily:{manualPoll:true,launchIds:[handle]}});
+ await settle();
+ const launch=app.ids.get('nexus-start').onclick();await settle();
+ const other=bookmarkInput('https://team.example/other.rhai');
+ app.sendNotification(other.method,other.params);
+ assert.equal(app.ids.get('nexus-url').value,bookmarkUrl);
+ app.releaseLaunch();await launch;await settle();
+ app.sendNotification(other.method,other.params);await settle();
+ assert.equal(app.ids.get('nexus-url').value,bookmarkUrl);
+ assert.equal(app.ids.get('task').hidden,false);
+ assert.equal(bookmarkRun(app).length,1);
 });
 
 test('the Nexus App selects a verified delivery point without assuming pose recording access',async()=>{
