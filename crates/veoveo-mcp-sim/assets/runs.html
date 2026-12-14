@@ -2433,15 +2433,16 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick,remembe
    pair.append(section);
   }
   const table=node('ul');
+  const formatSeparation=value=>value>0&&value<0.001?'<1 mm':`${value.toFixed(3)} m`;
   for(const track of comparison.tracks){
    const format=position=>position.map(value=>value.toFixed(3)).join(', ');
    if(![track.separationM,track.peakSeparationM,...track.parentXzM,...track.childXzM].every(Number.isFinite))continue;
    const label=track.deliveryLink?`${track.entity} · ${track.deliveryLink}`:track.entity;
    const separation=track.firstDivergingTick===null?'No measured separation in the shared suffix.':
-    `First separation at tick ${track.firstDivergingTick}; peak ${track.peakSeparationM.toFixed(3)} m.`;
+    `First separation at tick ${track.firstDivergingTick}; peak ${formatSeparation(track.peakSeparationM)}.`;
    const initial=track.initialDestinationXzM?.length===2&&track.initialDestinationXzM.every(Number.isFinite)
     ?` Authored target [${format(track.initialDestinationXzM)}] m (X, Z).`:'';
-   table.append(node('li',`${label}: parent [${format(track.parentXzM)}] and child [${format(track.childXzM)}] m · ${track.separationM.toFixed(3)} m apart. ${separation}${initial}`));
+   table.append(node('li',`${label}: parent [${format(track.parentXzM)}] and child [${format(track.childXzM)}] m · ${formatSeparation(track.separationM)} apart. ${separation}${initial}`));
   }
   panel.append(pair,table);
   if(remember&&hostAppLocation&&!fullReview){

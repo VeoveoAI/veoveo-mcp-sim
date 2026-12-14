@@ -139,7 +139,44 @@ impl Rover {
 struct Rules {
     engine: Engine,
     ast: AST,
-    tick_engine: Option<Engine>,
+    step_hook: Option<(StepHook, Engine)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepHook {
+    Tick,
+    Delivery,
+}
+
+impl StepHook {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tick => "on_tick",
+            Self::Delivery => "on_delivery",
+        }
+    }
+
+    fn from_ast(ast: &AST) -> Result<Option<Self>> {
+        let defined = |hook: Self| {
+            ast.iter_functions()
+                .any(|function| function.name == hook.name())
+        };
+        let hook = match (defined(Self::Tick), defined(Self::Delivery)) {
+            (false, false) => None,
+            (true, false) => Some(Self::Tick),
+            (false, true) => Some(Self::Delivery),
+            (true, true) => anyhow::bail!("define only one of on_tick and on_delivery"),
+        };
+        if let Some(hook) = hook {
+            ensure!(
+                ast.iter_functions()
+                    .any(|function| function.name == hook.name() && function.params.len() == 2),
+                "expected {} with 2 parameters",
+                hook.name()
+            );
+        }
+        Ok(hook)
+    }
 }
 
 #[derive(Clone)]
@@ -158,46 +195,42 @@ struct AuthoredRoute {
 }
 
 impl Rules {
-    fn new(ast: AST) -> Result<Self> {
-        let mut tick_engine = None;
-        if ast
-            .iter_functions()
-            .any(|function| function.name == "on_tick")
-        {
-            ensure!(
-                ast.iter_functions()
-                    .any(|function| function.name == "on_tick" && function.params.len() == 2),
-                "Rhai on_tick requires two parameters"
-            );
+    fn new(ast: &AST) -> Result<Self> {
+        let step_hook = StepHook::from_ast(ast)?.map(|hook| {
             let mut engine = rhai_engine();
             engine.set_max_operations(10_000);
             register_tick_rover(&mut engine);
-            tick_engine = Some(engine);
-        }
+            (hook, engine)
+        });
         Ok(Self {
             engine: rhai_engine(),
             ast: ast.clone_functions_only(),
-            tick_engine,
+            step_hook,
         })
     }
 
-    fn on_tick(
+    fn after_step(
         &self,
         tick: u32,
+        delivered: bool,
         rovers: impl FnOnce() -> Vec<TickRover>,
     ) -> Result<Option<AuthoredRoute>> {
-        let Some(engine) = &self.tick_engine else {
+        let Some((hook, engine)) = &self.step_hook else {
             return Ok(None);
         };
+        if *hook == StepHook::Delivery && !delivered {
+            return Ok(None);
+        }
+        let name = hook.name();
         let observations: rhai::Array = rovers().into_iter().map(rhai::Dynamic::from).collect();
         let value = engine
             .call_fn::<rhai::Dynamic>(
                 &mut Scope::new(),
                 &self.ast,
-                "on_tick",
+                name,
                 (i64::from(tick), observations),
             )
-            .map_err(|error| script_error("on_tick", error.position()))?;
+            .map_err(|error| script_error(name, error.position()))?;
         if value.is_unit() {
             return Ok(None);
         }
@@ -205,11 +238,11 @@ impl Rules {
             .ok()
             .and_then(|value| serde_json::from_value::<AuthoredRoute>(value).ok())
             .ok_or_else(|| {
-                anyhow::anyhow!("Rhai on_tick must return () or one valid reroute map")
+                anyhow::anyhow!("Rhai {name} must return () or one valid reroute map")
             })?;
         ensure!(
             route.destination_xz_m.into_iter().all(in_arena),
-            "Rhai on_tick reroute is outside the simulation arena"
+            "Rhai {name} reroute is outside the simulation arena"
         );
         Ok(Some(route))
     }
@@ -375,6 +408,7 @@ async fn setup(
         let ast = engine
             .compile(source)
             .map_err(|error| script_error("compilation", error.position()))?;
+        let rules = Rules::new(&ast)?;
         let value = engine
             .call_fn::<rhai::Map>(&mut Scope::new(), &ast, "scenario", ())
             .map_err(|error| script_error("scenario setup", error.position()))?;
@@ -386,7 +420,6 @@ async fn setup(
         let scenario: Scenario = serde_json::from_value(config)
             .map_err(|_| anyhow::anyhow!("scenario() returned an invalid configuration"))?;
         scenario.validate()?;
-        let rules = Rules::new(ast)?;
         // Require the callback shape and return type before admitting the run.
         rules.delivery(0.0, 0.0, 0)?;
         let setup_data = urls

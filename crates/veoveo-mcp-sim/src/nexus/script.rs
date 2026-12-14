@@ -44,6 +44,12 @@ pub(crate) fn context() -> serde_json::Result<RhaiContext> {
                 "() or #{entity: string, destination_xz_m: [number, number]}",
                 true,
             ),
+            entry(
+                "on_delivery",
+                &["tick: int", "rovers: Array<TickRover>"],
+                "() or #{entity: string, destination_xz_m: [number, number]}",
+                true,
+            ),
         ],
         module_imports: "disabled".to_owned(),
         effects: vec![
@@ -62,7 +68,12 @@ pub(crate) fn context() -> serde_json::Result<RhaiContext> {
             Effect {
                 phase: "afterTick".to_owned(),
                 operation: "reroute".to_owned(),
-                description: "Return an action in on_tick for the next solver step. A caller action on the same rover takes precedence. No network effects are available in this phase.".to_owned(),
+                description: "on_tick runs after each measured step and may request a reroute for the next step. Define only one of on_tick and on_delivery. A caller action on the same rover takes precedence. No setup effects are available in either callback.".to_owned(),
+            },
+            Effect {
+                phase: "afterDelivery".to_owned(),
+                operation: "reroute".to_owned(),
+                description: "on_delivery runs once after all new deliveries in a step are committed, including the terminal step. Use delivered_this_tick to identify the rovers that delivered. The same next-step action and limits apply as for on_tick.".to_owned(),
             },
         ],
         bindings: serde_json::from_str(&inert_engine().gen_fn_metadata_to_json(false)?)?,
@@ -80,26 +91,22 @@ pub(crate) fn validate(source: &str) -> ScriptValidation {
     } else {
         match inert_engine().compile(source) {
             Err(error) => vec![diagnostic("compile", error.to_string(), error.position())],
-            Ok(ast) => [
-                ("scenario", 0, false),
-                ("delivered", 3, false),
-                ("on_tick", 2, true),
-            ]
-            .into_iter()
-            .filter(|(name, arity, optional)| {
-                (!optional || ast.iter_functions().any(|function| function.name == *name))
-                    && !ast
-                        .iter_functions()
-                        .any(|function| function.name == *name && function.params.len() == *arity)
-            })
-            .map(|(name, arity, _)| {
-                diagnostic(
-                    "entryPoint",
-                    format!("expected {name} with {arity} parameters"),
-                    rhai::Position::NONE,
-                )
-            })
-            .collect(),
+            Ok(ast) => {
+                let entry = |message| diagnostic("entryPoint", message, rhai::Position::NONE);
+                let mut diagnostics = [("scenario", 0), ("delivered", 3)]
+                    .into_iter()
+                    .filter(|(name, arity)| {
+                        !ast.iter_functions().any(|function| {
+                            function.name == *name && function.params.len() == *arity
+                        })
+                    })
+                    .map(|(name, arity)| entry(format!("expected {name} with {arity} parameters")))
+                    .collect::<Vec<_>>();
+                if let Err(error) = super::StepHook::from_ast(&ast) {
+                    diagnostics.push(entry(error.to_string()));
+                }
+                diagnostics
+            }
         }
     };
     ScriptValidation {
@@ -148,6 +155,20 @@ mod tests {
                 && bindings.contains("delivered_this_tick")
                 && bindings.contains("fetch")
         );
+        let entry_points: Vec<_> = context
+            .entry_points
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.parameters.len(), entry.optional))
+            .collect();
+        assert_eq!(
+            entry_points,
+            [
+                ("scenario", 0, false),
+                ("delivered", 3, false),
+                ("on_tick", 2, true),
+                ("on_delivery", 2, true),
+            ]
+        );
         assert!(validate("fn scenario() { fetch(\"https://absent.invalid\"); throw \"never run\"; } fn delivered(d, s, n) { false }").valid);
         let syntax = validate("fn scenario() {\n let = ;\n}");
         assert_eq!(syntax.diagnostics[0].phase, "compile");
@@ -155,30 +176,44 @@ mod tests {
         let missing = validate("fn scenario() { #{} }");
         assert_eq!(missing.diagnostics[0].phase, "entryPoint");
         assert!(!missing.valid);
-        let wrong_hook =
-            validate("fn scenario() { #{} } fn delivered(d, s, n) { false } fn on_tick(t) { () }");
-        assert_eq!(
-            wrong_hook.diagnostics[0].message,
-            "expected on_tick with 2 parameters"
-        );
     }
 
     #[test]
-    fn tick_hook_reads_measured_delivery_and_has_no_setup_effects() {
-        let rules = super::super::Rules::new(
-            inert_engine()
-                .compile(
-                    r#"
-            fn on_tick(tick, rovers) {
-                if tick == 19 && rovers[0].delivered_this_tick {
-                    #{entity: rovers[1].entity, destination_xz_m: [7.0, 4.0]}
-                }
-            }
-        "#,
-                )
-                .unwrap(),
-        )
-        .unwrap();
+    fn validates_the_same_callback_names_and_arities_as_admission() {
+        let scenario = "fn scenario() { #{} } fn delivered(d, s, n) { false }";
+        for (hooks, message) in [
+            ("fn on_tick(t) { () }", "expected on_tick with 2 parameters"),
+            (
+                "fn on_delivery(t, r, n) { () }",
+                "expected on_delivery with 2 parameters",
+            ),
+            (
+                "fn on_tick(t, r) { () } fn on_delivery(t, r) { () }",
+                "define only one of on_tick and on_delivery",
+            ),
+        ] {
+            let source = format!("{scenario} {hooks}");
+            let outcome = validate(&source);
+            assert!(!outcome.valid);
+            assert_eq!(outcome.diagnostics.len(), 1);
+            assert_eq!(outcome.diagnostics[0].phase, "entryPoint");
+            assert_eq!(outcome.diagnostics[0].message, message);
+            let ast = inert_engine().compile(&source).unwrap();
+            let error = super::super::Rules::new(&ast).err().unwrap();
+            assert_eq!(error.to_string(), message);
+        }
+        for name in ["on_tick", "on_delivery"] {
+            let source =
+                format!("{scenario} fn {name}(t) {{ throw \"helper\"; }} fn {name}(t, r) {{ () }}");
+            assert!(validate(&source).valid);
+            let ast = inert_engine().compile(&source).unwrap();
+            let rules = super::super::Rules::new(&ast).unwrap();
+            assert!(rules.after_step(1, true, Vec::new).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn callbacks_share_the_delivery_observation_and_restricted_engine() {
         let rovers = || {
             vec![
                 super::super::TickRover {
@@ -195,20 +230,43 @@ mod tests {
                 },
             ]
         };
-        assert!(rules.on_tick(18, rovers).unwrap().is_none());
-        let next = rules.on_tick(19, rovers).unwrap().unwrap();
-        assert_eq!(next.entity, "yard");
-        assert_eq!(next.destination_xz_m, [7.0, 4.0]);
-        let disallowed = super::super::Rules::new(
-            inert_engine()
-                .compile(
-                    r#"
-            fn on_tick(tick, rovers) { fetch("https://absent.invalid/") }
-        "#,
-                )
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(disallowed.on_tick(19, rovers).is_err());
+        for name in ["on_tick", "on_delivery"] {
+            let source = format!(
+                r#"fn {name}(tick, rovers) {{
+                    if tick == 19 && rovers[0].delivered_this_tick {{
+                        #{{entity: rovers[1].entity, destination_xz_m: [7.0, 4.0]}}
+                    }}
+                }}"#
+            );
+            let ast = inert_engine().compile(&source).unwrap();
+            let rules = super::super::Rules::new(&ast).unwrap();
+            if name == "on_delivery" {
+                assert!(
+                    rules
+                        .after_step(18, false, || panic!("no delivery observation needed"))
+                        .unwrap()
+                        .is_none()
+                );
+            } else {
+                assert!(rules.after_step(18, false, rovers).unwrap().is_none());
+            }
+            let next = rules.after_step(19, true, rovers).unwrap().unwrap();
+            assert_eq!(next.entity, "yard");
+            assert_eq!(next.destination_xz_m, [7.0, 4.0]);
+
+            for operation in ["fetch", "describe_vehicle"] {
+                let source = format!(
+                    r#"fn {name}(tick, rovers) {{ {operation}("https://absent.invalid/") }}"#
+                );
+                let ast = inert_engine().compile(&source).unwrap();
+                let disallowed = super::super::Rules::new(&ast).unwrap();
+                let error = disallowed.after_step(19, true, rovers).unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .starts_with(&format!("Rhai {name} failed"))
+                );
+            }
+        }
     }
 }

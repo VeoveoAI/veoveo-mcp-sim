@@ -10,7 +10,7 @@ mod physical_fork;
 mod solver;
 
 use super::{
-    AuthoredRoute, InputDigests, Loaded, Rover, Rules, Scenario, TickRover, economy,
+    AuthoredRoute, InputDigests, Loaded, Rover, Rules, Scenario, StepHook, TickRover, economy,
     ledger::{Delivery, Ledger},
     live::{Command, Inbox, Reply, RunLease, TICKS_PER_SECOND},
 };
@@ -225,6 +225,7 @@ impl ScheduledReroute {
 
 pub(super) fn authored_reroute_id(run: veoveo_types::TaskId, source_tick: u32) -> uuid::Uuid {
     let mut hash = Sha256::new();
+    // Both hooks share the existing recorded identity domain.
     hash.update(b"ai.veoveo.sim.on_tick\0");
     hash.update(run.to_string());
     hash.update(source_tick.to_be_bytes());
@@ -554,7 +555,7 @@ impl Simulation {
 
     fn fill_browser_window(&mut self, limit: u32) -> Result<()> {
         if self.recording.execution != RunExecution::Browser
-            || self.rules.tick_engine.is_some()
+            || matches!(&self.rules.step_hook, Some((StepHook::Tick, _)))
             || self.pending_reroute.is_some()
         {
             return Ok(());
@@ -716,19 +717,20 @@ impl Simulation {
             self.script_reroutes += 1;
             self.recording.reroutes.push(receipt);
         }
-        if applied.is_some() || self.recording.deliveries.len() != deliveries_before {
+        let delivered = self.recording.deliveries.len() != deliveries_before;
+        if applied.is_some() || delivered {
             self.recording.native_head = self.ledger.head()?;
         }
         self.publish(&self.recording.reroutes[start..]);
         if let Some((receipt, reply)) = caller {
             let _ = reply.send(Ok(receipt));
         }
-        self.schedule_script_reroute()?;
+        self.schedule_script_reroute(delivered)?;
         Ok(applied)
     }
 
-    fn schedule_script_reroute(&mut self) -> Result<()> {
-        let Some(route) = self.rules.on_tick(self.tick, || {
+    fn schedule_script_reroute(&mut self, delivered: bool) -> Result<()> {
+        let Some(route) = self.rules.after_step(self.tick, delivered, || {
             self.vehicles
                 .iter()
                 .map(|vehicle| TickRover {
@@ -782,9 +784,14 @@ impl Simulation {
         } else if self.script_reroutes == REROUTES_PER_SOURCE {
             (AuthoredDisposition::LimitReached, None)
         } else {
-            let receipt = self
-                .apply_reroute(request)
-                .map_err(|reason| anyhow::anyhow!("Rhai on_tick reroute refused: {reason}"))?;
+            let receipt = self.apply_reroute(request).map_err(|reason| {
+                let hook = self
+                    .rules
+                    .step_hook
+                    .as_ref()
+                    .map_or("callback", |(hook, _)| hook.name());
+                anyhow::anyhow!("Rhai {hook} reroute refused: {reason}")
+            })?;
             (AuthoredDisposition::Applied, Some(receipt))
         };
         self.recording

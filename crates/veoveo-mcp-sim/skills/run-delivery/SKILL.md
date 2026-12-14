@@ -10,9 +10,12 @@ A native Hub file URL can select a pinned Lore revision and follow its package
 links. The caller also needs access to each linked vehicle publisher.
 
 - Read `sim://rhai/scenario` with `resources/read` for the setup bindings and
-  optional tick hook. `sim__validate_scenario_script` accepts `{"script":"…"}`
-  and checks compilation and entry points without reading package URLs or
-  starting a world.
+  optional callbacks. Define either `on_tick(tick, rovers)` for every measured
+  step or `on_delivery(tick, rovers)` for a step with newly committed deliveries.
+  In either callback, `delivered_this_tick` identifies the rovers whose exchanges
+  just committed. An optional reroute takes effect on the next step if admitted.
+  `sim__validate_scenario_script` accepts `{"script":"…"}` and checks compilation
+  and entry points without reading package URLs or starting a world.
 - Call `sim__list_scenario_vehicles` with `{"scenarioUrl":"…"}` for the selected
   models and effective properties. Call `sim__inspect_vehicle` with
   `{"modelUrl":"…"}` for a particular module's digest, descriptor, and declared

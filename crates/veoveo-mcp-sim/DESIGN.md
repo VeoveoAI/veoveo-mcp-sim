@@ -87,11 +87,15 @@ earliest possible delivery tick. Each undelivered rover needs at least one
 more sample and at most one settling increment per sample. Sim uses the
 smallest remaining settling count across those rovers as a conservative bound.
 The delivery tick itself uses the old controls. The next tick uses the result
-of the measured delivery. Rhai `on_tick` and a control or move being applied
-use one outstanding step at a time. Fork reconstruction without retained
-caller changes or native moves also uses the window, capped at the selected
-boundary. Prefixes containing those effects replay serially. Sim checks every
-reconstructed sample against the parent before advancing its retained prefix.
+of the measured delivery. A scenario with `on_delivery` can use this window
+through the first possible delivery, then Sim resolves any scheduled action
+before issuing another step. A scenario with `on_tick` uses one outstanding
+step even when the callback returns no action. Applying a pending callback
+action, caller command or native move also uses one outstanding step. Fork
+reconstruction without retained caller changes or native moves uses the same
+window, capped at the selected boundary. Prefixes containing those effects
+replay serially. Sim checks every reconstructed sample against the parent
+before advancing its retained prefix.
 
 When the live inbox has work waiting, Sim stops extending the window and
 drains the issued ticks. A queued command can affect the first unissued tick.
@@ -247,11 +251,16 @@ reads bounded UTF-8 setup data as the caller. Each successful input is recorded
 by digest. Module imports are disabled. Fetching ends before the first tick.
 
 An optional `on_tick(tick, rovers)` runs once after each completed solver step,
-starting at tick one. Its rovers are ordered as in `scenario()` and provide
-`entity`, measured `distance_m`, `speed_mps`, and `delivered_this_tick`. A
-delivery flag means its native exchange was already committed at that tick.
-The callback has a bounded operation budget and receives no fetch or model
-discovery capability. It may return `()` or one map with `entity` and
+starting at tick one. Alternatively, `on_delivery(tick, rovers)` runs once
+after all new delivery exchanges are committed on a step with one or more
+new deliveries, including simultaneous deliveries and the terminal step.
+Validation and admission reject defining both hooks or omitting the
+two-parameter entry for a hook name in use. In either callback, rovers are
+ordered as in `scenario()` and provide `entity`, measured `distance_m`, `speed_mps`, and
+`delivered_this_tick`. A delivery flag means its native exchange was already
+committed at that tick. Both callbacks use the same bounded operation budget
+and have no fetch or model discovery capability. A callback may return `()`
+or one map with `entity` and
 `destination_xz_m` to request a reroute at the next physics tick. This uses
 the same route limits and validation as caller control. An invalid action
 is a script error. One queued caller command is considered first at every
@@ -261,9 +270,8 @@ one. An action returned on a terminal tick is recorded as `runFinished`.
 The recording's `authoredReroutes` names each action's source tick and stable
 command ID, with `applied`, `superseded`, `runFinished` or `limitReached`
 disposition. The caller and script each have a budget of 128 applied actions
-per run. Only an
-applied action appears in the shared `reroutes` list and has an effective
-physics tick. A superseded action does not stop the world.
+per run. An applied action appears in the shared `reroutes` list with its
+effective physics tick. A superseded action leaves the world advancing.
 
 Each vehicle's separately
 published core WebAssembly module has its own interpreter instance. Authors can
@@ -2834,7 +2842,9 @@ The App identifies browser measurements as caller-supplied and explains that
 trajectory differences across execution locations can include device effects.
 Each side also shows its own final and delivery ticks. The trajectory uses
 the actual delivery link for articulated vehicles and the measured root pose
-for other vehicles.
+for other vehicles. The App shows a strictly positive separation below one
+millimetre as `<1 mm`, for both the selected tick and the peak. An exact zero
+still displays as `0.000 m`.
 
 Each side shows a chronological window of route decisions from its authorized
 recording. It includes up to four decisions before the selected tick and four

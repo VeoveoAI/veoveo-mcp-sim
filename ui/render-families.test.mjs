@@ -2897,7 +2897,10 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
   forkOrigin:{point:root,tick:0},parentReport:parent,nexusDeliveries:[],document:{frames:[{}]},
   comparisonReports:{[parent]:{poseRecording:parentRecording,recordingGeographic:true}},
   comparison:{firstRouteDifferenceTick:2,forkTick:0,tick:18,commonLastTick:18,tracks:[{entity:'cart',deliveryLink:'cargo',
-   initialDestinationXzM:[8,-1.5],parentXzM:[1,0],childXzM:[2,0],separationM:1,peakSeparationM:1,firstDivergingTick:18}],
+   initialDestinationXzM:[8,-1.5],parentXzM:[1,0],childXzM:[2,0],separationM:1,peakSeparationM:1,firstDivergingTick:18},
+   {entity:'small',parentXzM:[0,0],childXzM:[.00025,0],separationM:.00025,peakSeparationM:.0008,firstDivergingTick:17},
+   {entity:'edge',parentXzM:[0,0],childXzM:[.001,0],separationM:.001,peakSeparationM:.001,firstDivergingTick:18},
+   {entity:'same',parentXzM:[0,0],childXzM:[0,0],separationM:0,peakSeparationM:0,firstDivergingTick:null}],
    parent:{report:parent,recording:parentRecording,execution:'background',lastTick:18,geographic:true,deliveries:[],routeDecisions:{omittedBefore:1,omittedAfter:0,decisions:[
     {tick:2,entity:'cart',source:'rhai',sourceTick:1,effectiveTick:2,destinationXzM:[8,-1.5],outcome:'applied'}]}},
    child:{report,recording:childRecording,execution:'browser',lastTick:24,geographic:true,deliveries:[{entity:'cart',tick:24}],
@@ -2913,6 +2916,10 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
  await find('Compare with parent').onclick();
  assert.match(panel.textContent,/Shared tick 18 of 18/);
  assert.match(panel.textContent,/cart · cargo.*1.000 m apart/);
+ const trajectory = name=>panel.querySelectorAll('li').find(row=>row.textContent.startsWith(name+':')).textContent;
+ assert.match(trajectory('small'),/<1 mm apart\. First separation at tick 17; peak <1 mm\./);
+ assert.match(trajectory('edge'),/0\.001 m apart\. First separation at tick 18; peak 0\.001 m\./);
+ assert.match(trajectory('same'),/0\.000 m apart\. No measured separation in the shared suffix\./);
  const comparisonPanel=panel.querySelector('.nexus-comparison');
  const controls=comparisonPanel.querySelector('.comparison-toolbar');
  assert.equal(controls.querySelector('label').textContent,'Shared tick');
