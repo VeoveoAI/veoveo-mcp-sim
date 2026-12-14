@@ -501,6 +501,41 @@ mod tests {
     }
 
     #[test]
+    fn graded_initial_chassis_rejects_the_unadjusted_level_spawn() {
+        let ground = crate::api::ground::test_grid();
+        let half_extents = [0.2; 3];
+        let start = Vec3::ZERO;
+        let height =
+            super::super::terrain::chassis_height(&ground, half_extents, start, 0.0).unwrap();
+        assert!(height < 0.0);
+        let expected = chassis_spawn(start + Vec3::Y * height, half_extents[1]);
+        let admitted = ObservedVehicle {
+            entity: "rover".into(),
+            half_extents_m: half_extents,
+            start_xz_m: [0.0; 2],
+            destination_xz_m: [0.0, -1.0],
+            delivered_tick: None,
+            parts: Vec::new(),
+            delivery_link: None,
+        };
+        let spawn = Spawn {
+            root: transform(expected.x, expected.y, expected.z),
+            root_part: None,
+            parts: Vec::new(),
+            joints: Vec::new(),
+        };
+        let mut verifier = Verifier::new(&[admitted], vec![spawn], Some(ground)).unwrap();
+        let mut old = sample(0, 0.0);
+        old.roots[0].pose.translation_m[1] = chassis_spawn(start, half_extents[1]).y;
+        assert!(verifier.accept(old, 0).is_err());
+        let mut moved = sample(0, 0.0);
+        moved.roots[0].pose.translation_m[1] = expected.y;
+        let measured = verifier.accept(moved, 0).unwrap();
+        assert_eq!(measured.frame.poses[0].translation_m, expected.to_array());
+        assert_eq!(measured.grounded, [false]);
+    }
+
+    #[test]
     fn unrelated_chassis_and_detached_cargo_cannot_replace_a_valid_assembly_tick() {
         use crate::api::assembly::PartLayout;
         let parts = ["cargo", "root"]

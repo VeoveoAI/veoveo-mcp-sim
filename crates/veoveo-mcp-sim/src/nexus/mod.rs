@@ -466,13 +466,6 @@ async fn load(
             .join(&input.vehicle_url)
             .map_err(|_| anyhow::anyhow!("invalid vehicle URL"))?;
         let (mut model, module) = compiled(&urls.reader, url).await?;
-        if let (Some(ground), Some(assembly)) = (&scenario.ground, &model.ground) {
-            crate::physics_kernel::validate_assembly_terrain(
-                ground,
-                &input.physical_config(),
-                assembly,
-            )?;
-        }
         let visuals = match &mut model.ground {
             Some(ground) => visual_admission.bind(&urls.reader, &module, ground).await?,
             None => Default::default(),
@@ -500,6 +493,14 @@ async fn load(
         crate::api::assembly::recording_fits(scenario.max_ticks, part_count),
         "assembly part samples would exceed the recording byte budget"
     );
+    if let Some(ground) = &scenario.ground {
+        let assemblies = scenario
+            .vehicles
+            .iter()
+            .zip(&models)
+            .filter_map(|(input, model)| Some((input.physical_config(), model.ground.as_ref()?)));
+        crate::physics_kernel::validate_assembly_terrain(ground, assemblies)?;
+    }
     let digests = InputDigests {
         scenario: scenario_sha256,
         vehicles: vehicle_digests,
@@ -1017,7 +1018,7 @@ mod gpu_integration {
     async fn independently_published_huskies_deliver_on_four_measured_wheels() {
         check_independently_published_huskies(
             include_str!("../../../../examples/nexus-husky/delivery-with-moves.rhai"),
-            false,
+            Surface::Flat,
         )
         .await;
     }
@@ -1027,12 +1028,29 @@ mod gpu_integration {
     async fn independently_published_huskies_cross_an_authored_crown_and_deliver() {
         check_independently_published_huskies(
             include_str!("../../../../examples/nexus-husky/delivery-on-elevation.rhai"),
-            true,
+            Surface::Crown,
         )
         .await;
     }
 
-    async fn check_independently_published_huskies(scenario: &'static str, elevated: bool) {
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires native WebGPU and a built Husky controller and warehouse package"]
+    async fn independently_published_huskies_start_on_grade_and_deliver() {
+        check_independently_published_huskies(
+            include_str!("../../../../examples/nexus-husky/delivery-on-grade.rhai"),
+            Surface::Grade,
+        )
+        .await;
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Surface {
+        Flat,
+        Crown,
+        Grade,
+    }
+
+    async fn check_independently_published_huskies(scenario: &'static str, surface: Surface) {
         use nexus3d::rbd::glamx::Quat;
 
         veoveo_hub_sdk::tls::install().unwrap();
@@ -1099,6 +1117,34 @@ mod gpu_integration {
         })
         .await
         .unwrap();
+        let graded_verifier = if surface == Surface::Grade {
+            use crate::physics_kernel::measurements::Verifier;
+            let mut browser_request = request.clone();
+            browser_request.execution = crate::api::RunExecution::Browser;
+            let mut browser = verify(
+                hub.clone(),
+                caller.clone(),
+                &browser_request,
+                &admitted.input,
+            )
+            .await
+            .unwrap();
+            let configs = browser
+                .scenario
+                .vehicles
+                .iter()
+                .map(Rover::physical_config)
+                .collect::<Vec<_>>();
+            let (verifier, _) = Verifier::prepare(
+                &configs,
+                &mut browser.rovers,
+                browser.scenario.ground.take(),
+            )
+            .unwrap();
+            Some(verifier)
+        } else {
+            None
+        };
         let loaded = verify(hub, caller, &request, &admitted.input)
             .await
             .unwrap();
@@ -1124,7 +1170,7 @@ mod gpu_integration {
             std::fs::write(file, &bytes).unwrap();
         }
         let replay = crate::api::replay::Replay::read(&bytes).unwrap();
-        assert_eq!(replay.ground.is_some(), elevated);
+        assert_eq!(replay.ground.is_some(), surface != Surface::Flat);
         assert_eq!(replay.vehicles.len(), 2);
         assert_eq!(replay.frame(0).part_poses.len(), 10);
         let first = replay.frame(0);
@@ -1155,7 +1201,7 @@ mod gpu_integration {
                         rover.entity,
                         layout.link
                     );
-                    if elevated {
+                    if surface == Surface::Crown {
                         let wheel = index * 5 + part;
                         let settled = final_frame.part_poses[wheel].translation_m;
                         assert!(settled[0] > 6.5);
@@ -1184,6 +1230,9 @@ mod gpu_integration {
         assert_eq!(replay.deliveries.len(), 2);
         assert_ne!(replay.deliveries[0].tick, replay.deliveries[1].tick);
         assert_husky_native_deliveries(&store, &result, &replay);
+        if let Some(verifier) = graded_verifier {
+            check_graded_browser_verifier(verifier, &replay);
+        }
         println!(
             "recorded_bytes={} delivery_ticks={:?}",
             bytes.len(),
@@ -1193,6 +1242,57 @@ mod gpu_integration {
                 .map(|delivery| delivery.tick)
                 .collect::<Vec<_>>()
         );
+    }
+
+    fn check_graded_browser_verifier(
+        mut verifier: crate::physics_kernel::measurements::Verifier,
+        replay: &crate::api::replay::Replay,
+    ) {
+        use crate::physics_kernel::measurements::Sample;
+        let first = replay.frame(0);
+        assert!(replay.geographic_anchor.is_some());
+        assert!(first.poses[1].translation_m[1] - first.poses[0].translation_m[1] > 0.04);
+        for rover in &first.poses {
+            let up = nexus3d::rbd::glamx::Quat::from_array(rover.rotation_xyzw)
+                * nexus3d::rbd::math::Vec3::Z;
+            assert!(up.y > 0.99999);
+        }
+        let mut incorrect = Sample::from(first.clone());
+        for root in &mut incorrect.roots {
+            root.pose.translation_m[1] += 0.06;
+        }
+        for link in &mut incorrect.links {
+            link.translation_m[1] += 0.06;
+        }
+        assert!(verifier.accept(incorrect, 0).is_err());
+
+        let mut support_streak = [0; 2];
+        for tick in 0..=replay.last_tick() {
+            let frame = replay.frame(tick);
+            let evidence = verifier.accept(Sample::from(frame.clone()), tick).unwrap();
+            assert_eq!(evidence.frame, *frame);
+            if tick == 0 {
+                continue;
+            }
+            for (index, vehicle) in replay.vehicles.iter().enumerate() {
+                support_streak[index] = if evidence.grounded[index] {
+                    support_streak[index] + 1
+                } else {
+                    0
+                };
+                if replay
+                    .deliveries
+                    .iter()
+                    .any(|delivery| delivery.entity == vehicle.entity && delivery.tick == tick)
+                {
+                    assert!(
+                        support_streak[index] >= 12,
+                        "browser verifier lost support before {}",
+                        vehicle.entity
+                    );
+                }
+            }
+        }
     }
 
     fn assert_husky_native_deliveries(

@@ -147,24 +147,31 @@ fn prepare_terrain(
 ) -> Result<TerrainLaunch> {
     ensure!(ground.valid(), "invalid scenario ground grid");
     let mut shapes = Vec::new();
-    let mut heights = Vec::with_capacity(vehicles.len());
-    for (config, vehicle) in configs.iter().zip(vehicles) {
-        let (start, yaw) = spawn_heading(config);
-        let height = if let Some(assembly) = &vehicle.ground {
+    for vehicle in vehicles {
+        if let Some(assembly) = &vehicle.ground {
             shapes.extend(
                 assembly
                     .colliders()
                     .map(|collider| collider.shared_shape().clone()),
             );
-            assembly.launch_height(ground, start, yaw)?
         } else {
             shapes.push(terrain::chassis(vehicle.half_extents));
-            terrain::chassis_level(ground, vehicle.half_extents, start, yaw)?
-        };
-        heights.push(height);
+        }
     }
     let terrain_pairs =
         terrain::additional_pairs(ground, shapes.iter().map(|shape| shape.as_ref()))?;
+    let heights = configs
+        .iter()
+        .zip(vehicles)
+        .map(|(config, vehicle)| {
+            let (start, yaw) = spawn_heading(config);
+            if let Some(assembly) = &vehicle.ground {
+                assembly.launch_height(ground, start, yaw)
+            } else {
+                terrain::chassis_height(ground, vehicle.half_extents, start, yaw)
+            }
+        })
+        .collect::<Result<_>>()?;
     Ok(TerrainLaunch {
         heights,
         terrain_pairs,
@@ -172,13 +179,22 @@ fn prepare_terrain(
 }
 
 #[cfg(feature = "server")]
-pub(crate) fn validate_assembly_terrain(
+pub(crate) fn validate_assembly_terrain<'a>(
     ground: &GroundGrid,
-    config: &VehicleConfig,
-    assembly: &assembly::GroundAssembly,
+    assemblies: impl Iterator<Item = (VehicleConfig, &'a assembly::GroundAssembly)> + Clone,
 ) -> Result<()> {
-    let (start, yaw) = spawn_heading(config);
-    assembly.launch_height(ground, start, yaw).map(|_| ())
+    ensure!(ground.valid(), "invalid scenario ground grid");
+    terrain::additional_pairs(
+        ground,
+        assemblies
+            .clone()
+            .flat_map(|(_, assembly)| assembly.colliders().map(|collider| collider.shape())),
+    )?;
+    for (config, assembly) in assemblies {
+        let (start, yaw) = spawn_heading(&config);
+        assembly.launch_height(ground, start, yaw)?;
+    }
+    Ok(())
 }
 
 impl PhysicalWorld {

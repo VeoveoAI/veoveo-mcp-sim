@@ -305,17 +305,24 @@ with upward winding. This single static mesh supplies the collider and the
 local Bevy ground. Without `ground`, the existing flat collider and replay
 remain unchanged.
 
-Admitted starting colliders must fit over level ground at a common height.
-The level area covers each projected collider bound rounded out to the
-cells it overlaps. Initial placement keeps the chassis and articulated
-clearance rules. Both Nexus locations use the same topology. Sim allows up to
-8,192 potential terrain faces across the admitted collider footprints and
-requires capacity for the resulting contact rows on the actual device. Sim derives
-geometric support and deep penetration from the same primitive transforms
-and nearby triangles for background and browser samples. The geometric
-support check retains the existing upright, settled speed and delivery
-rules and requires a converged geometric query to qualify support. The
-measurement describes geometric clearance. The terrain surface covers
+At launch, each vehicle keeps its authored yaw, upright frame and relative
+link poses. Sim casts its actual convex colliders down against the bounded
+ground triangles beneath their footprints. The first contact of any collider
+sets the common vertical placement for that vehicle, with 25 mm clearance
+for an assembly or 140 mm for a simple chassis. A shared level footprint
+uses its exact height. Missing coverage or an indeterminate cast refuses the
+placement. Nexus settles the vehicle on the authored ground after launch.
+Admission uses the admitted URDF geometry. Simple chassis dimensions become
+available when the existing controller instance initializes. Both Nexus
+locations and the browser measurement verifier use the same launch
+calculation. Sim bounds terrain work to 8,192 potential faces before
+casting and requires capacity for the resulting contact rows on the actual
+device. Sim derives geometric support and deep penetration from the same
+primitive transforms and nearby triangles for background and browser
+samples. The geometric support check retains the existing upright,
+settled speed and delivery rules and requires a converged geometric query
+to qualify support. The measurement describes geometric clearance. The
+terrain surface covers
 all legal reroute destinations and their existing margin. A sample outside
 the covered arena is refused before it can establish a delivery.
 

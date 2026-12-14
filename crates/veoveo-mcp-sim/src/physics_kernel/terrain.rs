@@ -27,40 +27,103 @@ fn footprint(aabb: Aabb) -> ([f32; 2], [f32; 2]) {
     ([aabb.mins.x, aabb.mins.z], [aabb.maxs.x, aabb.maxs.z])
 }
 
-pub(super) fn launch_level<'a>(
+/// Returns the height of the surface that would place this rigid set at
+/// first contact when applied by the existing level-ground spawn code.
+pub(super) fn launch_height<'a>(
     ground: &GroundGrid,
     colliders: impl IntoIterator<Item = (&'a dyn Shape, Pose)>,
 ) -> Result<f32> {
-    let mut level = None;
+    let mut common_level = None;
+    let mut level = true;
+    let mut bottom = f32::INFINITY;
+    let mut candidates = Vec::new();
     for (shape, pose) in colliders {
-        let (min, max) = footprint(shape.compute_aabb(&pose));
-        for triangle in ground
+        let aabb = shape.compute_aabb(&pose);
+        let (min, max) = footprint(aabb);
+        let faces = ground
             .triangles_under(min, max)
             .context("a launch collider is outside the ground")?
-        {
-            for vertex in triangle {
+            .collect::<Vec<_>>();
+        ensure!(aabb.mins.y.is_finite(), "invalid launch collider footprint");
+        ensure!(!faces.is_empty(), "no launch collider footprint");
+        bottom = bottom.min(aabb.mins.y);
+        for height in faces.iter().flatten().map(|vertex| vertex[1]) {
+            level &= *common_level.get_or_insert(height) == height;
+        }
+        candidates.push((shape, pose, aabb.mins.y, faces));
+    }
+    if level {
+        // Preserve bit-for-bit placement on the existing level launch path.
+        return common_level.context("no launch collider footprint");
+    }
+
+    let mut first_contact = f32::NEG_INFINITY;
+    for (shape, pose, lowest, faces) in candidates {
+        let mut contact_for_shape = None::<f32>;
+        // The query only needs the local footprint; avoid cancellation near
+        // the outer arena coordinates before solving for a small clearance.
+        let origin = Vector::new(pose.translation.x, 0.0, pose.translation.z);
+        for face in faces {
+            let [a, b, c] = face.map(|v| Vector::from_array(v) - origin);
+            let top = a.y.max(b.y).max(c.y);
+            let low = a.y.min(b.y).min(c.y);
+            let lift = (top - lowest).max(0.0) + SUPPORT_ABOVE_M;
+            let raised =
+                Pose::from_parts(pose.translation - origin + Vector::Y * lift, pose.rotation);
+            let travel = lowest + lift - low + SUPPORT_ABOVE_M;
+            let triangle = Triangle::new(a, b, c);
+            if let Some(hit) = cast_down(shape, &raised, &triangle, travel)? {
                 ensure!(
-                    *level.get_or_insert(vertex[1]) == vertex[1],
-                    "launch collider footprints require a common level area"
+                    hit.status == query::ShapeCastStatus::Converged
+                        && hit.time_of_impact.is_finite()
+                        && hit.time_of_impact > 0.0
+                        && hit.time_of_impact <= travel,
+                    "launch terrain contact did not converge"
                 );
+                let height = lift - hit.time_of_impact;
+                contact_for_shape =
+                    Some(contact_for_shape.map_or(height, |first| first.max(height)));
             }
         }
+        let contact = contact_for_shape.context("no terrain under a launch collider")?;
+        first_contact = first_contact.max(contact);
     }
-    level.context("no launch collider footprint")
+    // The level-ground path already compensates for the assembly's lowest
+    // collider. Undo that part here so the result plus clearance is the
+    // smallest *common* translation above every shape's first contact.
+    Ok(first_contact + bottom)
+}
+
+fn cast_down(
+    shape: &dyn Shape,
+    raised: &Pose,
+    triangle: &Triangle,
+    travel: f32,
+) -> Result<Option<query::ShapeCastHit>> {
+    query::cast_shapes(
+        &Pose::IDENTITY,
+        Vector::ZERO,
+        triangle,
+        raised,
+        -Vector::Y,
+        shape,
+        query::ShapeCastOptions::with_max_time_of_impact(travel),
+    )
+    .map_err(|_| anyhow::anyhow!("ground support query rejected an admitted primitive"))
 }
 
 pub(super) fn chassis(half: [f32; 3]) -> SharedShape {
     SharedShape::cuboid(half[0], half[1], half[2])
 }
 
-pub(super) fn chassis_level(
+pub(super) fn chassis_height(
     ground: &GroundGrid,
     half: [f32; 3],
     start: Vector,
     yaw: f32,
 ) -> Result<f32> {
-    let pose = Pose::from_parts(start, Rotation::from_rotation_y(yaw));
-    launch_level(ground, [(chassis(half).as_ref(), pose)])
+    let pose = Pose::from_parts(start, Rotation::from_scaled_axis(Vector::Y * yaw));
+    launch_height(ground, [(chassis(half).as_ref(), pose)])
 }
 
 pub(super) fn additional_pairs<'a>(
@@ -112,16 +175,7 @@ pub(super) fn supports<'a>(
             let lift = (top - aabb.mins.y).max(0.0) + SUPPORT_ABOVE_M;
             let raised = Pose::from_parts(pose.translation + Vector::Y * lift, pose.rotation);
             let triangle = Triangle::new(a, b, c);
-            let contact = query::cast_shapes(
-                &Pose::IDENTITY,
-                Vector::ZERO,
-                &triangle,
-                &raised,
-                -Vector::Y,
-                shape,
-                query::ShapeCastOptions::with_max_time_of_impact(lift + SUPPORT_ABOVE_M),
-            )
-            .map_err(|_| anyhow::anyhow!("ground support query rejected an admitted primitive"))?;
+            let contact = cast_down(shape, &raised, &triangle, lift + SUPPORT_ABOVE_M)?;
             if let Some(contact) = contact {
                 let gap = contact.time_of_impact - lift;
                 ensure!(
@@ -151,14 +205,13 @@ mod tests {
         assert!(supports(&ground, [(shape.as_ref(), at(20.0, -0.3))]).is_err());
         assert!(supports(&ground, [(shape.as_ref(), at(105.0, 0.12))]).is_err());
         assert_eq!(
-            launch_level(&ground, [(shape.as_ref(), at(20.0, 0.0))]).unwrap(),
+            launch_height(&ground, [(shape.as_ref(), at(20.0, 0.0))]).unwrap(),
             0.0
         );
-        assert!(launch_level(&ground, [(shape.as_ref(), at(0.0, 0.0))]).is_err());
+        assert!(launch_height(&ground, [(shape.as_ref(), at(0.0, 0.0))]).unwrap() < 0.0);
     }
 
-    #[test]
-    fn slope_support_uses_the_high_side_and_refuses_deep_penetration() {
+    fn slope() -> GroundGrid {
         let interior = [0.0, 0.0, 0.15, 0.3, 0.3, 0.15, 0.0];
         let ground = GroundGrid {
             origin_xz_m: [0.0, 0.0],
@@ -179,6 +232,12 @@ mod tests {
             .collect(),
         };
         assert!(ground.valid());
+        ground
+    }
+
+    #[test]
+    fn slope_support_uses_the_high_side_and_refuses_deep_penetration() {
+        let ground = slope();
         let shape = chassis([0.7, 0.2, 0.1]);
         let at = |y| Pose::from_translation(Vector::new(2.2, y, 3.5));
         // Ground under the centre is 0.18 m. The right edge is at 0.285 m.
@@ -187,9 +246,80 @@ mod tests {
 
         let half = [0.15, 0.2, 0.15];
         let start = Vector::new(3.5, 0.0, 3.5);
-        let level = chassis_level(&ground, half, start, 0.4).unwrap();
+        let level = chassis_height(&ground, half, start, 0.4).unwrap();
         assert_eq!(level, 0.3);
         let spawn = super::super::chassis_spawn(start + Vector::Y * level, half[1]);
         assert!((spawn.y - (0.3 + 0.2 + 0.14)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn graded_chassis_uses_its_rotated_footprint_across_a_cell_boundary() {
+        let ground = slope();
+        let start = Vector::new(2.0, 0.0, 3.5);
+        let half = [0.3, 0.2, 0.1];
+        let yaw = 0.4_f32;
+        let extent = yaw.cos() * half[0] + yaw.sin() * half[2];
+        let expected = ground.height_at([start.x + extent, start.z]).unwrap();
+        let height = chassis_height(&ground, half, start, yaw).unwrap();
+        let actual = super::super::chassis_spawn(start + Vector::Y * height, half[1]);
+        assert!((height - expected).abs() < 2e-4);
+        assert!((actual.y - half[1] - expected - 0.14).abs() < 2e-4);
+        assert!(height > ground.height_at([start.x, start.z]).unwrap());
+    }
+
+    #[test]
+    fn rounded_wheel_uses_first_convex_contact_not_aabb_or_triangle_top() {
+        let ground = slope();
+        let radius = 0.17_f32;
+        let shape = SharedShape::cylinder(0.06, radius);
+        let pose = Pose::from_parts(
+            Vector::new(2.3, 0.0, 3.5),
+            Rotation::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        );
+        let center_height = ground
+            .height_at([pose.translation.x, pose.translation.z])
+            .unwrap();
+        let expected = center_height + radius * (1.0_f32.hypot(0.15) - 1.0);
+        let height = launch_height(&ground, [(shape.as_ref(), pose)]).unwrap();
+        assert!((height - expected).abs() < 5e-4);
+        let aabb_edge = ground
+            .height_at([pose.translation.x + radius, pose.translation.z])
+            .unwrap();
+        assert!(height < aabb_edge);
+
+        let outside = Pose::from_translation(Vector::new(105.0, 0.0, 3.5));
+        assert!(launch_height(&ground, [(shape.as_ref(), outside)]).is_err());
+    }
+
+    #[test]
+    fn rejects_an_excessive_combined_terrain_contact_budget() {
+        let grid = GroundGrid {
+            origin_xz_m: [-8.0, -8.0],
+            spacing_m: 0.5,
+            columns: 32,
+            rows: 32,
+            heights_m: vec![0.0; 32 * 32],
+        };
+        assert!(grid.valid());
+        let shape = chassis([2.0; 3]);
+        let combined = std::iter::repeat_n(shape.as_ref(), 48);
+        assert!(additional_pairs(&grid, combined).is_err());
+    }
+
+    #[test]
+    fn common_assembly_translation_preserves_relative_height() {
+        let ground = slope();
+        let shape = chassis([0.1, 0.2, 0.1]);
+        let a = Pose::from_translation(Vector::new(1.5, 0.0, 3.5));
+        let b = |y| Pose::from_translation(Vector::new(3.5, y, 3.5));
+        let height =
+            launch_height(&ground, [(shape.as_ref(), a), (shape.as_ref(), b(0.3))]).unwrap();
+        assert!((height - 0.09).abs() < 2e-4);
+        let translation = height + (0.025 + 0.2);
+        assert!((translation - 0.2 - 0.09 - 0.025).abs() < 2e-4);
+        assert!(0.3 + translation - 0.2 > 0.3 + 0.025);
+        let height =
+            launch_height(&ground, [(shape.as_ref(), a), (shape.as_ref(), b(0.0))]).unwrap();
+        assert!((height - 0.3).abs() < 2e-4);
     }
 }

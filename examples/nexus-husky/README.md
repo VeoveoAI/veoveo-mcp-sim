@@ -10,6 +10,17 @@ locally without a map or authored economy.
 independently authored elevation grid. Both lanes cross a 60 mm rise sampled
 every 0.5 m. The grid tapers to the level apron and has no geographic anchor.
 
+`delivery-on-grade.rhai` keeps the street route and anchor with an authored
+approach cut into the level apron. Two 1 m lane-centre profiles at local
+Z = −1.5 m and +1.5 m use terrain © Lantmäteriet · Markhöjdmodell via
+[Kart-API](https://kart-api.se/en/guides/elevation-sweden/), under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Both profiles
+subtract the same highest sample of 3.84 m. The scenario interpolates between
+lanes, extends the tracks across the tire footprints and beyond launch and
+detour, and tapers the edges to the authored Y = 0 apron. This is a local
+relative grade model. The existing WGS84 anchor places the scene without
+establishing surveyed ellipsoid heights or road alignment with Earth tiles.
+
 From this directory, build the controller and the existing warehouse package.
 
 ```sh

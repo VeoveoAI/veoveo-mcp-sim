@@ -114,14 +114,15 @@ impl GroundAssembly {
         position: Vector,
         heading: f32,
     ) -> Result<f32> {
-        let world = Pose::from_parts(position, Self::ground_rotation(heading));
-        super::terrain::launch_level(
+        let rotation = Pose::from_rotation(Self::ground_rotation(heading));
+        let translation = Pose::from_translation(position);
+        super::terrain::launch_height(
             ground,
             self.robot.links.iter().map(|link| {
                 let collider = &link.colliders[0].collider;
                 (
                     collider.shape(),
-                    world * *link.body.position() * *collider.position(),
+                    (translation * (rotation * *link.body.position())) * *collider.position(),
                 )
             }),
         )
