@@ -567,10 +567,10 @@ mod tests {
     #[tokio::test]
     #[ignore = "run explicitly on Linux with no GPU or software WebGPU adapter"]
     async fn background_without_a_device_classifies_the_real_webgpu_request() {
-        let error = physics::background_device()
+        let error = physics::request_background_device()
             .await
             .err()
-            .expect("test environment exposed a usable WebGPU device");
+            .expect("test requires the raw KHAL WebGPU device request to fail");
         let diagnostic = background_device_failure(RunExecution::Background, &error.into());
         assert_eq!(diagnostic, Some(BackgroundFailure::DeviceUnavailable));
         let report =

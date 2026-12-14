@@ -226,8 +226,11 @@ any readable report once the Task ends.
 For Background execution, `serverGpu: "busy"` appears in authorized Task
 and run status only while the live run is waiting for its solver slot. Sim
 requests the native WebGPU adapter and device after obtaining that slot and
-reauthorizing the inputs. If the request fails, the background Task and its
-report carry the closed `backgroundFailure: "deviceUnavailable"` diagnostic.
+reauthorizing the inputs. Before opening a world or ledger, Sim rejects a
+device that wgpu classifies as CPU software rendering. Other adapter classes
+retain the existing device-request policy. A failed request or a CPU device
+refusal gives the Background Task and its report the closed
+`backgroundFailure: "deviceUnavailable"` diagnostic.
 The stopped Task has no measured frame or new native receipt. Report
 publication and retry follow the ordinary stopped-Task path. Authorized
 Task and report views show the device diagnostic without driver details,

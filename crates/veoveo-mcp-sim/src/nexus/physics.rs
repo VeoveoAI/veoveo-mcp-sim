@@ -38,11 +38,18 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+use wgpu::DeviceType;
 
 // Keep in sync with the executing page's bounded Step queue.
 const BROWSER_STEP_WINDOW: u32 = 12;
 
-pub(super) async fn background_device() -> Result<WebGpu, BackgroundFailure> {
+async fn background_device() -> Result<WebGpu, BackgroundFailure> {
+    let backend = request_background_device().await?;
+    admit_background_adapter(backend.device().adapter_info().device_type)?;
+    Ok(backend)
+}
+
+pub(super) async fn request_background_device() -> Result<WebGpu, BackgroundFailure> {
     WebGpu::new(
         wgpu::Features::default(),
         wgpu::Limits {
@@ -52,6 +59,14 @@ pub(super) async fn background_device() -> Result<WebGpu, BackgroundFailure> {
     )
     .await
     .map_err(|_| BackgroundFailure::DeviceUnavailable)
+}
+
+fn admit_background_adapter(device_type: DeviceType) -> Result<(), BackgroundFailure> {
+    if device_type == DeviceType::Cpu {
+        tracing::info!(?device_type, "Background WebGPU CPU adapter refused");
+        return Err(BackgroundFailure::DeviceUnavailable);
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -889,5 +904,39 @@ impl Simulation {
                 delivered_tick: vehicle.layout.delivered_tick,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod background_device_tests {
+    use super::{admit_background_adapter, request_background_device};
+    use crate::api::live::BackgroundFailure;
+    use wgpu::DeviceType;
+
+    #[test]
+    fn background_adapter_policy_rejects_only_cpu() {
+        for (device_type, expected) in [
+            (DeviceType::Other, Ok(())),
+            (DeviceType::IntegratedGpu, Ok(())),
+            (DeviceType::DiscreteGpu, Ok(())),
+            (DeviceType::VirtualGpu, Ok(())),
+            (DeviceType::Cpu, Err(BackgroundFailure::DeviceUnavailable)),
+        ] {
+            assert_eq!(admit_background_adapter(device_type), expected);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "run explicitly with a requestable CPU WebGPU adapter selected by KHAL"]
+    async fn background_refuses_a_requestable_cpu_webgpu_device() {
+        let backend = request_background_device()
+            .await
+            .expect("test requires a successful KHAL WebGPU device request");
+        let device_type = backend.device().adapter_info().device_type;
+        assert_eq!(device_type, DeviceType::Cpu);
+        assert_eq!(
+            admit_background_adapter(device_type),
+            Err(BackgroundFailure::DeviceUnavailable)
+        );
     }
 }
