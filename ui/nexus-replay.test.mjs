@@ -464,6 +464,8 @@ test('browser execution diagnostics accept only closed codes and include the exp
   assert.equal(browserFailureText({ phase: 'initialMeasurement', code: 'rejectedMeasurement', expectedTick: 0 }),
     'Initial physics measurement at tick 0 rejected the measured poses.');
   assert.equal(browserFailureText({ phase: 'attach', code: 'timeout' }), 'Browser attachment timed out.');
+  assert.equal(browserFailureText({ phase: 'device', code: 'timeout' }),
+    'Browser startup timed out while preparing WebAssembly or WebGPU.');
   assert.equal(browserFailureText({ phase: 'device', code: 'private backend error' }), null);
   assert.equal(browserFailureText({ phase: 'toString', code: 'timeout' }), null);
 });
@@ -483,7 +485,9 @@ function executorPage(t) {
   const wire = [];
   const frames = [];
   const timers = [];
-  let socket, renderFailure;
+  const windowEvents = new Map();
+  const statusSignals = [];
+  let socket, renderFailure, startups = 0, startupCancellations = 0;
   let taskStatus = {};
   let now = 0, statusReads = 0, refuseAfter = Infinity;
   const delayedStatus = new Map();
@@ -504,12 +508,24 @@ function executorPage(t) {
     location: { origin: 'https://sim.example' },
     navigator: {gpu: {}},
     document: {getElementById: nodes, querySelector: selector => nodes(selector), addEventListener() {}},
-    window: {addEventListener() {}, requestAnimationFrame: task => frames.push(task),
-      setTimeout: (callback, ms) => timers.push({callback, ms})},
+    window: {
+      addEventListener: (name, callback) => windowEvents.set(name, callback),
+      requestAnimationFrame: task => frames.push(task),
+      setTimeout(callback, ms) {
+        const timer = {callback, due: now + ms};
+        timers.push(timer);
+        return timer;
+      },
+      clearTimeout(timer) {
+        const index = timers.indexOf(timer);
+        if (index !== -1) timers.splice(index, 1);
+      },
+    },
     performance: {now: () => now},
     WebSocket: Connection,
-    fetch: async url => {
+    fetch: async (url, options) => {
       assert.equal(url, `/execute/${run}/status`);
+      statusSignals.push(options.signal);
       if (++statusReads > refuseAfter) return {ok: false, status: 403};
       const value = {
         run, execution: 'browser', terminal: false,
@@ -529,7 +545,8 @@ function executorPage(t) {
   const steps = [];
   const finishes = [];
   const device = {
-    start_executor() {},
+    start_executor() { startups++; },
+    executor_cancel_startup() { startupCancellations++; },
     executor_device: () => 'fixture device',
     replay_status: () => null,
     replay_render_failure: () => renderFailure,
@@ -556,12 +573,15 @@ function executorPage(t) {
     },
     setNoWebGpu: () => { delete environment.navigator.gpu; },
     refuseStatusAfter: count => { refuseAfter = count; },
-    statusReads: () => statusReads,
+    statusReads: () => statusReads, statusSignals,
+    startupCount: () => startups, startupCancellations: () => startupCancellations,
+    pagehide: () => windowEvents.get('pagehide')(),
     pendingTimers: () => timers.length,
     advanceTimer: elapsed => {
+      timers.sort((a, b) => a.due - b.due);
       const timer = timers.shift();
       assert.ok(timer);
-      now += elapsed ?? timer.ms;
+      now = elapsed === undefined ? Math.max(now, timer.due) : now + elapsed;
       timer.callback();
     },
     setRenderFailure: code => { renderFailure = code; },
@@ -632,6 +652,148 @@ test('an incompatible Bevy device uses the typed failure without exposing its er
   assert.deepEqual(app.wire, ['{"deviceUnavailable":{}}']);
   assert.equal(app.nodes('execution-report').hidden, true);
   assert.equal(app.status(), 'This browser can’t run the simulation with WebGPU. Choose “On the server in background” when starting a new run.');
+});
+
+test('the Wasm load shares the device deadline and a late module cannot initialize', async t => {
+  const app = executorPage(t);
+  let finishLoad, signal;
+  const opening = openExecution(app.run, input => {
+    signal = input;
+    return new Promise(resolve => { finishLoad = resolve; });
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(signal.aborted, false);
+  app.advanceTimer();
+  await opening;
+  assert.equal(signal.aborted, true);
+  assert.match(app.status(), /Loading the simulation WebAssembly timed out/);
+  assert.equal(app.keepOpen(), false);
+  assert.equal(app.statusReads(), 2);
+  app.setTaskStatus({terminal: true, state: 'failed',
+    browserFailure: {phase: 'device', code: 'timeout'}, retainedReport: app.report});
+  app.socket().onopen();
+  app.socket().onopen();
+  finishLoad(app.device);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.startupCount(), 0);
+  assert.deepEqual(app.wire, ['{"deviceTimeout":{}}']);
+  assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
+  assert.equal(app.status(), 'Browser startup timed out while preparing WebAssembly or WebGPU.');
+});
+
+test('device polling stops at its deadline and drops the pending App', async t => {
+  const app = executorPage(t);
+  let polls = 0;
+  const opening = openExecution(app.run, async () => ({...app.device,
+    executor_device: () => ++polls === 1 ? null : 'ready too late',
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+  app.advanceTimer(55_000);
+  await opening;
+  assert.equal(polls, 1);
+  assert.equal(app.startupCount(), 1);
+  assert.equal(app.startupCancellations(), 1);
+  assert.match(app.status(), /Starting the Bevy WebGPU device timed out/);
+  assert.equal(app.keepOpen(), false);
+  app.setTaskStatus({terminal: true, state: 'failed', browserFailure: {phase: 'device', code: 'timeout'}});
+  app.socket().onopen();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(app.wire, ['{"deviceTimeout":{}}']);
+});
+
+test('a slow compatible device can attach before any presentation callback', async t => {
+  const app = executorPage(t);
+  let polls = 0;
+  const opening = openExecution(app.run, async () => ({...app.device,
+    executor_device: () => ++polls === 1 ? null : 'fixture device',
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.socket(), undefined);
+  app.advanceTimer(54_999);
+  await opening;
+  app.socket().onopen();
+  assert.equal(app.startupCount(), 1);
+  assert.equal(app.frames.length, 1);
+  assert.deepEqual(app.wire, ['{"device":{"profile":"fixture device"}}']);
+});
+
+test('a startup timeout rechecks attachment before opening any socket', async t => {
+  const app = executorPage(t);
+  const opening = openExecution(app.run, async () => ({...app.device, executor_device: () => null}));
+  await new Promise(resolve => setImmediate(resolve));
+  app.setTaskStatus({attachment: 'claimed', state: 'running'});
+  app.advanceTimer(55_000);
+  await opening;
+  assert.equal(app.statusReads(), 2);
+  assert.equal(app.status(), 'Another tab has already started this run.');
+  assert.equal(app.socket(), undefined);
+  assert.deepEqual(app.wire, []);
+});
+
+test('pagehide aborts authorization before the executor can start', async t => {
+  const app = executorPage(t);
+  const finish = app.delayStatusRead(1);
+  const opening = openExecution(app.run, async () => assert.fail('a departed page must not load Wasm'));
+  await new Promise(resolve => setImmediate(resolve));
+  app.pagehide();
+  assert.equal(app.statusSignals[0].aborted, true);
+  finish();
+  await opening;
+  assert.equal(app.statusReads(), 1);
+  assert.equal(app.socket(), undefined);
+  assert.equal(app.keepOpen(), false);
+});
+
+test('pagehide aborts a pending Wasm load and ignores its late completion', async t => {
+  const app = executorPage(t);
+  let finishLoad, signal;
+  const opening = openExecution(app.run, input => {
+    signal = input;
+    return new Promise(resolve => { finishLoad = resolve; });
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  app.pagehide();
+  await opening;
+  finishLoad(app.device);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(signal.aborted, true);
+  assert.equal(app.pendingTimers(), 0);
+  assert.equal(app.statusReads(), 1);
+  assert.equal(app.startupCount(), 0);
+  assert.equal(app.socket(), undefined);
+  assert.equal(app.keepOpen(), false);
+});
+
+test('pagehide drops the pending Bevy App during device polling', async t => {
+  const app = executorPage(t);
+  const opening = openExecution(app.run, async () => ({...app.device, executor_device: () => null}));
+  await new Promise(resolve => setImmediate(resolve));
+  app.pagehide();
+  await opening;
+  assert.equal(app.startupCount(), 1);
+  assert.equal(app.startupCancellations(), 1);
+  assert.equal(app.statusReads(), 1);
+  assert.equal(app.socket(), undefined);
+  assert.equal(app.keepOpen(), false);
+});
+
+test('a trapped startup cancellation cannot interrupt timeout reporting or socket close', async t => {
+  const app = executorPage(t);
+  const opening = openExecution(app.run, async () => ({...app.device,
+    executor_device: () => null,
+    executor_cancel_startup() { throw Error('private Wasm trap'); },
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+  app.advanceTimer(55_000);
+  await opening;
+  assert.equal(app.keepOpen(), false);
+  assert.equal(app.nodes('.scene').hidden, true);
+  assert.doesNotMatch(app.status(), /private Wasm trap/);
+  app.setTaskStatus({terminal: true, state: 'failed', browserFailure: {phase: 'device', code: 'timeout'}});
+  app.socket().onopen();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(app.wire, ['{"deviceTimeout":{}}']);
+  assert.equal(app.socket().readyState, 3);
 });
 
 test('a device lost before the handshake cannot start a world', async t => {
@@ -806,6 +968,27 @@ test('executor stages keep the tab open only until physics hands off to retentio
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.status(), 'Simulation complete. Report retained.');
   assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
+});
+
+test('pagehide leaves a retained stopped panel and its links available on return', async t => {
+  const app = await advancingExecutor(t);
+  const recording = '00000000-0000-0000-0000-000000000003';
+  app.setTaskStatus({terminal: true, state: 'succeeded', retainedReport: app.report, poseRecording: recording});
+  await app.event({type: 'retaining', controls: []});
+  await new Promise(resolve => setImmediate(resolve));
+  const reads = app.statusReads();
+  const replay = app.nodes('execution-replay-3d');
+  assert.equal(replay.hidden, false);
+  assert.equal(app.nodes('.scene').hidden, false);
+  app.pagehide();
+  assert.equal(app.socket().readyState, 3);
+  assert.equal(app.startupCancellations(), 0);
+  assert.equal(app.nodes('.scene').hidden, false);
+  assert.equal(replay.hidden, false);
+  assert.match(replay.href, /[?]tick=0$/);
+  assert.equal(app.statusReads(), reads);
+  app.frames.shift()();
+  assert.equal(app.frames.length, 1);
 });
 
 test('a failed bundle load clears the keep-open instruction and reports the loading phase', async t => {

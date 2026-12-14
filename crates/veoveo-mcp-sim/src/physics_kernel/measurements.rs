@@ -44,6 +44,7 @@ pub enum ClientMessage {
     Device { profile: String },
     Measure(Sample),
     DeviceUnavailable {},
+    DeviceTimeout {},
     DeviceLost {},
     ExecutionFailed {},
 }

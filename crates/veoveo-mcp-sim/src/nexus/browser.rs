@@ -135,6 +135,18 @@ fn reply_failure(message: ClientMessage) -> Code {
     }
 }
 
+fn compatibility_profile(message: ClientMessage) -> Result<String, Code> {
+    match message {
+        ClientMessage::Device { profile }
+            if (1..=512).contains(&profile.len()) && !profile.chars().any(char::is_control) =>
+        {
+            Ok(profile)
+        }
+        ClientMessage::DeviceTimeout {} => Err(Code::Timeout),
+        message => Err(reply_failure(message)),
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct VehicleModule {
@@ -221,14 +233,8 @@ impl Session {
 
     pub(super) fn compatibility(&mut self, wasm_sha256: &Digest) -> Result<Digest> {
         let failure = |code| Failure::new(Phase::Device, code, None);
-        let profile = match self.receive(FRAME_TIMEOUT).map_err(failure)? {
-            ClientMessage::Device { profile }
-                if (1..=512).contains(&profile.len()) && !profile.chars().any(char::is_control) =>
-            {
-                profile
-            }
-            message => return Err(failure(reply_failure(message)).into()),
-        };
+        let message = self.receive(FRAME_TIMEOUT).map_err(failure)?;
+        let profile = compatibility_profile(message).map_err(failure)?;
         let mut hash = Sha256::new();
         hash.update(b"veoveo-browser-physics-device\0");
         hash.update(wasm_sha256.as_str());
@@ -313,6 +319,33 @@ mod tests {
                 Err(Code::RejectedMessage)
             ));
         }
+    }
+
+    #[test]
+    fn a_closed_device_timeout_applies_only_before_the_world() {
+        let encoded = serde_json::to_string(&ClientMessage::DeviceTimeout {}).unwrap();
+        assert_eq!(encoded, r#"{"deviceTimeout":{}}"#);
+        let timeout = compatibility_profile(decode_reply(&encoded).unwrap()).unwrap_err();
+        assert_eq!(
+            serde_json::to_value(Failure::new(Phase::Device, timeout, None)).unwrap(),
+            json!({"phase":"device","code":"timeout"})
+        );
+        let measurement = Failure::measurement(0, reply_failure(decode_reply(&encoded).unwrap()));
+        assert_eq!(
+            serde_json::to_value(measurement).unwrap(),
+            json!({"phase":"initialMeasurement","code":"rejectedMessage","expectedTick":0})
+        );
+        for invalid in [
+            r#"{"deviceTimeout":{"details":"private"}}"#,
+            r#"{"deviceTimeout":null}"#,
+            r#"{"deviceTimeout":{},"deviceUnavailable":{}}"#,
+        ] {
+            assert!(matches!(decode_reply(invalid), Err(Code::RejectedMessage)));
+        }
+        assert!(matches!(
+            compatibility_profile(decode_reply(r#"{"deviceUnavailable":{}}"#).unwrap()),
+            Err(Code::DeviceUnavailable)
+        ));
     }
 
     #[test]

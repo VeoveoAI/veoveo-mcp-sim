@@ -151,7 +151,12 @@ distinguish a competing claim or terminal outcome from an attachment failure.
 
 The executing page names actual startup stages as it loads the WebAssembly,
 initializes Bevy's device, attaches to the Task, constructs the admitted
-world, and sends the first measured pose. It shows advancement once it has
+world, and sends the first measured pose. It polls one Bevy App while the
+automatic renderer initializes its WebGPU resources on the browser event
+loop. Once plugins are ready, the executor finishes the App and checks
+Nexus compatibility against the existing render device and queue. It then
+starts the same App's window runner. Device admission can complete before
+the first window update or presentation. It shows advancement once it has
 measured a requested physics step. Keep-open guidance applies while the page
 can still execute physics. It disappears when execution fails, the Task is
 terminal, or Sim takes over to retain the report. A failed attachment has a
@@ -193,12 +198,16 @@ and each replay request checks current access. The existing Task link leads to
 the report when it is readable. Refused observations clear the replay action
 and retire the displayed controls.
 
-When WebGPU is absent or Bevy cannot supply a compatible device, the page
-shows the device problem and stops requesting that the tab stay open. For a
-waiting browser Task it uses the same authorized attachment to send the
-closed `deviceUnavailable` handshake. Sim can then finish the Task with
-its device diagnostic and the page can show the terminal status and any
-readable report. A missing WebGPU API requires no Wasm load.
+The existing device startup deadline covers loading the WebAssembly and
+acquiring the render device. On expiry or page exit the browser aborts
+assembly and releases any pending App. A late module completion can't
+start the App or claim the Task. At the current, authorized waiting
+attachment, an expired startup sends the closed `deviceTimeout` handshake.
+Sim records device-phase `timeout` in the Task diagnostic. Missing WebGPU
+or an incompatible device still sends `deviceUnavailable`. These startup
+handshakes occur before world admission, and the timeout handshake is
+rejected as a measurement. The page shows the corresponding diagnostic and
+any readable report once the Task ends.
 
 For Background execution, `serverGpu: "busy"` appears in authorized Task
 and run status only while the live run is waiting for its solver slot. Sim

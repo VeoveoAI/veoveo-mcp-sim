@@ -65,9 +65,11 @@ function listen(canvas, wasm, seek, play, control) {
   });
 }
 
-async function viewer() {
+async function viewer(signal) {
   const wasm = await import('./nexus_replay.js');
-  await wasm.default({ module_or_path: new URL('./nexus_replay_bg.wasm', import.meta.url) });
+  signal?.throwIfAborted();
+  const url = new URL('./nexus_replay_bg.wasm', import.meta.url);
+  await wasm.default({ module_or_path: signal ? new Request(url, { signal }) : url });
   return wasm;
 }
 
@@ -562,6 +564,9 @@ export function browserFailureText(failure) {
   if (failure.phase === 'device' && failure.code === 'deviceUnavailable') {
     return 'This browser can’t run the simulation with WebGPU. Choose “On the server in background” when starting a new run.';
   }
+  if (failure.phase === 'device' && failure.code === 'timeout') {
+    return 'Browser startup timed out while preparing WebAssembly or WebGPU.';
+  }
   const tick = Number.isInteger(failure.expectedTick) && failure.expectedTick >= 0 && failure.expectedTick <= 4294967295
     ? ` at tick ${failure.expectedTick}` : '';
   return `${failurePhases[failure.phase]}${tick} ${failureCodes[failure.code]}.`;
@@ -569,6 +574,22 @@ export function browserFailureText(failure) {
 
 // Keep in sync with the server's BROWSER_STEP_WINDOW.
 const executorStepWindow = 12;
+const deviceStartupMs = 55_000;
+
+function untilAbort(promise, signal) {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve(promise).then(value => {
+      signal.removeEventListener('abort', abort);
+      resolve(value);
+    }, error => {
+      signal.removeEventListener('abort', abort);
+      reject(error);
+    });
+    if (signal.aborted) abort();
+  });
+}
 
 export async function openExecution(run, loadViewer = viewer) {
   const message = document.getElementById('load-state');
@@ -584,10 +605,12 @@ export async function openExecution(run, loadViewer = viewer) {
   message.hidden = true;
   scene.hidden = true;
   const path = '/execute/' + run;
+  const lifetime = new AbortController();
   let socket, panel, wasm, device, deviceProblem;
   let handshakeSent = false, active = false, processing = false, advancing = false, retaining = false;
   let failed = false, leaving = false, terminal = false;
   let retentionControls, latestStep = 0;
+  let preparingApp = false;
   let statusRead = 0;
   const queue = [];
   const statusError = 'The browser Task could not be checked. Open the Task to check access.';
@@ -595,7 +618,8 @@ export async function openExecution(run, loadViewer = viewer) {
   const readStatus = async () => {
     const read = ++statusRead;
     const response = await fetch(path + '/status', {
-      credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
+      credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)]),
     });
     if (!response.ok) throw new Error('The browser Task is unavailable.');
     const value = await response.json();
@@ -639,7 +663,14 @@ export async function openExecution(run, loadViewer = viewer) {
     }
     return value;
   };
+  const discardStartup = () => {
+    if (!preparingApp) return;
+    preparingApp = false;
+    // A trapped Wasm instance must not obstruct the browser's own cleanup.
+    try { wasm.executor_cancel_startup(); } catch {}
+  };
   const stopUnattachedScene = () => {
+    discardStartup();
     keepOpen.hidden = true;
     scene.hidden = true;
     panel?.stop();
@@ -654,18 +685,28 @@ export async function openExecution(run, loadViewer = viewer) {
     stopUnattachedScene();
     return true;
   };
+  window.addEventListener('pagehide', () => {
+    leaving = true;
+    lifetime.abort();
+    queue.length = 0;
+    try {
+      if (!terminal) stopUnattachedScene();
+    } finally {
+      socket?.close();
+    }
+  }, { once: true });
   const observeFinish = async () => {
     const until = performance.now() + 160_000;
-    do {
-      if ((await readStatus()).terminal) return;
+    while (!leaving && performance.now() < until) {
+      if ((await readStatus()).terminal || leaving) return;
       await delay(750);
-    } while (performance.now() < until);
-    if (!failed) state.textContent = 'Report publication is pending. Open the Task to see its current status.';
+    }
+    if (!failed && !leaving) state.textContent = 'Report publication is pending. Open the Task to see its current status.';
   };
 
   let startupError = statusError;
   const finish = () => void observeFinish().catch(() => {
-    if (!failed && !terminal) state.textContent = 'Open the Task to check its outcome.';
+    if (!failed && !terminal && !leaving) state.textContent = 'Open the Task to check its outcome.';
   });
   const fail = (text, signal, failedRetention = false) => {
     if (failed || (retaining && !failedRetention) || leaving || terminal) return;
@@ -674,6 +715,7 @@ export async function openExecution(run, loadViewer = viewer) {
     keepOpen.hidden = true;
     task.textContent = 'Open Task';
     state.textContent = text;
+    discardStartup();
     panel?.stop();
     if (signal && socket?.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({[signal]: {}}));
@@ -681,8 +723,8 @@ export async function openExecution(run, loadViewer = viewer) {
     socket?.close();
     if (socket && !retaining) finish();
   };
-  const unavailableDevice = text => {
-    deviceProblem = text;
+  const deviceFailure = (text, signal = 'deviceUnavailable') => {
+    deviceProblem = { text, signal };
     state.textContent = text;
     stopUnattachedScene();
   };
@@ -690,15 +732,16 @@ export async function openExecution(run, loadViewer = viewer) {
   try {
     state.textContent = 'Checking the browser Task…';
     let status = await readStatus();
-    if (stopIfUnavailable(status)) return;
+    if (leaving || stopIfUnavailable(status)) return;
     if (status.attachment === null) {
       state.textContent = 'Waiting for Sim to prepare the browser Task…';
       const attachDeadline = performance.now() + 30_000;
       while (status.attachment === null && performance.now() < attachDeadline) {
         await delay(250);
+        if (leaving) return;
         if (performance.now() >= attachDeadline) break;
         status = await readStatus();
-        if (stopIfUnavailable(status)) return;
+        if (leaving || stopIfUnavailable(status)) return;
       }
       if (status.attachment !== 'waiting') {
         fail(attachError);
@@ -706,40 +749,63 @@ export async function openExecution(run, loadViewer = viewer) {
       }
     }
     if (!navigator.gpu) {
-      unavailableDevice('Running in this browser requires WebGPU.');
+      deviceFailure('Running in this browser requires WebGPU.');
     } else {
-      const deviceDeadline = performance.now() + 55_000;
+      const startup = new AbortController();
+      const signal = AbortSignal.any([lifetime.signal, startup.signal]);
+      const deviceDeadline = performance.now() + deviceStartupMs;
+      const timer = window.setTimeout(() => startup.abort(), deviceStartupMs);
+      const expired = () => startup.signal.aborted || performance.now() >= deviceDeadline;
+      let timeoutText = 'Loading the simulation WebAssembly timed out. Open the Task for its outcome.';
+      const timedOut = () => {
+        startup.abort();
+        deviceFailure(timeoutText, 'deviceTimeout');
+      };
       keepOpen.hidden = false;
       state.textContent = 'Loading the simulation WebAssembly…';
       startupError = 'The simulation WebAssembly could not load. Open the Task for its outcome.';
-      wasm = await loadViewer();
-      state.textContent = 'Starting the Bevy WebGPU device…';
-      startupError = 'Bevy could not start a compatible WebGPU device. Open the Task for its outcome.';
-      scene.hidden = false;
-      wasm.start_executor();
-      panel = replayPanel(wasm, true, false, code => {
-        if (code === 'device-lost' && !handshakeSent) {
-          unavailableDevice('The browser lost its WebGPU device before it could start.');
-        } else {
-          const lost = code === 'device-lost';
-          fail(lost ? 'The browser lost its WebGPU device. Open the Task for its outcome.'
-            : 'Bevy could not continue rendering. Open the Task for its outcome.', lost ? 'deviceLost' : 'executionFailed');
+      try {
+        wasm = await untilAbort(loadViewer(signal), signal);
+        if (leaving) return;
+        if (!expired()) {
+          state.textContent = 'Starting the Bevy WebGPU device…';
+          startupError = 'Bevy could not start a compatible WebGPU device. Open the Task for its outcome.';
+          timeoutText = 'Starting the Bevy WebGPU device timed out. Open the Task for its outcome.';
+          scene.hidden = false;
+          preparingApp = true;
+          wasm.start_executor();
+          panel = replayPanel(wasm, true, false, code => {
+            if (code === 'device-lost' && !handshakeSent) {
+              deviceFailure('The browser lost its WebGPU device before it could start.');
+            } else {
+              const lost = code === 'device-lost';
+              fail(lost ? 'The browser lost its WebGPU device. Open the Task for its outcome.'
+                : 'Bevy could not continue rendering. Open the Task for its outcome.', lost ? 'deviceLost' : 'executionFailed');
+            }
+          });
+          while (!failed && !leaving && !deviceProblem && !device && !expired()) {
+            try {
+              device = wasm.executor_device();
+              if (device) preparingApp = false;
+            } catch {
+              if (!expired()) deviceFailure(startupError);
+            }
+            if (!device && !deviceProblem && !expired()) await untilAbort(delay(100), signal);
+          }
         }
-      });
-      while (!failed && !deviceProblem && !device && performance.now() < deviceDeadline) {
-        try {
-          device = wasm.executor_device();
-        } catch {
-          unavailableDevice(startupError);
-        }
-        if (!device && !deviceProblem) await delay(100);
+        if (failed || leaving) return;
+        if (!deviceProblem && expired()) timedOut();
+      } catch (error) {
+        if (failed || leaving) return;
+        if (!expired()) throw error;
+        if (!deviceProblem) timedOut();
+      } finally {
+        window.clearTimeout(timer);
       }
-      if (failed) return;
-      if (!device && !deviceProblem) unavailableDevice(startupError);
     }
     startupError = statusError;
     status = await readStatus();
-    if (failed || stopIfUnavailable(status)) return;
+    if (failed || leaving || stopIfUnavailable(status)) return;
     if (status.attachment !== 'waiting') {
       stopUnattachedScene();
       fail(attachError);
@@ -753,7 +819,7 @@ export async function openExecution(run, loadViewer = viewer) {
     socket.onopen = () => {
       if (handshakeSent || failed || leaving || terminal) return;
       if (deviceProblem) {
-        fail(deviceProblem, 'deviceUnavailable');
+        fail(deviceProblem.text, deviceProblem.signal);
         return;
       }
       socket.send(JSON.stringify({device: {profile: device}}));
@@ -835,21 +901,18 @@ export async function openExecution(run, loadViewer = viewer) {
       if (!handshakeSent) {
         stopUnattachedScene();
         try {
-          if (!stopIfUnavailable(await readStatus())) state.textContent = attachError;
+          const status = await readStatus();
+          if (!leaving && !stopIfUnavailable(status)) state.textContent = attachError;
         } catch {
-          state.textContent = statusError;
+          if (!leaving) state.textContent = statusError;
         }
         return;
       }
       fail(active ? 'The browser execution connection closed. Open the Task to check its outcome.'
         : 'The connection closed before the first measurement. Open the Task to check its outcome.');
     };
-    window.addEventListener('pagehide', () => {
-      leaving = true;
-      queue.length = 0;
-      socket.close();
-    }, { once: true });
   } catch {
+    if (leaving) return;
     stopUnattachedScene();
     fail(startupError);
   }

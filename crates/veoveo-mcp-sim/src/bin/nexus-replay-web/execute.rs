@@ -2,9 +2,10 @@
 use super::browser::{begin_canvas, canvas_systems, canvas_window, stop_failed_renderer};
 use base64::Engine as _;
 use bevy::{
+    app::PluginsState,
     prelude::*,
     render::{
-        RenderApp, RenderPlugin, RenderStartup,
+        RenderApp, RenderPlugin,
         error_handler::RenderErrorHandler,
         renderer::{RenderAdapter, RenderDevice, RenderInstance, RenderQueue},
     },
@@ -34,7 +35,7 @@ const MAX_CONFIGURATION_BYTES: usize = 3 * 1024 * 1024;
 #[derive(Default)]
 struct Executor {
     device: Option<(String, GpuBackend)>,
-    device_initialization_attempted: bool,
+    preparing: Option<App>,
     unavailable: bool,
     physics: Option<App>,
     view: Option<RunObservations>,
@@ -94,52 +95,64 @@ pub fn start_executor() -> Result<(), JsError> {
     .add_systems(First, install_display)
     .add_systems(Update, canvas_systems())
     .insert_resource(RenderErrorHandler(stop_failed_renderer));
-    app.sub_app_mut(RenderApp)
-        .add_systems(RenderStartup, acquire_device);
-    app.run();
+    EXECUTOR.with_borrow_mut(|executor| executor.preparing = Some(app));
     Ok(())
 }
 
-fn acquire_device(
-    instance: Res<RenderInstance>,
-    adapter: Res<RenderAdapter>,
-    device: Res<RenderDevice>,
-    queue: Res<RenderQueue>,
-) {
-    EXECUTOR.with_borrow_mut(|executor| {
-        if std::mem::replace(&mut executor.device_initialization_attempted, true) {
-            executor.unavailable = true;
-            return;
-        }
-        match browser::backend(&instance, &adapter, &device, &queue) {
-            Ok(backend) => {
-                let info = adapter.get_info();
-                let limits = device.wgpu_device().limits();
-                let tag = format!(
-                    "{}:{}:{}:{}:{}",
-                    info.vendor,
-                    info.device,
-                    info.name,
-                    limits.max_compute_workgroup_storage_size,
-                    limits.max_storage_buffers_per_shader_stage
-                );
-                executor.device = Some((tag, backend));
-            }
-            Err(_) => {
-                executor.unavailable = true;
-            }
-        }
-    });
+fn acquire_device(app: &App) -> Option<(String, GpuBackend)> {
+    let render = app.get_sub_app(RenderApp)?.world();
+    let instance = render.get_resource::<RenderInstance>()?;
+    let adapter = render.get_resource::<RenderAdapter>()?;
+    let device = render.get_resource::<RenderDevice>()?;
+    let queue = render.get_resource::<RenderQueue>()?;
+    let backend = browser::backend(instance, adapter, device, queue).ok()?;
+    let info = adapter.get_info();
+    let limits = device.wgpu_device().limits();
+    let tag = format!(
+        "{}:{}:{}:{}:{}",
+        info.vendor,
+        info.device,
+        info.name,
+        limits.max_compute_workgroup_storage_size,
+        limits.max_storage_buffers_per_shader_stage
+    );
+    Some((tag, backend))
 }
 
 #[wasm_bindgen]
 pub fn executor_device() -> Result<Option<String>, JsError> {
-    EXECUTOR.with_borrow(|executor| {
-        if executor.unavailable {
-            return Err(JsError::new("The executing WebGPU device is unavailable"));
-        }
-        Ok(executor.device.as_ref().map(|(tag, _)| tag.clone()))
-    })
+    let unavailable = || JsError::new("The executing WebGPU device is unavailable");
+    let preparing = EXECUTOR.with_borrow_mut(|executor| executor.preparing.take());
+    let Some(mut app) = preparing else {
+        return EXECUTOR.with_borrow(|executor| {
+            if executor.unavailable {
+                return Err(unavailable());
+            }
+            Ok(executor.device.as_ref().map(|(tag, _)| tag.clone()))
+        });
+    };
+    // Bevy completes the automatic renderer future on the JS event loop. Finish
+    // the same App here so the handshake is independent of winit's first update.
+    if app.plugins_state() != PluginsState::Ready {
+        EXECUTOR.with_borrow_mut(|executor| executor.preparing = Some(app));
+        return Ok(None);
+    }
+    app.finish();
+    let Some(device) = acquire_device(&app) else {
+        EXECUTOR.with_borrow_mut(|executor| executor.unavailable = true);
+        return Err(unavailable());
+    };
+    let tag = device.0.clone();
+    app.cleanup();
+    EXECUTOR.with_borrow_mut(|executor| executor.device = Some(device));
+    app.run();
+    Ok(Some(tag))
+}
+
+#[wasm_bindgen]
+pub fn executor_cancel_startup() {
+    let pending = EXECUTOR.with_borrow_mut(|executor| executor.preparing.take());
+    drop(pending);
 }
 
 #[wasm_bindgen]
