@@ -1,12 +1,15 @@
 //! Authenticated local-metre replay of one report's verified recording member.
 use super::{Service, client, refused};
-use crate::api::{RunInspection, live::ReadVehicleVisual};
+use crate::api::{
+    RunInspection,
+    live::{ObservationState, ReadVehicleVisual, RunObservations},
+};
 use anyhow::{Context as _, Result, ensure};
 use axum::{
     Extension, Router,
     body::Bytes,
     extract::{Path, Query, State, rejection::QueryRejection},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -312,13 +315,29 @@ async fn live_observations(
     let Ok(task) = service.live.observer_task(&identity, run).await else {
         return refused();
     };
-    let view = service
+    let (view, report) = service
         .live
         .observations(&task, || {
             client(&calls, &identity, &bearer, &service.http).ok()
         })
         .await;
-    private_bytes("application/json", axum::Json(view))
+    observation_response(view, report)
+}
+
+fn observation_response(view: RunObservations, report: Option<ArtifactId>) -> Response {
+    let link = report
+        .filter(|_| view.state == ObservationState::Stopped && !view.frames.is_empty())
+        .map(|report| {
+            HeaderValue::from_str(&format!(
+                "</review/{report}/3d>; rel=related; type=\"text/html\""
+            ))
+            .expect("a report UUID forms a valid replay link")
+        });
+    let mut response = private_bytes("application/json", axum::Json(view));
+    if let Some(link) = link {
+        response.headers_mut().insert(header::LINK, link);
+    }
+    response
 }
 
 fn task_url(mut hub: url::Url, run: TaskId) -> url::Url {
@@ -506,6 +525,59 @@ mod tests {
             "private, no-store"
         );
         assert!(!PAGE.contains("http://") && !PAGE.contains("https://"));
+    }
+
+    #[tokio::test]
+    async fn observation_link_requires_an_admitted_nonempty_stopped_window() {
+        use crate::api::live::{NEXUS_FRAME, ObservationFrame};
+
+        let report = ArtifactId::new();
+        let link = format!("</review/{report}/3d>; rel=related; type=\"text/html\"");
+        for (state, admitted, empty, linked) in [
+            (ObservationState::Waiting, Some(report), true, false),
+            (ObservationState::Advancing, Some(report), false, false),
+            (ObservationState::Stopped, Some(report), true, false),
+            (ObservationState::Stopped, None, false, false),
+            (ObservationState::Stopped, Some(report), false, true),
+        ] {
+            let view = RunObservations {
+                run: TaskId::new(),
+                frame: NEXUS_FRAME.into(),
+                state,
+                ticks_per_second: 60,
+                geographic_anchor: None,
+                ground: None,
+                vehicles: Vec::new(),
+                first_tick: (!empty).then_some(1),
+                last_tick: (!empty).then_some(1),
+                frames: if empty {
+                    Vec::new()
+                } else {
+                    vec![ObservationFrame {
+                        tick: 1,
+                        poses: Vec::new(),
+                        part_poses: Vec::new(),
+                    }]
+                },
+                routes: Vec::new(),
+            };
+            let expected = serde_json::to_vec(&view).unwrap();
+            let response = observation_response(view, admitted);
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            let actual = response.headers().get(header::LINK);
+            assert_eq!(
+                actual.map(|value| value.to_str().unwrap()),
+                linked.then_some(link.as_str())
+            );
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), expected.as_slice());
+        }
+        assert!(!refused().headers().contains_key(header::LINK));
     }
 
     #[test]

@@ -19,7 +19,7 @@ export function recordingRequest(page) {
   return { recording, tick };
 }
 
-function executorReplayUrl(report, tick) {
+function retainedReplayUrl(report, tick) {
   const url = new URL(`/review/${report}/3d`, location.origin);
   url.searchParams.set('tick', tick);
   return url.href;
@@ -157,25 +157,24 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
   const vehicles = document.getElementById('vehicles');
   const appearance = document.getElementById('vehicle-appearance');
   const controls = ['camera', 'camera-help', 'vehicles', 'transport'].map(id => document.getElementById(id));
-  const executor = live && !observer;
   const windowNote = document.getElementById('delivery-window-note');
   const help = document.getElementById('playback-help');
   let ready = false;
   let stopped = false;
-  let executionEnded = false;
+  let liveEnded = false;
   let retainedReport, status;
   const inspection = live ? null : vehicleInspection(wasm, document);
   const control = (action, value = 0) => {
-    if (executor && (stopped || (action === 'toggle' && (executionEnded || status?.stopped)))) return;
+    if (live && (stopped || (action === 'toggle' && (liveEnded || status?.stopped)))) return;
     inspection?.invalidate();
     wasm.replay_control(action, value);
   };
   listen(canvas, wasm, seek, play, control);
   const rows = new Map();
   const outsideWindow = tick => tick < status.firstTick || tick > status.lastTick;
-  function syncExecutorControls() {
-    if (!executor || !status) return;
-    const ended = executionEnded || status.stopped || stopped;
+  function syncLiveControls() {
+    if (!live || !status) return;
+    const ended = liveEnded || status.stopped || stopped;
     play.hidden = ended;
     const guidance = ended
       ? 'Final observation window. Left and right step a tick within it. Home and End jump to either end.'
@@ -248,10 +247,11 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
           row.jump.type = 'button';
           row.jump.textContent = `${vehicle.entity} · tick ${vehicle.deliveryTick}`;
           row.jump.addEventListener('click', () => {
-            if (!executor) {
+            if (stopped) return;
+            if (!live) {
               control('seek', vehicle.deliveryTick);
             } else if (outsideWindow(vehicle.deliveryTick)) {
-              if (retainedReport) location.assign(executorReplayUrl(retainedReport, vehicle.deliveryTick));
+              if (retainedReport) location.assign(retainedReplayUrl(retainedReport, vehicle.deliveryTick));
             } else {
               control('seek-exact', vehicle.deliveryTick);
             }
@@ -266,7 +266,7 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
         const pressed = String(status.focusedVehicle === vehicle.entity);
         if (focus.getAttribute('aria-pressed') !== pressed) focus.setAttribute('aria-pressed', pressed);
       }
-      syncExecutorControls();
+      syncLiveControls();
       inspection?.update(status);
     } else {
       inspection?.update();
@@ -276,14 +276,16 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
   window.requestAnimationFrame(renderUi);
   return {
     ready: () => ready,
-    finishExecution(report) {
-      executionEnded = true;
+    finishLive(report) {
+      if (stopped) return;
+      liveEnded = true;
       retainedReport = report;
-      syncExecutorControls();
+      syncLiveControls();
     },
     stop() {
       stopped = true;
-      syncExecutorControls();
+      retainedReport = undefined;
+      syncLiveControls();
       inspection?.stop();
       for (const { focus } of rows.values()) {
         focus.disabled = true;
@@ -438,10 +440,18 @@ export function liveAdmissionRefused(response) {
     || [401, 403, 404].includes(response.status);
 }
 
+function observerReport(link) {
+  const match = /^<\/review\/([a-f0-9-]{36})\/3d>; rel=related; type="text\/html"$/.exec(link);
+  return match?.[0] === link && uuid.test(match[1]) ? match[1] : undefined;
+}
+
 export async function openObserver(loadViewer = viewer) {
   const message = document.getElementById('load-state');
   const status = document.getElementById('observer-status');
   const canvas = document.getElementById('view');
+  const task = document.getElementById('observer-task');
+  const replay = document.getElementById('observer-replay-3d');
+  const report = document.getElementById('observer-report');
   document.getElementById('observer').hidden = false;
   document.getElementById('replay-title').textContent = 'Watch live in 3D';
   message.textContent = 'Waiting for live observations…';
@@ -458,6 +468,10 @@ export async function openObserver(loadViewer = viewer) {
   const refused = () => {
     wasm?.observer_refuse();
     panel?.stop();
+    for (const link of [replay, report]) {
+      link.hidden = true;
+      link.removeAttribute('href');
+    }
     for (const id of ['view', 'camera', 'camera-help', 'vehicles', 'vehicle-appearance', 'transport']) {
       document.getElementById(id).hidden = true;
     }
@@ -476,9 +490,9 @@ export async function openObserver(loadViewer = viewer) {
     wasm.start_observer(run);
     panel = replayPanel(wasm, true, true);
     while (!lifetime.signal.aborted) {
-      let input;
+      let input, response;
       try {
-        const response = await fetch(observations, {
+        response = await fetch(observations, {
           credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
           signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(65_000)]),
         });
@@ -495,8 +509,19 @@ export async function openObserver(loadViewer = viewer) {
       if (lifetime.signal.aborted) return;
       const state = wasm.observer_update(input);
       if (state === 'retained' || state === 'stopped') {
+        const admitted = state === 'retained' ? observerReport(response.headers.get('link')) : undefined;
+        panel.finishLive(admitted);
+        task.textContent = 'Open Task';
+        if (admitted) {
+          replay.href = retainedReplayUrl(admitted, 0);
+          replay.hidden = false;
+          const timeline = new URL(task.href);
+          timeline.search = new URLSearchParams({view: 'runs', report: admitted});
+          report.href = timeline.href;
+          report.hidden = false;
+        }
         status.textContent = state === 'retained'
-          ? 'This run stopped. Showing recorded observations. Open its Task to see the report.'
+          ? 'This run stopped. Showing recorded observations.'
           : 'This run stopped. Open its Task to check for a report.';
         if (!sampled && state === 'stopped') message.textContent = 'No final observation window is available.';
         else if (!panel.ready()) message.textContent = 'Starting the Bevy WebGPU viewer…';
@@ -601,7 +626,7 @@ export async function openExecution(run, loadViewer = viewer) {
         state.textContent = diagnostic ?? `${outcome} Report retained.`;
       } else state.textContent = diagnostic ?? `${outcome} No readable retained report is available.`;
       if (hasRecording) {
-        replay3d.href = executorReplayUrl(value.retainedReport, 0);
+        replay3d.href = retainedReplayUrl(value.retainedReport, 0);
         replay3d.hidden = false;
         if (value.recordingGeographic === true) {
           const url = new URL('/apps/earth/globe', report.dataset.app);
@@ -610,7 +635,7 @@ export async function openExecution(run, loadViewer = viewer) {
           replayEarth.hidden = false;
         }
       }
-      panel?.finishExecution(hasRecording ? value.retainedReport : undefined);
+      panel?.finishLive(hasRecording ? value.retainedReport : undefined);
     }
     return value;
   };
@@ -797,7 +822,7 @@ export async function openExecution(run, loadViewer = viewer) {
           retaining = true;
           keepOpen.hidden = true;
           task.textContent = 'Open Task';
-          panel?.finishExecution();
+          panel?.finishLive();
           state.textContent = 'Physics finished. Retaining the report…';
           finish();
         } else throw new Error();

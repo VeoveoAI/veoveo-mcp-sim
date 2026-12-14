@@ -688,19 +688,20 @@ impl LiveRoutes {
             .observations(&task, || {
                 Some(ArtifactClient::new(context.client().ok()?, http))
             })
-            .await)
+            .await
+            .0)
     }
 
     pub(crate) async fn observations(
         &self,
         task: &TaskSnapshot,
         artifacts: impl FnOnce() -> Option<ArtifactClient>,
-    ) -> RunObservations {
+    ) -> (RunObservations, Option<ArtifactId>) {
         let run = task.task_id;
         let stopped = task.is_terminal();
         let view = self.runs.observations(run, stopped);
         if !stopped {
-            return view;
+            return (view, None);
         }
         let candidate = match retained_report(task) {
             Some(id) => Some(id),
@@ -710,22 +711,23 @@ impl LiveRoutes {
                 .flatten(),
         };
         let Some(candidate) = candidate else {
-            return view;
+            return (view, None);
         };
         let Some(artifacts) = artifacts() else {
-            return view;
+            return (view, None);
         };
         let Some(report) = readable_report(candidate, run, &artifacts).await else {
-            return view;
+            return (view, None);
         };
         let Ok(bytes) = crate::runs::read_nexus_recording(&report, &artifacts).await else {
-            return view;
+            return (view, None);
         };
         tokio::task::spawn_blocking(move || terminal_window(run, &report, &bytes))
             .await
             .ok()
             .flatten()
-            .unwrap_or(view)
+            .map(|(window, report)| (window, Some(report)))
+            .unwrap_or((view, None))
     }
 
     pub(crate) async fn read_visual(
@@ -857,7 +859,7 @@ fn terminal_window(
     run: TaskId,
     report: &crate::api::RunInspection,
     bytes: &[u8],
-) -> Option<RunObservations> {
+) -> Option<(RunObservations, ArtifactId)> {
     let replay = crate::runs::parse_nexus_recording(report, bytes).ok()?;
     if replay.invocation != run {
         return None;
@@ -898,7 +900,7 @@ fn terminal_window(
             destination_xz_m: change.destination_xz_m,
         }))
         .collect();
-    Some(RunObservations {
+    let window = RunObservations {
         run,
         frame: NEXUS_FRAME.to_owned(),
         state: ObservationState::Stopped,
@@ -910,7 +912,8 @@ fn terminal_window(
         last_tick: Some(last),
         frames,
         routes,
-    })
+    };
+    Some((window, report.report))
 }
 
 async fn readable_report(
@@ -1377,7 +1380,8 @@ mod tests {
             recording_geographic: false,
             review_uri: None,
         };
-        let final_window = terminal_window(run, &report, &bytes).unwrap();
+        let (final_window, admitted_report) = terminal_window(run, &report, &bytes).unwrap();
+        assert_eq!(admitted_report, report.report);
         assert_eq!(final_window.ground, Some(ground));
         assert_eq!(final_window.state, ObservationState::Stopped);
         assert!(final_window.valid_window(run));

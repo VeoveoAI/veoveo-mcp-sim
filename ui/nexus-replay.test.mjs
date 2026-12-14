@@ -48,6 +48,10 @@ function observerPage(t, responses) {
       click() { events.get('click')?.(); },
       setAttribute(name, value) { attributes.set(name, value); },
       getAttribute(name) { return attributes.get(name); },
+      removeAttribute(name) {
+        if (name === 'href') delete this.href;
+        attributes.delete(name);
+      },
       append(...children) { this.children.push(...children); },
       replaceChildren() { this.children = []; },
     };
@@ -58,6 +62,9 @@ function observerPage(t, responses) {
     if (!nodes.has(id)) nodes.set(id, newNode());
     return nodes.get(id);
   };
+  element('observer-task').href = 'https://hub.example/apps/sim/runs?view=runs&task=' + run;
+  element('observer-replay-3d').hidden = true;
+  element('observer-report').hidden = true;
   const calls = [];
   const cameraCommands = [];
   const playbackCommands = [];
@@ -77,7 +84,12 @@ function observerPage(t, responses) {
       if (calls.length > 0) frame.shift()?.();
       const response = responses[calls.length];
       calls.push([url.href, options.redirect]);
-      return !response || response === 403 ? {status: 403} : {ok: true, text: async () => response};
+      if (!response || response === 403) return {status: 403};
+      return {
+        ok: true,
+        headers: {get: name => name === 'link' ? response.link ?? null : null},
+        text: async () => typeof response === 'string' ? response : response.state,
+      };
     },
   };
   for (const [key, value] of Object.entries(environment)) {
@@ -92,7 +104,10 @@ function observerPage(t, responses) {
       if (mode === 'advancing' || mode === 'retained') {
         const lastTick = mode === 'retained' ? 417 : 416;
         status = {tick: lastTick, firstTick: 400, lastTick, playing: mode === 'advancing',
-          stopped: mode === 'retained', vehicles: [{entity: 'rover', deliveryTick: lastTick === 417 ? 417 : null}]};
+          stopped: mode === 'retained', vehicles: [
+            {entity: 'rover', deliveryTick: lastTick === 417 ? 417 : null},
+            {entity: 'early', deliveryTick: 399},
+          ]};
       }
       return mode;
     },
@@ -134,9 +149,70 @@ test('an empty terminal read stops polling without claiming recorded observation
   assert.equal(app.element('deliveries').children.length, 0);
 });
 
+const observerReport = '00000000-0000-0000-0000-000000000002';
+const observerLink = '</review/' + observerReport + '/3d>; rel=related; type="text/html"';
+
+test('an admitted stopped observer opens the full recording and the exact expired delivery', async t => {
+  const app = observerPage(t, ['waiting', 'advancing', {state: 'retained', link: observerLink}]);
+  await app.open();
+  app.draw();
+  assert.equal(app.calls(), 3);
+  assert.equal(app.element('observer-task').textContent, 'Open Task');
+  assert.equal(app.element('observer-replay-3d').hidden, false);
+  assert.equal(app.element('observer-replay-3d').href, 'https://sim.example/review/' + observerReport + '/3d?tick=0');
+  assert.equal(app.element('observer-report').hidden, false);
+  assert.equal(app.element('observer-report').href, 'https://hub.example/apps/sim/runs?view=runs&report=' + observerReport);
+  assert.equal(app.element('play').hidden, true);
+  assert.match(app.element('playback-help').textContent, /Final observation window/);
+  assert.equal(app.element('delivery-window-note').hidden, true);
+  const [early, recent] = app.element('deliveries').children;
+  assert.equal(early.textContent, 'Replay early · tick 399');
+  assert.equal(early.disabled, false);
+  assert.equal(recent.textContent, 'rover · tick 417');
+  recent.click();
+  early.click();
+  assert.deepEqual(app.playbackCommands, [['seek-exact', 417]]);
+  assert.deepEqual(app.visits, ['https://sim.example/review/' + observerReport + '/3d?tick=399']);
+});
+
+for (const [label, state, link] of [
+  ['an absent Link', 'retained', undefined],
+  ['an absolute target', 'retained', observerLink.replace('</review', '<https://foreign.example/review')],
+  ['a tick in the target', 'retained', observerLink.replace('/3d>', '/3d?tick=1>')],
+  ['a malformed report ID', 'retained', observerLink.replace(observerReport, '0'.repeat(36))],
+  ['the wrong relation', 'retained', observerLink.replace('related', 'alternate')],
+  ['the wrong media type', 'retained', observerLink.replace('text/html', 'text/plain')],
+  ['multiple Link values', 'retained', observerLink + ', ' + observerLink],
+  ['a Link without observations', 'stopped', observerLink],
+  ['a mismatched window', 'invalid', observerLink],
+]) {
+  test('the observer rejects replay metadata with ' + label, async t => {
+    const app = observerPage(t, [{state:'waiting', link:observerLink},
+      {state:'advancing', link:observerLink}, {state, link}]);
+    await app.open();
+    app.draw();
+    assert.equal(app.calls(), 3);
+    for (const id of ['observer-replay-3d','observer-report']) {
+      assert.equal(app.element(id).hidden, true);
+      assert.equal(app.element(id).href, undefined);
+    }
+    const early = app.element('deliveries').children.find(button => button.textContent === 'early · tick 399');
+    if (state === 'invalid') {
+      assert.equal(app.refused(), true);
+      assert.equal(early, undefined);
+    } else {
+      assert.equal(early.disabled, true);
+      assert.equal(app.element('delivery-window-note').hidden, false);
+      early.click();
+    }
+    assert.deepEqual(app.visits, []);
+    assert.deepEqual(app.playbackCommands, []);
+  });
+}
+
 for (const refused of [403, 'invalid']) {
   test(`an unusable live read clears the previously rendered window (${refused})`, async t => {
-    const app = observerPage(t, ['advancing', refused]);
+    const app = observerPage(t, [{state:'advancing', link:observerLink}, refused]);
     await app.open();
     assert.equal(app.calls(), 2);
     assert.equal(app.refused(), true);
@@ -149,6 +225,9 @@ for (const refused of [403, 'invalid']) {
     assert.equal(oldFocus.getAttribute('aria-pressed'), 'false');
     oldFocus.click();
     assert.deepEqual(app.cameraCommands, []);
+    assert.equal(app.element('observer-replay-3d').hidden, true);
+    assert.equal(app.element('observer-report').hidden, true);
+    assert.deepEqual(app.visits, []);
   });
 }
 
@@ -215,13 +294,13 @@ test('an executor delivery either seeks the exact recent sample or opens its ret
   assert.deepEqual(page.playbackCommands, [['seek-exact',351]]);
   assert.deepEqual(page.visits, []);
 
-  panel.finishExecution();
+  panel.finishLive();
   assert.equal(page.element('play').hidden, true);
   assert.match(page.element('playback-help').textContent, /Final observation window/);
   assert.equal(east.disabled, true);
   page.element('play').click();
   assert.deepEqual(page.playbackCommands, [['seek-exact',351]]);
-  panel.finishExecution(report);
+  panel.finishLive(report);
   assert.equal(page.element('delivery-window-note').hidden, true);
   assert.equal(east.textContent, 'Replay rover-east · tick 351');
   assert.equal(east.disabled, false);
@@ -229,6 +308,14 @@ test('an executor delivery either seeks the exact recent sample or opens its ret
   west.click();
   assert.deepEqual(page.visits, [`https://sim.example/review/${report}/3d?tick=351`]);
   assert.deepEqual(page.playbackCommands, [['seek-exact',351],['seek-exact',420]]);
+  panel.stop();
+  panel.finishLive(report);
+  assert.equal(east.disabled, true);
+  assert.equal(west.disabled, true);
+  east.click();
+  west.click();
+  assert.equal(page.visits.length, 1);
+  assert.equal(page.playbackCommands.length, 2);
 });
 
 test('recording and Wasm load together and the remaining stage stays actionable after a long wait', async () => {

@@ -174,13 +174,24 @@ the Timeline, and the Task link drops its live-controls label when execution
 stops. Opening an already terminal executor shows these actions without
 loading a world or attaching a socket.
 
-The executor's canvas still holds its recent observation window. Its controls
-describe live hold and follow while running, and stepping within the last
-window when stopped. A delivery cue outside that window is disabled with an
-explanation until an admitted recording is available, then opens Sim replay at
-the actual delivery tick. A cue inside the window uses an exact seek so an
-expiry between clicking and rendering cannot select a different sample. The
-independent live observer keeps its own controls and authorization.
+The executor and independent live observer share their observation-window
+controls. They describe hold and follow while the run is active and stepping
+within the final window when it stops. A delivery cue outside that window is
+disabled with an explanation until an admitted recording is available, then
+opens Sim replay at the actual delivery tick. A cue inside the window uses an
+exact seek so an expiry between clicking and rendering cannot select a
+different sample.
+
+The independent observer uses its existing Task and recording admission. When
+the HTTP observation request validates the terminal recording and projects the
+final window, its response identifies the admitted report replay with one
+same-origin `Link` of relation `related` and type `text/html`. The JSON response
+and the MCP observation keep the same fields. After the observer accepts that
+window, it can offer **Replay in 3D** from tick zero and open an expired delivery
+at its exact tick. The viewer rebuilds the replay address from the report ID
+and each replay request checks current access. The existing Task link leads to
+the report when it is readable. Refused observations clear the replay action
+and retire the displayed controls.
 
 When WebGPU is absent or Bevy cannot supply a compatible device, the page
 shows the device problem and stops requesting that the tab stay open. For a
