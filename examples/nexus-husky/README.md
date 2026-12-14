@@ -44,6 +44,14 @@ optional 300 mm arch and front Hokuyo use separate mounts on the standard
 top plate. Conversion checks that the Hokuyo bracket meets the plate at
 its actual footprint.
 
+The example deck finish adds a removable-looking equipment cover, traction
+ribs, recessed mounting holes, fasteners and two small amber edge inserts.
+These are authored details of this simulation example. The existing curved
+Hokuyo wall gets a satin optical finish while its housing and cap keep their
+separate appearance. The details preserve the vendor mesh geometry, link
+axes and metre-scale body envelope and have no simulated sensor or control
+function.
+
 The four wheel cylinders use a 0.1778 m radius to approximate the rigid
 tire’s outer tread envelope. Measuring a pneumatic tire’s effective
 rolling radius or verifying terrain contact requires separate evidence.
