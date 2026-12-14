@@ -39,6 +39,9 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+// Keep in sync with the executing page's bounded Step queue.
+const BROWSER_STEP_WINDOW: u32 = 12;
+
 pub(super) async fn background_device() -> Result<WebGpu, BackgroundFailure> {
     WebGpu::new(
         wgpu::Features::default(),
@@ -364,6 +367,7 @@ struct Simulation {
     recording: Recording,
     max_ticks: u32,
     tick: u32,
+    issued_tick: u32,
     error: Option<anyhow::Error>,
     live: Option<RunLease>,
     pending_reroute: Option<ScheduledReroute>,
@@ -507,6 +511,7 @@ impl Simulation {
             recording,
             max_ticks,
             tick: 0,
+            issued_tick: 0,
             error: None,
             live: None,
             pending_reroute: None,
@@ -526,6 +531,10 @@ impl Simulation {
         if let Some(initial) = self.initial_move.take() {
             return self.advance_with_move(None, Some(initial)).map(|_| ());
         }
+        self.fill_browser_window(self.max_ticks)?;
+        if self.issued_tick > self.tick {
+            return self.advance(None);
+        }
         let command = self
             .live
             .as_mut()
@@ -541,6 +550,39 @@ impl Simulation {
             Some(Inbox::ApplyMove(request, reply)) => self.move_tick(request, reply),
             None => self.advance(None),
         }
+    }
+
+    fn fill_browser_window(&mut self, limit: u32) -> Result<()> {
+        if self.recording.execution != RunExecution::Browser
+            || self.rules.tick_engine.is_some()
+            || self.pending_reroute.is_some()
+        {
+            return Ok(());
+        }
+        let Some(steps) = self
+            .vehicles
+            .iter()
+            .filter_map(RoverState::steps_until_possible_delivery)
+            .min()
+        else {
+            return Ok(());
+        };
+        let through = (self.tick + steps.min(BROWSER_STEP_WINDOW)).min(self.max_ticks.min(limit));
+        if self.issued_tick >= through {
+            return Ok(());
+        }
+        let controls = self.controls();
+        while self.issued_tick < through
+            && self
+                .live
+                .as_ref()
+                .is_none_or(|live| live.commands.is_empty())
+        {
+            let tick = self.issued_tick + 1;
+            self.physics.submit(tick, &controls)?;
+            self.issued_tick = tick;
+        }
+        Ok(())
     }
 
     fn inspect_moves(
@@ -593,6 +635,11 @@ impl Simulation {
         command: Option<Command>,
         pending: Option<move_tick::PreparedMove>,
     ) -> Result<Option<economy::AppliedMove>> {
+        ensure!(
+            self.issued_tick == self.tick
+                || (command.is_none() && pending.is_none() && self.pending_reroute.is_none()),
+            "a control change cannot affect an issued step"
+        );
         let caller = command.and_then(|command| self.begin_reroute(command));
         let reroute = pending
             .as_ref()
@@ -609,8 +656,11 @@ impl Simulation {
                 .or(reroute.as_ref()),
         )?;
         let tick = self.tick + 1;
-        let controls = self.controls();
-        self.physics.submit(tick, &controls)?;
+        if tick > self.issued_tick {
+            let controls = self.controls();
+            self.physics.submit(tick, &controls)?;
+            self.issued_tick = tick;
+        }
         // An executing browser acknowledges the exact sample before any native move is posted.
         let mut measured = None;
         if self.recording.execution == RunExecution::Browser {
@@ -638,6 +688,10 @@ impl Simulation {
             if vehicle.layout.delivered_tick.is_some() || !vehicle.may_deliver(&self.rules)? {
                 continue;
             }
+            ensure!(
+                self.issued_tick == self.tick,
+                "issued controls crossed a delivery decision"
+            );
             self.recording.deliveries.push(self.ledger.post(
                 &vehicle.layout.entity,
                 self.tick,

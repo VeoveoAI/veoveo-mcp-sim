@@ -1,11 +1,13 @@
 //! A synthetic in-process peer exercises the real browser measurement and native ledger path.
-use super::{Start, run_at};
+use super::{Recording, Start, run_at};
 use crate::{
     admission::digest,
-    api::RunExecution,
-    nexus::{InputDigests, Loaded, Rover, Rules, Scenario, browser, live::LiveRuns, rhai_engine},
+    api::{RunExecution, live::RerouteVehicle, replay::Replay},
+    nexus::{
+        InputDigests, Loaded, Rover, Rules, Scenario, browser, fork, live::LiveRuns, rhai_engine,
+    },
     physics_kernel::{
-        measurements::{ClientMessage, Verifier},
+        measurements::{ClientMessage, Sample, Verifier},
         model,
         vehicle::Vehicle,
     },
@@ -20,10 +22,18 @@ use axum::{
 };
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{future::pending, io, sync::Arc, time::Duration};
+use std::{
+    future::{Future, pending},
+    io,
+    path::Path,
+    sync::Arc,
+    task::{Context, Waker},
+    time::Duration,
+};
 use tokio::{
     io::{DuplexStream, duplex},
     sync::oneshot,
+    task::JoinHandle,
 };
 use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
@@ -171,12 +181,13 @@ async fn receive(peer: &mut WebSocketStream<DuplexStream>) -> Value {
 enum FinalSample {
     Valid,
     Stale,
+    StaleWithStepsOutstanding,
     MissingLink,
     UnexpectedReceipt,
 }
 
-async fn exercise(guest: &[u8], case: FinalSample) {
-    let rover = Rover {
+fn rover() -> Rover {
+    Rover {
         vehicle_url: "test.wasm".into(),
         entity: ROVER.into(),
         properties: Vec::new(),
@@ -185,24 +196,45 @@ async fn exercise(guest: &[u8], case: FinalSample) {
         cruise_mps: 1.0,
         arrival_radius_m: 0.7,
         settle_ticks: FINAL_TICK,
-    };
-    let config = rover.physical_config();
-    let vehicle = || Vehicle::admit(model::compile(guest).unwrap(), &[]).unwrap();
-    let (verifier, _) =
-        Verifier::prepare(std::slice::from_ref(&config), &mut [vehicle()], None).unwrap();
-    let mut sample = verifier.initial_sample_for_test();
-    assert_eq!(sample.links.len(), 2);
+    }
+}
+
+fn admitted(guest: &[u8], rovers: Vec<Rover>, rule: &str, max_ticks: u32) -> (Loaded, Sample) {
+    let configs: Vec<_> = rovers.iter().map(Rover::physical_config).collect();
+    let vehicles: Vec<_> = rovers
+        .iter()
+        .map(|_| Vehicle::admit(model::compile(guest).unwrap(), &[]).unwrap())
+        .collect();
+    let mut test_vehicles = rovers
+        .iter()
+        .map(|_| Vehicle::admit(model::compile(guest).unwrap(), &[]).unwrap())
+        .collect::<Vec<_>>();
+    let (verifier, _) = Verifier::prepare(&configs, &mut test_vehicles, None).unwrap();
+    let sample = verifier.initial_sample_for_test();
+    assert_eq!(sample.links.len(), 2 * rovers.len());
     let module_sha = digest(guest);
-    let module = browser::VehicleModule::new(
-        config,
-        guest.to_vec(),
-        module_sha.clone(),
-        Vec::new(),
-        Default::default(),
-    );
+    let modules = configs
+        .into_iter()
+        .map(|config| {
+            browser::VehicleModule::new(
+                config,
+                guest.to_vec(),
+                module_sha.clone(),
+                Vec::new(),
+                Default::default(),
+            )
+        })
+        .collect();
+    let digests = InputDigests {
+        scenario: digest(rule.as_bytes()),
+        vehicles: vec![module_sha; rovers.len()],
+        setup_data: Vec::new(),
+        visuals: Vec::new(),
+        ground: None,
+    };
     let scenario = Scenario {
-        vehicles: vec![rover],
-        max_ticks: FINAL_TICK,
+        vehicles: rovers,
+        max_ticks,
         geographic_anchor: None,
         ground: None,
         native_economy: None,
@@ -210,75 +242,125 @@ async fn exercise(guest: &[u8], case: FinalSample) {
     scenario.validate().unwrap();
     let loaded = Loaded {
         scenario,
-        rovers: vec![vehicle()],
-        rules: Rules::new(rhai_engine().compile(RULE).unwrap()).unwrap(),
-        digests: InputDigests {
-            scenario: digest(RULE.as_bytes()),
-            vehicles: vec![module_sha],
-            setup_data: Vec::new(),
-            visuals: Vec::new(),
-            ground: None,
-        },
+        rovers: vehicles,
+        rules: Rules::new(rhai_engine().compile(rule).unwrap()).unwrap(),
+        digests,
         economics: None,
-        browser_inputs: vec![module],
+        browser_inputs: modules,
     };
+    (loaded, sample)
+}
 
-    let run = TaskId::new();
-    let live = Arc::new(LiveRuns::default());
-    let mut lease = live.start_at(run, RunExecution::Browser).unwrap();
-    let socket_rx = lease.browser.take().unwrap();
+type Worker = JoinHandle<anyhow::Result<(Recording, Option<browser::Session>)>>;
+
+struct Fixture {
+    run: TaskId,
+    live: Arc<LiveRuns>,
+    peer: WebSocketStream<DuplexStream>,
+    worker: Worker,
+}
+
+impl Fixture {
+    async fn start(path: &Path, loaded: Loaded, parent: Option<fork::Evidence>) -> Self {
+        let vehicle_count = loaded.scenario.vehicles.len();
+        let run = TaskId::new();
+        let live = Arc::new(LiveRuns::default());
+        let mut lease = live.start_at(run, RunExecution::Browser).unwrap();
+        let socket_rx = lease.browser.take().unwrap();
+        let worker_path = path.to_owned();
+        let (socket, mut peer) = peers(live.clone(), run, socket_rx).await;
+        let worker = tokio::task::spawn_blocking(move || {
+            let stop = CancellationToken::new();
+            let mut session = browser::Session::new(run, socket, stop.clone());
+            let compatibility = session.compatibility(&digest(b"offline browser fixture"))?;
+            run_at(
+                loaded,
+                run,
+                &worker_path,
+                &stop,
+                Some(lease),
+                Start {
+                    parent,
+                    starting_move: None,
+                    browser: Some((session, compatibility)),
+                },
+            )
+        });
+        let device = ClientMessage::Device {
+            profile: "in-process".into(),
+        };
+        peer.send(Message::Text(
+            serde_json::to_string(&device).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+        let open = receive(&mut peer).await;
+        assert_eq!(open["type"], "open");
+        assert_eq!(open["run"], json!(run));
+        assert_eq!(open["vehicles"].as_array().unwrap().len(), vehicle_count);
+        Self {
+            run,
+            live,
+            peer,
+            worker,
+        }
+    }
+}
+
+async fn send_sample(peer: &mut WebSocketStream<DuplexStream>, sample: &mut Sample, tick: u32) {
+    sample.tick = tick;
+    peer.send(Message::Text(json!({"measure":sample}).to_string().into()))
+        .await
+        .unwrap();
+}
+
+async fn read_step(
+    peer: &mut WebSocketStream<DuplexStream>,
+    tick: u32,
+    destination: [f32; 2],
+) -> Value {
+    let step = receive(peer).await;
+    assert_eq!(step["type"], "step");
+    assert_eq!(step["tick"], tick);
+    assert_eq!(step["controls"][0]["entity"], ROVER);
+    let measured: [f32; 2] =
+        serde_json::from_value(step["controls"][0]["destinationXzM"].clone()).unwrap();
+    assert_eq!(measured, destination);
+    step
+}
+
+async fn exercise(guest: &[u8], case: FinalSample) {
+    let (loaded, mut sample) = admitted(guest, vec![rover()], RULE, FINAL_TICK + 2);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("delivery.redb");
-    let worker_path = path.clone();
-    let (socket, mut peer) = peers(live.clone(), run, socket_rx).await;
-    let worker = tokio::task::spawn_blocking(move || {
-        let stop = CancellationToken::new();
-        let mut session = browser::Session::new(run, socket, stop.clone());
-        let compatibility = session.compatibility(&digest(b"offline browser fixture"))?;
-        run_at(
-            loaded,
-            run,
-            &worker_path,
-            &stop,
-            Some(lease),
-            Start {
-                parent: None,
-                starting_move: None,
-                browser: Some((session, compatibility)),
-            },
-        )
-    });
-
-    let device = ClientMessage::Device {
-        profile: "in-process".into(),
+    let Fixture {
+        run,
+        live,
+        mut peer,
+        worker,
+    } = Fixture::start(&path, loaded, None).await;
+    send_sample(&mut peer, &mut sample, 0).await;
+    for tick in 1..=FINAL_TICK {
+        let request = read_step(&mut peer, tick, rover().destination_xz_m).await;
+        assert!(request["controls"][0]["deliveredTick"].is_null());
+    }
+    assert_eq!(live.window_ticks(run), Some((0, 0)));
+    let (published_tick, native) = live.current_native(run).unwrap();
+    assert_eq!(published_tick, 0);
+    let initial = native.point;
+    assert_eq!(initial.step, 0);
+    assert!(live.claim_browser(run).is_none());
+    let sample_end = if matches!(case, FinalSample::StaleWithStepsOutstanding) {
+        FINAL_TICK - 2
+    } else {
+        FINAL_TICK
     };
-    peer.send(Message::Text(
-        serde_json::to_string(&device).unwrap().into(),
-    ))
-    .await
-    .unwrap();
-    let open = receive(&mut peer).await;
-    assert_eq!(open["type"], "open");
-    assert_eq!(open["run"], json!(run));
-    assert_eq!(open["vehicles"].as_array().unwrap().len(), 1);
-    let mut initial_head = None;
-    for tick in 0..=FINAL_TICK {
-        if tick > 0 {
-            let request = receive(&mut peer).await;
-            assert_eq!(request["type"], "step");
-            assert_eq!(request["tick"], tick);
-            assert_eq!(request["controls"][0]["entity"], ROVER);
-            assert!(request["controls"][0]["deliveredTick"].is_null());
-            assert_eq!(live.window_ticks(run), Some((0, tick - 1)));
-            let (published_tick, native) = live.current_native(run).unwrap();
-            assert_eq!(published_tick, tick - 1);
-            assert_eq!(*initial_head.get_or_insert(native.point), native.point);
-            assert_eq!(native.point.step, 0);
-        }
-        if tick == FINAL_TICK {
-            assert!(live.claim_browser(run).is_none());
-        }
-        sample.tick = if tick == FINAL_TICK && matches!(case, FinalSample::Stale) {
+    for tick in 1..=sample_end {
+        sample.tick = if tick == sample_end
+            && matches!(
+                case,
+                FinalSample::Stale | FinalSample::StaleWithStepsOutstanding
+            ) {
             tick - 1
         } else {
             tick
@@ -299,7 +381,6 @@ async fn exercise(guest: &[u8], case: FinalSample) {
     }
     let result = worker.await.unwrap();
     assert_eq!(live.window_ticks(run), None);
-    let initial = initial_head.unwrap();
     let store = Store::open(&path).unwrap();
     let reader = store.read().unwrap();
     let head = reader
@@ -313,7 +394,9 @@ async fn exercise(guest: &[u8], case: FinalSample) {
     assert_eq!(reader.last_step(initial.run).unwrap(), Some(0));
     let diagnostic = match case {
         FinalSample::Valid => None,
-        FinalSample::Stale | FinalSample::MissingLink => Some("rejectedMeasurement"),
+        FinalSample::Stale | FinalSample::StaleWithStepsOutstanding | FinalSample::MissingLink => {
+            Some("rejectedMeasurement")
+        }
         FinalSample::UnexpectedReceipt => Some("rejectedMessage"),
     };
     if let Some(code) = diagnostic {
@@ -323,7 +406,7 @@ async fn exercise(guest: &[u8], case: FinalSample) {
         let failure = error.downcast_ref::<browser::Failure>().unwrap();
         assert_eq!(
             serde_json::to_value(failure).unwrap(),
-            json!({"phase":"stepMeasurement","code":code,"expectedTick":FINAL_TICK})
+            json!({"phase":"stepMeasurement","code":code,"expectedTick":sample_end})
         );
         assert_eq!(head, Some(Target::Step(initial)));
         assert_eq!(reference, None);
@@ -372,6 +455,7 @@ async fn browser_measurement_rejection_precedes_native_delivery_commit() {
     for case in [
         FinalSample::Valid,
         FinalSample::Stale,
+        FinalSample::StaleWithStepsOutstanding,
         FinalSample::MissingLink,
         FinalSample::UnexpectedReceipt,
     ] {
@@ -379,4 +463,179 @@ async fn browser_measurement_rejection_precedes_native_delivery_commit() {
             .await
             .unwrap_or_else(|_| panic!("the in-process case {case:?} timed out"));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_window_drains_before_a_waiting_caller_command_and_stops_at_the_tick_limit() {
+    let guest = neutral_guest();
+    let mut rover = rover();
+    rover.settle_ticks = 24;
+    let initial = rover.destination_xz_m;
+    let changed = [4.0, 0.0];
+    let last_tick = 15;
+    let (loaded, mut sample) = admitted(&guest, vec![rover], RULE, last_tick);
+    let dir = tempfile::tempdir().unwrap();
+    let Fixture {
+        run,
+        live,
+        mut peer,
+        worker,
+    } = Fixture::start(&dir.path().join("limit.redb"), loaded, None).await;
+    send_sample(&mut peer, &mut sample, 0).await;
+    for tick in 1..=12 {
+        read_step(&mut peer, tick, initial).await;
+    }
+    assert_eq!(live.window_ticks(run), Some((0, 0)));
+    let mut command = std::pin::pin!(live.enqueue(RerouteVehicle {
+        run,
+        command_id: uuid::Uuid::from_u128(1),
+        entity: ROVER.into(),
+        destination_xz_m: changed,
+    }));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(command.as_mut().poll(&mut cx).is_pending());
+    for tick in 1..=12 {
+        send_sample(&mut peer, &mut sample, tick).await;
+    }
+
+    read_step(&mut peer, 13, changed).await;
+    assert_eq!(live.window_ticks(run), Some((0, 12)));
+    assert!(command.as_mut().poll(&mut cx).is_pending());
+    send_sample(&mut peer, &mut sample, 13).await;
+    let receipt = command.await.unwrap();
+    assert_eq!(receipt.effective_tick, 13);
+    for tick in 14..=last_tick {
+        read_step(&mut peer, tick, changed).await;
+    }
+    for tick in 14..=last_tick {
+        send_sample(&mut peer, &mut sample, tick).await;
+    }
+    assert_eq!(receive(&mut peer).await["type"], "retaining");
+    let (recording, _) = worker.await.unwrap().unwrap();
+    assert_eq!(recording.frames.last().unwrap().tick, last_tick);
+    assert_eq!(recording.reroutes, vec![receipt]);
+    assert!(recording.deliveries.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_browser_waits_for_rhai_tick_decisions_before_issuing_controls() {
+    let guest = neutral_guest();
+    let rule = format!(
+        "{RULE} {}",
+        r#"fn on_tick(tick, rovers) {
+            if tick == 1 { #{entity: "rover", destination_xz_m: [4.0, 0.0]} }
+            else { () }
+        }"#
+    );
+    let (loaded, mut sample) = admitted(&guest, vec![rover()], &rule, 3);
+    let dir = tempfile::tempdir().unwrap();
+    let Fixture {
+        mut peer, worker, ..
+    } = Fixture::start(&dir.path().join("script.redb"), loaded, None).await;
+    send_sample(&mut peer, &mut sample, 0).await;
+    read_step(&mut peer, 1, rover().destination_xz_m).await;
+    for tick in 1..=3 {
+        send_sample(&mut peer, &mut sample, tick).await;
+        if tick < 3 {
+            read_step(&mut peer, tick + 1, [4.0, 0.0]).await;
+        }
+    }
+    assert_eq!(receive(&mut peer).await["type"], "retaining");
+    let (recording, _) = worker.await.unwrap().unwrap();
+    assert_eq!(recording.reroutes.len(), 1);
+    assert_eq!(recording.reroutes[0].effective_tick, 2);
+    assert_eq!(recording.authored_reroutes[0].source_tick, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_fork_reconstructs_an_unchanged_prefix_before_issuing_child_controls() {
+    let guest = neutral_guest();
+    let course = || {
+        admitted(
+            &guest,
+            vec![
+                rover(),
+                Rover {
+                    entity: "second".into(),
+                    start_xz_m: [0.0, 3.0],
+                    destination_xz_m: [0.4, 3.0],
+                    settle_ticks: 16,
+                    ..rover()
+                },
+            ],
+            RULE,
+            24,
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent.redb");
+    let (loaded, mut sample) = course();
+    let Fixture {
+        run: parent_run,
+        mut peer,
+        worker,
+        ..
+    } = Fixture::start(&parent_path, loaded, None).await;
+    send_sample(&mut peer, &mut sample, 0).await;
+    for (batch, delivered) in [(1..=8, Value::Null), (9..=16, json!(8))] {
+        for tick in batch.clone() {
+            let request = read_step(&mut peer, tick, rover().destination_xz_m).await;
+            assert_eq!(request["controls"][0]["deliveredTick"], delivered);
+            assert!(request["controls"][1]["deliveredTick"].is_null());
+        }
+        for tick in batch {
+            send_sample(&mut peer, &mut sample, tick).await;
+        }
+    }
+    assert_eq!(receive(&mut peer).await["type"], "retaining");
+    let (parent, _) = worker.await.unwrap().unwrap();
+    let original = std::fs::read(&parent_path).unwrap();
+    let selected = &parent.deliveries[0];
+    assert_eq!(selected.tick, 8);
+    let evidence = fork::Evidence {
+        binding: fork::Binding {
+            parent_task: parent_run,
+            point: axionomy_studio_api::PointId::from(selected.point).to_string(),
+            tick: selected.tick,
+        },
+        point: selected.point,
+        continuation_id: parent.continuation_id.clone().unwrap(),
+        recording: Replay::read(&serde_json::to_vec(&parent).unwrap()).unwrap(),
+        authored: Vec::new(),
+        deliveries: parent.deliveries.clone(),
+        moves: Vec::new(),
+        snapshot: original.clone(),
+    };
+    let (loaded, mut sample) = course();
+    let Fixture {
+        run,
+        live,
+        mut peer,
+        worker,
+    } = Fixture::start(&dir.path().join("child.redb"), loaded, Some(evidence)).await;
+    send_sample(&mut peer, &mut sample, 0).await;
+    for tick in 1..=8 {
+        let request = read_step(&mut peer, tick, rover().destination_xz_m).await;
+        assert!(request["controls"][0]["deliveredTick"].is_null());
+    }
+    // The live child has no accepted frame until the selected native prefix is verified.
+    assert_eq!(live.window_ticks(run), None);
+    for tick in 1..=8 {
+        send_sample(&mut peer, &mut sample, tick).await;
+    }
+    for tick in 9..=16 {
+        let request = read_step(&mut peer, tick, rover().destination_xz_m).await;
+        assert_eq!(request["controls"][0]["deliveredTick"], 8);
+    }
+    assert_eq!(live.window_ticks(run), Some((8, 8)));
+    for tick in 9..=16 {
+        send_sample(&mut peer, &mut sample, tick).await;
+    }
+    assert_eq!(receive(&mut peer).await["type"], "retaining");
+    let (child, _) = worker.await.unwrap().unwrap();
+    assert_eq!(child.frames, parent.frames);
+    assert_eq!(child.deliveries[0].point, selected.point);
+    assert_eq!(child.deliveries[1].tick, parent.deliveries[1].tick);
+    assert_ne!(child.deliveries[1].point, parent.deliveries[1].point);
+    assert_eq!(std::fs::read(&parent_path).unwrap(), original);
 }

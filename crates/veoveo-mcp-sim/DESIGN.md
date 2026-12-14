@@ -80,6 +80,28 @@ and its own rules. Tick zero matches the shared chassis and URDF placement.
 The browser replies use an external JSON tag so the decoder reads decimal
 pose components directly as typed numbers. The executing Wasm encodes the
 complete measurement message and the page forwards it unchanged.
+Sim may send up to twelve existing Step messages ahead on the same socket
+when their effective controls are known and unchanged. After each accepted
+measurement, the issue window ends no later than the final scenario tick or the
+earliest possible delivery tick. Each undelivered rover needs at least one
+more sample and at most one settling increment per sample. Sim uses the
+smallest remaining settling count across those rovers as a conservative bound.
+The delivery tick itself uses the old controls. The next tick uses the result
+of the measured delivery. Rhai `on_tick` and a control or move being applied
+use one outstanding step at a time. Fork reconstruction without retained
+caller changes or native moves also uses the window, capped at the selected
+boundary. Prefixes containing those effects replay serially. Sim checks every
+reconstructed sample against the parent before advancing its retained prefix.
+
+When the live inbox has work waiting, Sim stops extending the window and
+drains the issued ticks. A queued command can affect the first unissued tick.
+Each measurement passes the existing validation and tick-ordered receipt,
+publication and pacing path. Rejection or cancellation ends consumption of
+queued samples. The browser serializes Wasm calls and bounds its Step queue
+including any executing step. Malformed, out-of-order or overflowing messages
+fail execution. Connection loss, device failure and termination discard
+unstarted work and suppress late measurements.
+
 Each articulated sample agrees with its root link and admitted joint anchors.
 The server rejects a displacement above two metres per tick or penetration
 more than a quarter metre into the admitted ground. These consistency checks leave

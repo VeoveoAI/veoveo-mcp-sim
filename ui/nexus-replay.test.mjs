@@ -397,6 +397,8 @@ function executorPage(t) {
   }
   let finishWorld, finishStep;
   const worldInputs = [];
+  const steps = [];
+  const finishes = [];
   const device = {
     start_executor() {},
     executor_device: () => 'fixture device',
@@ -406,11 +408,14 @@ function executorPage(t) {
       worldInputs.push([run, JSON.parse(input)]);
       return new Promise(resolve => { finishWorld = resolve; });
     },
-    executor_step: () => new Promise(resolve => { finishStep = resolve; }),
-    executor_finish() {},
+    executor_step: (tick, input) => {
+      steps.push([tick, JSON.parse(input)]);
+      return new Promise(resolve => { finishStep = resolve; });
+    },
+    executor_finish: input => finishes.push(JSON.parse(input)),
   };
   return {
-    run, report, device, methods, wire, nodes, frames, worldInputs, socket: () => socket,
+    run, report, device, methods, wire, nodes, frames, worldInputs, steps, finishes, socket: () => socket,
     event: data => socket.onmessage({data: JSON.stringify(data)}),
     finishWorld: value => finishWorld(value),
     finishStep: value => finishStep(value),
@@ -733,4 +738,89 @@ test('a closed connection clears the instruction before reading the retained ste
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.status(), 'Physics step at tick 172 lost its connection.');
   assert.match(app.nodes('execution-report').href, new RegExp(app.report + '$'));
+});
+
+async function advancingExecutor(t) {
+  const app = executorPage(t);
+  await openExecution(app.run, async () => app.device);
+  app.socket().onopen();
+  const open = app.event({type: 'open', run: app.run, vehicles: []});
+  app.finishWorld(measurement(0));
+  await open;
+  return app;
+}
+
+const stepMessage = tick => ({type: 'step', tick, controls: [
+  {entity: 'rover-east', destinationXzM: [8.25, -1.5], deliveredTick: null},
+]});
+
+test('the browser drains twelve outstanding WebSocket steps through one Wasm call at a time', async t => {
+  const app = await advancingExecutor(t);
+  const draining = app.event(stepMessage(1));
+  for (let tick = 2; tick <= 12; tick++) app.event(stepMessage(tick));
+  assert.deepEqual(app.steps, [[1, stepMessage(1).controls]]);
+  for (let tick = 1; tick <= 12; tick++) {
+    assert.equal(app.steps.length, tick);
+    assert.deepEqual(app.steps.at(-1), [tick, stepMessage(tick).controls]);
+    assert.equal(app.wire.length, tick + 1);
+    app.finishStep(measurement(tick));
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await draining;
+  assert.deepEqual(app.wire.slice(1), Array.from({length: 13}, (_, tick) => measurement(tick)));
+});
+
+for (const [label, reject] of [
+  ['overflow', app => { for (let tick = 2; tick <= 13; tick++) app.event(stepMessage(tick)); }],
+  ['stale tick', app => app.event(stepMessage(1))],
+  ['skipped tick', app => app.event(stepMessage(3))],
+  ['malformed controls', app => app.event({type: 'step', tick: 2, controls: null})],
+  ['invalid JSON', app => app.socket().onmessage({data: '{'})],
+]) {
+  test('the browser discards queued physics on ' + label, async t => {
+    const app = await advancingExecutor(t);
+    const draining = app.event(stepMessage(1));
+    reject(app);
+    assert.equal(app.keepOpen(), false);
+    assert.equal(app.socket().readyState, 3);
+    app.finishStep(measurement(1));
+    await draining;
+    assert.deepEqual(app.methods, ['device', 'measure', 'executionFailed']);
+    assert.deepEqual(app.steps.map(([tick]) => tick), [1]);
+  });
+}
+
+for (const ending of ['close', 'device loss', 'retention']) {
+  test('the browser does not run buffered steps after ' + ending, async t => {
+    const app = await advancingExecutor(t);
+    const draining = app.event(stepMessage(1));
+    app.event(stepMessage(2));
+    app.event(stepMessage(3));
+    if (ending === 'close') app.socket().close();
+    if (ending === 'device loss') {
+      app.setRenderFailure('device-lost');
+      app.frames.shift()();
+    }
+    if (ending === 'retention') {
+      app.event({type: 'retaining', controls: stepMessage(1).controls});
+      assert.deepEqual(app.finishes, []);
+      assert.match(app.status(), /Retaining the report/);
+      app.socket().close();
+    }
+    assert.equal(app.keepOpen(), false);
+    app.finishStep(measurement(1));
+    await draining;
+    assert.deepEqual(app.methods, ['device', 'measure', ...(ending === 'device loss' ? ['deviceLost'] : [])]);
+    assert.deepEqual(app.steps.map(([tick]) => tick), [1]);
+    assert.deepEqual(app.finishes, ending === 'retention' ? [stepMessage(1).controls] : []);
+  });
+}
+
+test('a failure while closing the Wasm world uses the existing execution failure signal', async t => {
+  const app = await advancingExecutor(t);
+  app.device.executor_finish = () => { throw Error('private Wasm detail'); };
+  await app.event({type: 'retaining', controls: []});
+  assert.deepEqual(app.methods, ['device', 'measure', 'executionFailed']);
+  assert.equal(app.keepOpen(), false);
+  assert.match(app.status(), /could not complete this physics step/);
 });

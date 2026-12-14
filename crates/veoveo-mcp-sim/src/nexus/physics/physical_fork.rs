@@ -137,6 +137,7 @@ impl Simulation {
                     })
             })
             .collect::<Vec<_>>();
+        let unchanged_prefix = caller_changes.is_empty() && moves.is_empty();
         let mut next = caller_changes.into_iter().peekable();
         let mut next_move = moves.iter().peekable();
         for tick in 1..=boundary {
@@ -194,6 +195,9 @@ impl Simulation {
                     "the reconstructed caller control differs from the parent"
                 );
             } else {
+                if unchanged_prefix {
+                    world.fill_browser_window(boundary)?;
+                }
                 world.advance(None)?;
             }
             ensure!(
@@ -209,6 +213,7 @@ impl Simulation {
             .collect::<Vec<_>>();
         ensure!(
             !world.finished()
+                && world.issued_tick == boundary
                 && next.peek().is_none()
                 && next_move.peek().is_none()
                 && parent.point.step == world.ledger.head()?.step

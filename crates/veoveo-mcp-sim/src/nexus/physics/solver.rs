@@ -166,6 +166,13 @@ impl RoverState {
         nexus3d::rbd::math::Vec3::from_array(self.cargo.velocity_mps).length()
     }
 
+    pub(super) fn steps_until_possible_delivery(&self) -> Option<u32> {
+        self.layout
+            .delivered_tick
+            .is_none()
+            .then(|| self.settle_ticks.saturating_sub(self.settled).max(1))
+    }
+
     pub(super) fn may_deliver(&mut self, rules: &Rules) -> Result<bool> {
         let distance = self.distance();
         let speed = self.delivery_speed();

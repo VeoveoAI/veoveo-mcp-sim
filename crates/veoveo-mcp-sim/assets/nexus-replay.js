@@ -493,6 +493,9 @@ export function browserFailureText(failure) {
   return `${failurePhases[failure.phase]}${tick} ${failureCodes[failure.code]}.`;
 }
 
+// Keep in sync with the server's BROWSER_STEP_WINDOW.
+const executorStepWindow = 12;
+
 export async function openExecution(run, loadViewer = viewer) {
   const message = document.getElementById('load-state');
   const state = document.getElementById('execution-status');
@@ -507,6 +510,8 @@ export async function openExecution(run, loadViewer = viewer) {
   let socket, panel, wasm, device, deviceProblem;
   let handshakeSent = false, active = false, processing = false, advancing = false, retaining = false;
   let failed = false, leaving = false, terminal = false;
+  let retentionControls, latestStep = 0;
+  const queue = [];
   const statusError = 'The browser Task could not be checked. Open the Task to check access.';
   const attachError = 'This page could not attach to the browser Task. Open the Task for its outcome.';
   const readStatus = async () => {
@@ -522,6 +527,7 @@ export async function openExecution(run, loadViewer = viewer) {
     }
     if (value.terminal) {
       terminal = true;
+      queue.length = 0;
       keepOpen.hidden = true;
       const diagnostic = value.state === 'failed' && value.forkFailure === 'incompatibleContinuation'
         ? 'This fork needs the parent run’s simulator build and GPU profile. Open the parent run and choose Run again to start at tick zero.'
@@ -567,9 +573,10 @@ export async function openExecution(run, loadViewer = viewer) {
   const finish = () => void observeFinish().catch(() => {
     if (!failed && !terminal) state.textContent = 'Open the Task to check its outcome.';
   });
-  const fail = (text, signal) => {
-    if (failed || retaining || leaving || terminal) return;
+  const fail = (text, signal, failedRetention = false) => {
+    if (failed || (retaining && !failedRetention) || leaving || terminal) return;
     failed = true;
+    queue.length = 0;
     keepOpen.hidden = true;
     state.textContent = text;
     panel?.stop();
@@ -577,7 +584,7 @@ export async function openExecution(run, loadViewer = viewer) {
       socket.send(JSON.stringify({[signal]: {}}));
     }
     socket?.close();
-    if (socket) finish();
+    if (socket && !retaining) finish();
   };
   const unavailableDevice = text => {
     deviceProblem = text;
@@ -658,43 +665,75 @@ export async function openExecution(run, loadViewer = viewer) {
       handshakeSent = true;
       state.textContent = 'Connected. Waiting for Sim to admit the world…';
     };
-    socket.onmessage = async event => {
-      if (deviceProblem || failed || leaving || terminal) return;
+    const canMeasure = () => !failed && !leaving && !terminal && !retaining &&
+      socket.readyState === WebSocket.OPEN;
+    const invalidMessage = (failedRetention = false) => fail(active
+      ? 'The browser could not complete this physics step. Open the Task for its outcome.'
+      : 'The browser could not construct the admitted world. Open the Task for its outcome.', 'executionFailed', failedRetention);
+    const drain = async () => {
+      if (processing) return;
+      processing = true;
       try {
-        if (processing) throw new Error();
-        processing = true;
+        while (queue.length && canMeasure()) {
+          const next = queue.shift();
+          if (next.type === 'open') {
+            state.textContent = 'Constructing the admitted vehicle world…';
+            const measurement = await wasm.executor_open(run, JSON.stringify({vehicles: next.vehicles, ground: next.ground}));
+            if (!canMeasure()) continue;
+            active = true;
+            state.textContent = 'Waiting for Sim to accept the first physics measurement…';
+            socket.send(measurement);
+            void readStatus().catch(() => {});
+          } else {
+            const measurement = await wasm.executor_step(next.tick, JSON.stringify(next.controls));
+            if (!canMeasure()) continue;
+            socket.send(measurement);
+            if (!advancing) {
+              state.textContent = 'Advancing on this browser’s device.';
+              advancing = true;
+            }
+          }
+        }
+      } catch {
+        invalidMessage();
+      } finally {
+        processing = false;
+        if (retentionControls !== undefined && !leaving) {
+          const controls = retentionControls;
+          retentionControls = undefined;
+          try { wasm.executor_finish(JSON.stringify(controls)); }
+          catch { invalidMessage(true); }
+        }
+      }
+    };
+    socket.onmessage = event => {
+      if (deviceProblem || !canMeasure()) return;
+      try {
+        // The admitted world has its own Wasm byte limit. Only that message may
+        // be large. Bound post-open messages before parsing or queuing them.
+        if (!handshakeSent || typeof event.data !== 'string' || (active && event.data.length > 8192)) throw new Error();
         const next = JSON.parse(event.data);
-        if (next.type === 'retaining' && active && !retaining) {
-          wasm.executor_finish(JSON.stringify(next.controls));
+        if (next.type === 'open' && !active && !processing && next.run === run &&
+            Array.isArray(next.vehicles)) {
+          queue.push(next);
+        } else if (next.type === 'step' && active && Array.isArray(next.controls) &&
+            next.tick === latestStep + 1 && next.tick <= 0xffff_ffff &&
+            queue.length + Number(processing) < executorStepWindow) {
+          latestStep = next.tick;
+          queue.push(next);
+        } else if (next.type === 'retaining' && active && Array.isArray(next.controls)) {
+          queue.length = 0;
+          retentionControls = next.controls;
           retaining = true;
           keepOpen.hidden = true;
           state.textContent = 'Physics finished. Retaining the report…';
           finish();
-          return;
-        }
-        let measurement;
-        if (next.type === 'open' && !active && next.run === run) {
-          state.textContent = 'Constructing the admitted vehicle world…';
-          measurement = await wasm.executor_open(run, JSON.stringify({vehicles: next.vehicles, ground: next.ground}));
-          if (failed || leaving || terminal || socket.readyState !== WebSocket.OPEN) return;
-          active = true;
-          state.textContent = 'Waiting for Sim to accept the first physics measurement…';
-        } else if (next.type === 'step' && active && !retaining && Number.isSafeInteger(next.tick)) {
-          measurement = await wasm.executor_step(next.tick, JSON.stringify(next.controls));
-          if (failed || leaving || terminal || socket.readyState !== WebSocket.OPEN) return;
         } else throw new Error();
-        socket.send(measurement);
-        if (next.type === 'open') void readStatus().catch(() => {});
-        else if (!advancing) {
-          state.textContent = 'Advancing on this browser’s device.';
-          advancing = true;
-        }
-      } catch {
-        fail(active ? 'The browser could not complete this physics step. Open the Task for its outcome.'
-          : 'The browser could not construct the admitted world. Open the Task for its outcome.', 'executionFailed');
-      } finally { processing = false; }
+        return drain();
+      } catch { invalidMessage(); }
     };
     socket.onclose = async () => {
+      queue.length = 0;
       if (failed || leaving || retaining || terminal) return;
       if (!handshakeSent) {
         stopUnattachedScene();
@@ -710,6 +749,7 @@ export async function openExecution(run, loadViewer = viewer) {
     };
     window.addEventListener('pagehide', () => {
       leaving = true;
+      queue.length = 0;
       socket.close();
     }, { once: true });
   } catch {
