@@ -80,9 +80,15 @@ export function vehicleInspection(wasm, doc) {
   const select = doc.getElementById('inspection-link');
   const notice = doc.getElementById('inspection-status');
   const values = doc.getElementById('inspection-values');
+  const clearance = doc.getElementById('inspection-clearance');
+  const caption = doc.getElementById('inspection-clearance-title');
+  const clearanceRows = doc.getElementById('inspection-clearance-rows');
+  const linksByVehicle = new Map();
   const fields = Object.fromEntries(['position', 'rotation', 'geometry', 'collider', 'visual']
     .map(key => [key, doc.getElementById('inspection-' + key)]));
   for (const [index, [vehicle, link]] of parts.entries()) {
+    if (!linksByVehicle.has(vehicle)) linksByVehicle.set(vehicle, []);
+    linksByVehicle.get(vehicle).push(link);
     const option = doc.createElement('option');
     option.value = String(index);
     option.textContent = `${vehicle} · ${link}`;
@@ -91,8 +97,15 @@ export function vehicleInspection(wasm, doc) {
   select.value = '0';
   panel.hidden = false;
   let view, requested;
+  function clearClearance() {
+    if (clearance.hidden) return;
+    clearance.hidden = true;
+    caption.textContent = '';
+    clearanceRows.replaceChildren();
+  }
   function clear(message) {
     if (notice.textContent !== message) notice.textContent = message;
+    clearClearance();
     if (values.hidden) return;
     values.hidden = true;
     for (const field of Object.values(fields)) field.textContent = '';
@@ -118,6 +131,35 @@ export function vehicleInspection(wasm, doc) {
     clear(`Reading link at tick ${view.tick}…`);
     wasm.replay_inspect(index, view.tick);
   }
+  function showClearance([vehicle, selectedLink], clearances) {
+    const links = linksByVehicle.get(vehicle);
+    if (!Array.isArray(clearances) || clearances.length !== links.length) {
+      clearClearance();
+      return;
+    }
+    const rows = links.map((link, index) => {
+      const row = doc.createElement('tr');
+      const name = doc.createElement('th');
+      const reading = doc.createElement('td');
+      if (link === selectedLink) row.setAttribute('aria-current', 'true');
+      name.scope = 'row';
+      name.textContent = link;
+      const gap = clearances[index];
+      if (Number.isFinite(gap)) {
+        const magnitudeMm = Math.round(Math.abs(gap) * 10000) / 10;
+        const sign = gap < 0 ? '−' : gap > 0 ? '+' : '';
+        const state = magnitudeMm <= 0.2 ? 'near zero' : gap > 0 ? 'gap' : 'overlap';
+        reading.textContent = `${sign}${magnitudeMm.toFixed(1)} mm · ${state}`;
+      } else {
+        reading.textContent = 'Unresolved';
+      }
+      row.append(name, reading);
+      return row;
+    });
+    caption.textContent = `Collider clearance · ${vehicle}`;
+    clearanceRows.replaceChildren(...rows);
+    clearance.hidden = false;
+  }
   panel.addEventListener('toggle', choose);
   select.addEventListener('change', choose);
   return {
@@ -129,7 +171,7 @@ export function vehicleInspection(wasm, doc) {
       if (!requested) return;
       const result = wasm.replay_inspection();
       if (!result) return;
-      const { index, tick, sample, colliderGapM, visualGapM } = JSON.parse(result);
+      const { index, tick, sample, colliderGapM, visualGapM, colliderClearancesM } = JSON.parse(result);
       if (index !== requested.index || tick !== requested.tick) return;
       if (!sample) {
         clear(`Link unavailable at tick ${tick}.`);
@@ -142,6 +184,7 @@ export function vehicleInspection(wasm, doc) {
       fields.geometry.textContent = { glb: 'Loaded GLB', collider: 'Collision primitive', absent: 'No visible geometry' }[sample.geometry];
       fields.collider.textContent = height(colliderGapM);
       fields.visual.textContent = height(visualGapM);
+      showClearance(parts[index], colliderClearancesM);
       const held = `Held at tick ${tick}`;
       if (notice.textContent !== held) notice.textContent = held;
       values.hidden = false;

@@ -385,11 +385,13 @@ test('only requests the recording of the selected report on its own authenticate
   assert.throws(() => recordingRequest(origin + review + '/recording?tick=309'));
 });
 
-test('vehicle inspection requests only the selected held tick and clears old readings', () => {
+test('held inspection compares every collider on the selected vehicle and clears stale readings', () => {
   const nodes = new Map();
   const newNode = () => ({
-    hidden: true, open: false, disabled: false, textContent: '', children: [], events: {},
-    append(child) { this.children.push(child); },
+    hidden: true, open: false, disabled: false, textContent: '', children: [], events: {}, attributes: {},
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    setAttribute(name, value) { this.attributes[name] = value; },
     addEventListener(name, action) { this.events[name] = action; },
   });
   const element = id => {
@@ -397,9 +399,12 @@ test('vehicle inspection requests only the selected held tick and clears old rea
     return nodes.get(id);
   };
   const requests = [];
+  const eastLinks = ['base_link', 'front_left_wheel', 'front_right_wheel', 'rear_left_wheel', 'rear_right_wheel'];
+  const partList = [...eastLinks.map(link => ['rover-east', link]), ['rover-west', 'front_wheel']];
+  const west = eastLinks.length;
   let reply;
   const wasm = {
-    replay_inspection_parts: () => JSON.stringify([['rover-east', 'base_link'], ['rover-west', 'front_wheel']]),
+    replay_inspection_parts: () => JSON.stringify(partList),
     replay_inspect: (index, tick) => requests.push([index, tick]),
     replay_inspection: () => { const result = reply; reply = undefined; return JSON.stringify(result); },
   };
@@ -407,48 +412,87 @@ test('vehicle inspection requests only the selected held tick and clears old rea
   const panel = element('vehicle-inspection');
   const select = element('inspection-link');
   const values = element('inspection-values');
+  const clearance = element('inspection-clearance');
+  const rows = element('inspection-clearance-rows');
+  const renderedRows = () => rows.children.map(row => row.children.map(cell => cell.textContent));
   const sample = {
     translationM: [1, 2, 3], rotationXyzw: [0, 0, 0, 1], geometry: 'glb',
     colliderLowestM: [1, 0.01, 3], visualLowestM: [1, -0.005, 3],
   };
   assert.equal(panel.hidden, false);
-  assert.deepEqual(select.children.map(child => child.textContent), ['rover-east · base_link', 'rover-west · front_wheel']);
+  assert.deepEqual(select.children.map(child => child.textContent), partList.map(part => part.join(' · ')));
   inspection.update({ tick: 0, playing: false });
   assert.deepEqual(requests, []);
   panel.open = true;
   panel.events.toggle();
   assert.deepEqual(requests, [[0, 0]]);
-  reply = { index: 0, tick: 0, sample, visualGapM: -0.105, colliderGapM: -0.09 };
+  const eastReply = { index: 0, tick: 0, sample, visualGapM: -0.105, colliderGapM: -0.09,
+    colliderClearancesM: [0.087, 0.00214, -0.00026, -0.00022, 0.00019] };
+  reply = eastReply;
   inspection.update();
   assert.equal(values.hidden, false);
   assert.equal(element('inspection-position').textContent, '1.0000, 2.0000, 3.0000 m');
   assert.equal(element('inspection-visual').textContent, '-0.1050 m');
   assert.equal(element('inspection-collider').textContent, '-0.0900 m');
   assert.equal(element('inspection-geometry').textContent, 'Loaded GLB');
+  assert.equal(clearance.hidden, false);
+  assert.equal(element('inspection-clearance-title').textContent, 'Collider clearance · rover-east');
+  assert.deepEqual(renderedRows(), eastLinks.map((link, index) =>
+    [link, ['+87.0 mm · gap', '+2.1 mm · gap', '−0.3 mm · overlap', '−0.2 mm · near zero', '+0.2 mm · near zero'][index]]));
+  assert.ok(rows.children.every(row => row.children[0].scope === 'row'));
+  assert.deepEqual(rows.children.map(row => row.attributes['aria-current']), ['true', undefined, undefined, undefined, undefined]);
   assert.deepEqual(requests, [[0, 0]]);
 
-  select.value = '1';
+  select.value = String(west);
   select.events.change();
   assert.equal(values.hidden, true);
+  assert.equal(clearance.hidden, true);
+  assert.deepEqual(renderedRows(), []);
   assert.equal(element('inspection-visual').textContent, '');
-  reply = { index: 0, tick: 0, sample };
+  reply = eastReply;
   inspection.update();
   assert.equal(values.hidden, true);
+  assert.equal(clearance.hidden, true);
   inspection.update({ tick: 414, playing: false });
-  assert.deepEqual(requests.at(-1), [1, 414]);
-  reply = { index: 1, tick: 414, sample: {...sample, geometry: 'collider', visualLowestM: null}, colliderGapM: 0.01 };
+  assert.deepEqual(requests.at(-1), [west, 414]);
+  const westReply = { index: west, tick: 414, sample: {...sample, geometry: 'collider', visualLowestM: null},
+    colliderGapM: 0.01, colliderClearancesM: [-0.003] };
+  reply = westReply;
   inspection.update();
   assert.equal(element('inspection-visual').textContent, 'Unavailable');
   assert.equal(element('inspection-geometry').textContent, 'Collision primitive');
+  assert.equal(element('inspection-collider').textContent, '0.0100 m');
+  assert.deepEqual(renderedRows(), [['front_wheel', '−3.0 mm · overlap']]);
+  panel.open = false;
+  panel.events.toggle();
+  assert.equal(clearance.hidden, true);
+  assert.deepEqual(renderedRows(), []);
+  panel.open = true;
+  panel.events.toggle();
+  assert.deepEqual(requests.at(-1), [west, 414]);
+  reply = westReply;
+  inspection.update();
+  assert.equal(clearance.hidden, false);
+  reply = {...westReply, colliderClearancesM: [null]};
+  inspection.update();
+  assert.deepEqual(renderedRows(), [['front_wheel', 'Unresolved']]);
+  reply = {...westReply, colliderClearancesM: [0, 0]};
+  inspection.update();
+  assert.equal(clearance.hidden, true);
+  assert.deepEqual(renderedRows(), []);
+  reply = westReply;
+  inspection.update();
   inspection.update({ tick: 415, playing: true });
   assert.deepEqual(requests.at(-1), [undefined, 0]);
   assert.equal(values.hidden, true);
+  assert.equal(clearance.hidden, true);
   assert.match(element('inspection-status').textContent, /Pause playback/);
   assert.equal(select.disabled, true);
   inspection.update({ tick: 415, playing: false });
-  reply = { index: 1, tick: 415, sample: null };
+  reply = { index: west, tick: 415, sample: null, colliderClearancesM: [0.001] };
   inspection.update();
   assert.equal(values.hidden, true);
+  assert.equal(clearance.hidden, true);
   assert.match(element('inspection-status').textContent, /unavailable at tick 415/);
   inspection.stop();
   assert.equal(panel.hidden, true);

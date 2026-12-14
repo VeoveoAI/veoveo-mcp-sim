@@ -298,6 +298,30 @@ impl Display {
         }
     }
 
+    #[cfg(feature = "replay-web")]
+    pub fn collider_clearance_m(
+        &self,
+        geometry: &PartGeometry,
+        world_from_collider: bevy::math::Affine3A,
+    ) -> Option<f32> {
+        use parry3d::math::{Pose, Rotation, Vector};
+
+        self.held_recording_tick()?;
+        let (scale, rotation, translation) = world_from_collider.to_scale_rotation_translation();
+        if !translation.is_finite() || !rotation.is_finite() || !scale.abs_diff_eq(Vec3::ONE, 1e-5)
+        {
+            return None;
+        }
+        crate::ground_query::collider_clearance(
+            self.ground(),
+            geometry,
+            Pose::from_parts(
+                Vector::from_array(translation.to_array()),
+                Rotation::from_array(rotation.normalize().to_array()),
+            ),
+        )
+    }
+
     pub fn recording_parts(&self) -> impl Iterator<Item = (&str, &PartLayout)> {
         let vehicles = match &self.source {
             Source::Recording(replay) => replay.vehicles.as_slice(),

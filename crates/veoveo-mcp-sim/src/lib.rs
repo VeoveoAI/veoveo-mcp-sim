@@ -31,6 +31,8 @@ pub mod assets;
 pub mod execution;
 #[cfg(feature = "server")]
 pub mod facts;
+#[cfg(any(feature = "nexus-kernel", feature = "replay-web"))]
+mod ground_query;
 #[cfg(feature = "server")]
 pub mod history;
 #[cfg(feature = "server")]

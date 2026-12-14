@@ -15,8 +15,8 @@ workspace = true
 link-visuals = ["contract", "dep:bevy", "dep:bevy_ecs", "bevy/bevy_gltf", "bevy/png"]
 replay-render = ["link-visuals"]
 replay-viewer = ["replay-render", "dep:anyhow", "dep:base64", "dep:clap", "dep:futures", "dep:sha2", "dep:tokio", "dep:url", "dep:veoveo-hub-sdk-cli", "veoveo-hub-sdk/client"]
-replay-web = ["replay-render", "dep:wasm-bindgen"]
-nexus-kernel = ["contract", "dep:anyhow", "dep:khal", "dep:nexus3d", "dep:quick-xml", "dep:rapier3d-urdf", "dep:sha2", "dep:url", "dep:wasmi"]
+replay-web = ["replay-render", "dep:parry3d", "dep:wasm-bindgen"]
+nexus-kernel = ["contract", "dep:anyhow", "dep:khal", "dep:nexus3d", "dep:parry3d", "dep:quick-xml", "dep:rapier3d-urdf", "dep:sha2", "dep:url", "dep:wasmi"]
 browser-physics = ["replay-web", "nexus-kernel", "dep:base64", "dep:getrandom", "dep:js-sys", "dep:wasm-bindgen-futures", "dep:wgpu"]
 default = ["engine"]
 engine = ["dep:rhai", "dep:axionomy", "dep:axionomy-engine", "dep:axionomy-store", "dep:axionomy-studio-api"]
@@ -32,6 +32,7 @@ bevy_app = { workspace = true, optional = true }
 bevy_ecs = { workspace = true, optional = true }
 khal = { workspace = true, optional = true }
 nexus3d = { workspace = true, optional = true }
+parry3d = { version = "=0.31.1", optional = true, default-features = false, features = ["required-features", "alloc", "std"] }
 rapier3d-urdf = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }

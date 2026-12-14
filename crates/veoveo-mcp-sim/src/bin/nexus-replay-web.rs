@@ -72,12 +72,19 @@ mod browser {
 
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
-    struct InspectionUpdate {
+    struct InspectionUpdate<'a> {
         index: u32,
         tick: u32,
         sample: Option<LinkSample>,
         collider_gap_m: Option<f32>,
         visual_gap_m: Option<f32>,
+        collider_clearances_m: Option<&'a [Option<f32>]>,
+    }
+
+    struct VehicleClearance {
+        tick: u32,
+        entity: String,
+        links_m: Vec<Option<f32>>,
     }
 
     thread_local! {
@@ -309,12 +316,14 @@ mod browser {
         links: Query<(Entity, &ReplayLink)>,
         inspector: LinkInspector,
         mut last: Local<Option<(InspectionRequest, LinkAppearance)>>,
+        mut clearance: Local<Option<VehicleClearance>>,
     ) {
         let request = CANVAS.with_borrow(|canvas| canvas.inspection_request);
         let Some(request) =
             request.filter(|request| display.held_recording_tick() == Some(request.tick))
         else {
             *last = None;
+            *clearance = None;
             CANVAS.with_borrow_mut(|canvas| canvas.inspection_update = None);
             return;
         };
@@ -328,10 +337,32 @@ mod browser {
             return;
         }
         *last = Some(key);
-        let sample = display.recording_parts().nth(index).and_then(|(_, part)| {
+        let part = display.recording_parts().nth(index);
+        let sample = part.and_then(|(_, part)| {
             let (link, binding) = binding?;
             inspector.sample(link, binding.collider, &part.geometry, Affine3A::IDENTITY)
         });
+        if let Some((entity, _)) = part
+            && clearance
+                .as_ref()
+                .is_none_or(|prior| prior.tick != request.tick || prior.entity != entity)
+        {
+            let links_m = display
+                .recording_parts()
+                .enumerate()
+                .filter(|(_, (vehicle, _))| *vehicle == entity)
+                .map(|(index, (_, part))| {
+                    let (_, binding) = links.iter().find(|(_, link)| link.index == index)?;
+                    let pose = inspector.collider_affine(binding.collider)?;
+                    display.collider_clearance_m(&part.geometry, pose)
+                })
+                .collect();
+            *clearance = Some(VehicleClearance {
+                tick: request.tick,
+                entity: entity.to_owned(),
+                links_m,
+            });
+        }
         let update = InspectionUpdate {
             index: request.index,
             tick: request.tick,
@@ -344,6 +375,9 @@ mod browser {
                 .and_then(|sample| sample.visual_lowest_m)
                 .and_then(|point| display.ground_gap_m(point)),
             sample,
+            collider_clearances_m: part
+                .and(clearance.as_ref())
+                .map(|vehicle| vehicle.links_m.as_slice()),
         };
         CANVAS.with_borrow_mut(|canvas| {
             canvas.inspection_update = serde_json::to_string(&update).ok()

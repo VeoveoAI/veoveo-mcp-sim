@@ -100,16 +100,8 @@ fn cast_down(
     triangle: &Triangle,
     travel: f32,
 ) -> Result<Option<query::ShapeCastHit>> {
-    query::cast_shapes(
-        &Pose::IDENTITY,
-        Vector::ZERO,
-        triangle,
-        raised,
-        -Vector::Y,
-        shape,
-        query::ShapeCastOptions::with_max_time_of_impact(travel),
-    )
-    .map_err(|_| anyhow::anyhow!("ground support query rejected an admitted primitive"))
+    crate::ground_query::cast_down(shape, raised, triangle, travel)
+        .map_err(|_| anyhow::anyhow!("ground support query rejected an admitted primitive"))
 }
 
 pub(super) fn chassis(half: [f32; 3]) -> SharedShape {

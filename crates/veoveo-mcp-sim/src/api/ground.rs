@@ -95,7 +95,7 @@ impl GroundGrid {
         })
     }
 
-    #[cfg(feature = "nexus-kernel")]
+    #[cfg(any(feature = "nexus-kernel", feature = "replay-web"))]
     pub(crate) fn triangles_under(
         &self,
         min: [f32; 2],

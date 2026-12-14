@@ -50,6 +50,12 @@ pub struct LinkInspector<'w, 's> {
 }
 
 impl LinkInspector<'_, '_> {
+    #[cfg(feature = "replay-web")]
+    pub fn collider_affine(&self, collider: Entity) -> Option<Affine3A> {
+        // A loaded visual can hide the primitive without moving the collider.
+        self.nodes.get(collider).ok().map(|(pose, _)| pose.affine())
+    }
+
     pub fn appearance(&self, link: Entity, collider: Entity) -> LinkAppearance {
         let visible = |entity| {
             self.nodes

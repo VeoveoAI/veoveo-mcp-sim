@@ -1244,20 +1244,31 @@ device and render failures without internal details and keeps Bevy's stop and
 exit behavior. Reloading retries replay through the same authorized read and
 never starts a Task.
 
-In a held browser recording, **Inspect vehicle** selects one named link and
-reports its propagated pose in simulation metres and XYZW order. The shared
-link binding samples the Bevy hierarchy after transforms and visibility
-propagate. It can express the same sample in a host-supplied coordinate frame.
-For the selected link it identifies an instantiated visible GLB, a visible
-collision primitive or absent geometry. Collider and visual heights above
-the simulation floor are separate measurements. The sampler also keeps each
-lowest point's horizontal coordinates for hosts that measure a surface there.
-Visual height comes from
-the loaded mesh vertices in their propagated instances, including authored
-node transforms. This is geometric evidence, with no inference about solver
-contact or screen pixels. An unavailable visual never provides a visual
-height. Work is limited to the selected held tick and its current appearance.
-Closing inspection, resuming playback or losing the source clears its readout.
+In a held browser recording, **Inspect vehicle** shows whole-collider vertical
+clearance to the authored ground for every link of the selected vehicle.
+Boxes and cylinders use their propagated collision transforms. Over a level
+footprint the primitive's exact lower extent determines clearance. Over a
+graded footprint Bevy uses the same Parry downward cast as launch against the
+bounded triangles of the recorded ground. The cast measures the whole shape,
+including the uphill side. The table shows signed millimetres and marks a
+gap, overlap, a displayed reading within 0.2 mm of zero, or an unresolved
+query. These are geometric measurements. On wide screens the table and
+selected-link details share a row. The replay-only browser build shares the
+query without Nexus.
+
+The selected link also reports its propagated pose in simulation metres and
+XYZW order, and the ground height difference at its lowest collider and
+visual points. These point measurements use the surface directly beneath
+each point. The shared link binding samples the Bevy hierarchy after transform
+and visibility propagation. It can express the same sample in a host-supplied
+coordinate frame and keeps each lowest point's horizontal coordinates for
+hosts that measure a surface there. A visual height comes from the loaded
+mesh vertices in their propagated instances, including authored node
+transforms. The details also identify the visible GLB, a visible collision
+primitive or absent geometry. Whole-collider work is limited to changes of held
+tick or inspected vehicle. Visual sampling follows the selected held link's
+current appearance.
+Closing inspection, resuming playback or losing the source clears both readouts.
 The browser viewer uses its existing authorized recording and visual reads.
 
 **Replay in Earth** is available when a selected report’s currently admitted
