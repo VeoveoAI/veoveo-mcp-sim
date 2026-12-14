@@ -1211,6 +1211,12 @@ function nexusTaskBackgroundFailure(value,execution){
   (['mission_failed','simulation_retention_pending'].includes(failure?.taskCode)?nexusBackgroundFailure(failure.details?.backgroundFailure):null);
 }
 /* nexus-navigation:end */
+let projectPrefill=null;
+function clearProjectPrefill(){
+ const input=$('nexus-url');
+ if(projectPrefill!==null&&input.value===projectPrefill)input.value='';
+ projectPrefill=null;
+}
 function prefillNexus(input,focus=false){
  const url=nexusCanRun&&scenarioUrl(input);
  if(!url)return;
@@ -1219,6 +1225,7 @@ function prefillNexus(input,focus=false){
  if(focus)$('nexus-url').focus();
 }
 function setNexusParent(report,point=null,move=null){
+ projectPrefill=null;
  nexusParentReport=report;
  nexusForkPoint=point;
  nexusForkMove=move;
@@ -1245,9 +1252,10 @@ function selectScenarioEntry(input){
 }
 function closeScenarioEntry(){
  if(!scenarioEntry)return;
- scenarioEntry=null;$('inspection').replaceChildren();
+ scenarioEntry=null;clearScriptRuns();$('inspection').replaceChildren();
 }
 function renderScenarioEntry(){
+ clearScriptRuns();
  const entry=scenarioEntry=Symbol();
  const url=scenarioUrl($('nexus-url').value);
  const root=$('inspection'),panel=node('div',undefined,'scenario-entry');
@@ -1267,17 +1275,21 @@ function renderScenarioEntry(){
  const current=()=>!closed&&scenarioEntry===entry&&scenarioUrl($('nexus-url').value)===url;
  action.onclick=async()=>{
   if(!current()||action.disabled)return;
-  action.disabled=true;details.replaceChildren(node('p','Reading scenario vehicles…','muted'));
+  action.disabled=true;clearScriptRuns();
+  details.replaceChildren(node('p','Reading scenario vehicles…','muted'));
   try{
    const data=await tool('list_scenario_vehicles',{scenarioUrl:url});
-   if(current())showScenarioVehicles(details,data);
+   if(current()){
+    showScenarioVehicles(details,data);
+    showScriptRuns(details,data.scenarioSha256,current);
+   }
   }catch{
    if(current())details.replaceChildren(node('p','The scenario or its vehicle packages could not be inspected.','source-note'));
   }finally{if(current())action.disabled=false}
  };
 }
 function showScenarioVehicles(details,data){
- if(!/^[a-f0-9]{64}$/.test(data?.scenarioSha256)||!Array.isArray(data.vehicles))throw Error('Invalid scenario vehicle listing');
+ if(typeof data?.scenarioSha256!=='string'||!/^[a-f0-9]{64}$/.test(data.scenarioSha256)||!Array.isArray(data.vehicles))throw Error('Invalid scenario vehicle listing');
  const vehicles=node('ul');
  for(const vehicle of data.vehicles){
   const descriptor=vehicle?.model?.descriptor;
@@ -1297,13 +1309,6 @@ function showScenarioVehicles(details,data){
   vehicles.append(item);
  }
  details.replaceChildren(node('h2','Scenario vehicles'),vehicles);
-}
-function pinnedNexusAction(container,url){
- if(!url||!nexusCanRun)return;
- const button=node('button','Use this pinned scenario with Nexus');
- button.type='button';
- button.onclick=()=>prefillNexus(url,true);
- container.append(button);
 }
 function updateNexusLaunch(){$('nexus-start').disabled=startingTask||!!currentTask}
 let activeFamily=null,requestedNexusTask=null,liveMoveState=null;
@@ -1752,13 +1757,57 @@ function recordingEvidence(report,authorizedAssets,playback=null){
 function canAutoOpenRun(generation){
  return !closed&&generation===openGeneration&&!startingTask&&!currentTask&&!requestedNexusTask&&!scenarioEntry;
 }
-let listingGeneration=0;
+let listingGeneration=0,listingState='loading',scriptRuns=null;
+function clearScriptRuns(){
+ scriptRuns?.section.remove();
+ scriptRuns=null;
+}
+function showScriptRuns(panel,digest,current){
+ const section=node('section',undefined,'script-runs');
+ panel.append(section);
+ scriptRuns={section,digest,current};
+ drawScriptRuns();
+}
+function drawScriptRuns(){
+ const view=scriptRuns;
+ if(!view)return;
+ if(!view.current()){clearScriptRuns();return}
+ const {section,digest}=view,generation=listingGeneration;
+ const current=()=>scriptRuns===view&&view.current()&&generation===listingGeneration;
+ section.replaceChildren(node('h2','Runs with this script'),
+  node('p','These runs used the same script bytes. Vehicles and other setup inputs can differ.','source-note'));
+ if(listingState==='ready'){
+  let matched=false;
+  for(const item of rows.values()){
+   if(item.detailsUnavailable!==false||typeof item.report!=='string'||!uuidPattern.test(item.report)||
+      item.nexusSummary?.scenarioSha256!==digest)continue;
+   matched=true;
+   const recent=nexusRecentRow(item);
+   const label=[recent?.title||'Nexus run',recent?.details,recent?.status||human(item.outcome||'Retained report'),
+    when(item.createdAt)].filter(Boolean).join(' · ');
+   const button=node('button',label,'run-item');
+   button.onclick=()=>{if(current())selectListedReport(item)};
+   section.append(button);
+  }
+  if(!matched)section.append(node('p',cursor?'No matching runs on the loaded pages.':'No readable runs match this script.','muted'));
+  if(cursor){
+   const more=node('button','Load earlier runs');more.type='button';
+   more.onclick=()=>{if(current())return listing(true,false)};
+   section.append(more);
+  }
+ }else section.append(node('p',listingState==='loading'?'Reading runs…':'Runs could not be checked.','muted'));
+ const refresh=node('button','Refresh runs');refresh.type='button';
+ refresh.onclick=()=>{if(current())return listing(false,false)};
+ section.append(refresh);
+}
 async function listing(append=false,choose=false){
  if(append&&!cursor)return;
  const generation=++listingGeneration,selectionGeneration=openGeneration;
+ const freshPages=!append||listingState==='ready';
  const current=()=>!closed&&generation===listingGeneration;
  const canChoose=()=>choose&&canAutoOpenRun(selectionGeneration)&&!selected&&!pushedReport&&!requestedSource&&!requestedProjects;
  $('error').textContent='';$('more').disabled=true;
+ listingState='loading';drawScriptRuns();
  try{
   const page=await tool('list_runs',{cursor:append?cursor:null});
   if(!current())return;
@@ -1786,6 +1835,7 @@ async function listing(append=false,choose=false){
    const wrapper=node('div',undefined,'comparison-select');wrapper.append(choice,b,watch);$('reports').append(wrapper);
   }
   markSelection();cursor=page.nextCursor;$('more').hidden=!cursor;$('page-status').textContent=!page.reports.length?(cursor?'Continue to earlier records.':'No further reports.'):'';
+  listingState=freshPages?'ready':'unavailable';
   if(canChoose()){
    const first=preferredReport(page.reports);
    if(first)await open(first.report);
@@ -1796,9 +1846,10 @@ async function listing(append=false,choose=false){
   }
  }catch(e){
   if(!current())return;
-  error(e);
+  listingState='unavailable';
+  if(!scriptRuns?.current())error(e);
   if(canChoose()&&!rows.size)recentMessage('Recent runs are unavailable','Refresh runs to retry.');
- }finally{if(current()){$('more').disabled=false;projects?.refreshRelated()}}
+ }finally{if(current()){$('more').disabled=false;projects?.refreshRelated();drawScriptRuns()}}
 }
 function recentMessage(title,message){$('inspection').replaceChildren(node('h1',title),node('p',message,'muted'))}
 function reportReadState(id,entry,generation,failed=false){
@@ -3033,6 +3084,12 @@ function projectBrowser() {
  const state = {repositories:[], branches:[], repository:null, branch:null, pin:null, scenario:null, query:0, active:false, focusedRun:null, inspection:null};
  const projectSelect = $('project-repository'), branchSelect = $('project-branch');
  const definitions = $('project-scenarios'), review = $('project-inspection');
+ let resetPendingInspection=null;
+ function clearProjectInspection(){
+  resetPendingInspection?.();
+  resetPendingInspection=null;
+  clearScriptRuns();
+ }
  function message(text) { review.replaceChildren(node('p', text, 'muted')); }
  function options(select, entries, selectedValue) {
   select.replaceChildren();
@@ -3044,7 +3101,7 @@ function projectBrowser() {
   select.disabled = !entries.length;
  }
  function mode(active) {
-  if(!active&&state.active)++state.query;
+  if(!active&&state.active){++state.query;clearProjectInspection()}
   if(active&&!state.active)++openGeneration;
   if(active)closeScenarioEntry();
   state.active = active;
@@ -3056,6 +3113,7 @@ function projectBrowser() {
   if (active) for (const video of document.querySelectorAll('video')) video.pause();
  }
  async function repositories() {
+  clearProjectPrefill();clearProjectInspection();
   modelRunsState=null;requestedModelRuns=null;
   state.inspection=null;state.focusedRun=selected?.report;
   const query = ++state.query;
@@ -3080,6 +3138,7 @@ function projectBrowser() {
   }
  }
  async function branches(repository) {
+  clearProjectPrefill();clearProjectInspection();
   modelRunsState=null;requestedModelRuns=null;
   const priorBranch=state.repository===repository?state.branch:null;
   const query = ++state.query;
@@ -3113,6 +3172,7 @@ function projectBrowser() {
   await chooseDefinition(data.scenarios[0]);
  }
  async function selectBranch(branch) {
+  clearProjectPrefill();clearProjectInspection();
   const query = ++state.query;
   state.branch = branch; state.pin = null; state.scenario = null; state.inspection = null;
   definitions.replaceChildren(); message('Reading simulation definitions at this branch…');
@@ -3192,10 +3252,22 @@ function projectBrowser() {
  function chooseSource(path){
   modelRunsState=null;requestedModelRuns=null;
   if(!state.pin)return null;
+  if(state.scenario!==path)clearProjectPrefill();
+  clearProjectInspection();
   ++state.query;
   state.scenario=path;state.inspection=null;
   for(const button of definitions.children) button.setAttribute('aria-pressed',String(button.dataset.scenario === path));
   return {...state.pin,scenario:path};
+ }
+ function pinnedNexusAction(container,url){
+  if(!url||!nexusCanRun)return;
+  const button=node('button','Use this pinned scenario with Nexus');
+  button.type='button';
+  button.onclick=()=>{
+   if(closed||!state.active||startingTask||currentTask||![...container.querySelectorAll('button')].includes(button))return;
+   prefillNexus(url,true);projectPrefill=url;
+  };
+  container.append(button);
  }
  function chooseDefinition(path,inspectLink=false){
   if(!nexusOrigin)return inspect(path);
@@ -3205,20 +3277,26 @@ function projectBrowser() {
   if(!url){review.append(node('p','A pinned Nexus scenario URL is unavailable for this selection.','source-note'));return}
   pinnedNexusAction(review,url);
   const action=node('button','Inspect vehicles'),details=node('section');
-  action.onclick=async()=>{
-   const query=++state.query;action.disabled=true;state.inspection=null;
+  const inspectVehicles=async explicit=>{
+   if(closed||!state.active||action.disabled||![...review.querySelectorAll('button')].includes(action))return;
+   const query=++state.query,current=()=>!closed&&state.active&&query===state.query;
+   action.disabled=true;clearScriptRuns();
    details.replaceChildren(node('p','Reading the pinned scenario’s vehicles…','muted'));
+   resetPendingInspection=()=>{action.disabled=false;details.replaceChildren()};
    try{
     const data=await tool('list_scenario_vehicles',{scenarioUrl:url});
-    if(query!==state.query)return;
-    showScenarioVehicles(details,data);state.inspection={source};related(state.inspection,details);
+    if(!current())return;
+    showScenarioVehicles(details,data);
+    if(explicit)showScriptRuns(details,data.scenarioSha256,current);
    }catch{
-    if(query!==state.query)return;
-    details.replaceChildren(node('p','The pinned Nexus scenario or its vehicle packages could not be inspected.','source-note'));
-   }finally{if(query===state.query)action.disabled=false}
+    if(current())details.replaceChildren(node('p','The pinned Nexus scenario or its vehicle packages could not be inspected.','source-note'));
+   }finally{
+    if(current()){resetPendingInspection=null;action.disabled=false}
+   }
   };
+  action.onclick=()=>inspectVehicles(true);
   review.append(action,details);
-  if(inspectLink)return action.onclick();
+  if(inspectLink)return inspectVehicles(false);
  }
  async function inspect(path) {
   const source=chooseSource(path);if(!source)return;
@@ -3237,6 +3315,8 @@ function projectBrowser() {
   }
  }
  function accept(source,data,inspectLink){
+  if(!sameSource({...state.pin,scenario:state.scenario},source))clearProjectPrefill();
+  clearProjectInspection();
   ++state.query;state.repository=source.repository;state.branch=null;state.pin={repository:source.repository,revision:source.revision};state.scenario=source.scenario;state.focusedRun=selected?.report;state.inspection=null;
   const first=data?Object.values(data.selections)[0]:null;
   state.repositories=[{repository:source.repository,name:first?.projectName||'Selected project'}];state.branches=[];
@@ -3274,7 +3354,7 @@ const placementGuidance=()=>{
 executionChoice.addEventListener('change',placementGuidance);placementGuidance();
 $('nexus-launch').hidden=!nexusCanRun||!!fullReview;
 $('nexus-new-run').onclick=()=>setNexusParent(null);
-$('nexus-url').addEventListener('input',()=>{if(scenarioEntry)renderScenarioEntry()});
+$('nexus-url').addEventListener('input',()=>{projectPrefill=null;if(scenarioEntry)renderScenarioEntry()});
 bindInputAction($('nexus-url'),$('nexus-start'),()=>{
  if(!nexusCanRun||fullReview)return;
  const url=scenarioUrl($('nexus-url').value);
@@ -3283,7 +3363,7 @@ bindInputAction($('nexus-url'),$('nexus-start'),()=>{
  if(nexusParentReport)input.parentReport=nexusParentReport;
  if(nexusForkPoint)input.forkPoint=nexusForkPoint;
  if(nexusForkMove)input.forkMove=nexusForkMove;
- requestedProjects=false;projects.mode(false);return runAgain(input);
+ projectPrefill=null;requestedProjects=false;projects.mode(false);return runAgain(input);
 });
 if(fullReview){canonicalReviewTrial();$('view-projects').hidden=true;$('view-runs').hidden=true;}
 $('cancel').onclick=()=>cancelAndRetain(currentTask);

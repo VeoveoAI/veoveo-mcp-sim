@@ -886,7 +886,22 @@ setup. Selection and URL prefill never evaluate the scenario or start a Task.
 Inspection uses simulation read permission. Prefill and launch require the
 separate run permission. Changing the selected source retires its pending
 inspection and clears previously displayed details. Refused or malformed
-results leave the exact pin and a fresh inspection action available.
+results leave the exact pin and a fresh inspection action available. The
+explicit **Use this pinned scenario with Nexus** action can fill the launch
+field. A change or refresh of that project selection clears its unchanged
+prefill. An edit transfers ownership of the value to the user. Direct URL
+entries and retained run actions keep their own launch state.
+
+After an explicit vehicle inspection of a Nexus definition or launch URL,
+**Runs with this script** uses the inspected scenario digest and the loaded
+Recent runs pages. A candidate carries its typed scenario digest only when
+its retained Nexus report is readable to the caller. Matching bytes make no
+claim about the project, parent, vehicles or other setup inputs. Refresh and
+earlier-page actions use the existing caller-scoped list. An edit, selection
+change or failed inspection clears this view. Leaving Projects discards its
+pending vehicle inspection and leaves the selected definition ready for a
+fresh request. Opening a match checks report access through the ordinary Runs
+action.
 
 Historical reports and exact historical tool results retain caller-authorized
 source, model and package inspection. An empty selected branch states that no definitions supported

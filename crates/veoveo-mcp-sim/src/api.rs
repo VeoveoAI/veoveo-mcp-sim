@@ -247,6 +247,9 @@ pub struct NexusRunSummary {
     pub delivery_count: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_failure: Option<live::ForkFailure>,
+    /// Digest of the scenario bytes in the admitted retained report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario_sha256: Option<Digest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

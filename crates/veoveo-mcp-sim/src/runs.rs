@@ -1,8 +1,8 @@
 //! Read-only projection of retained Sim products through the current caller's Artifact access.
 use crate::{
     api::{
-        InspectRunRequest, ListRunsRequest, NexusRunRelation, NexusRunSummary, RunCandidate,
-        RunExecution, RunInspection, RunListing,
+        Digest, InspectRunRequest, ListRunsRequest, NexusRunRelation, NexusRunSummary,
+        RunCandidate, RunExecution, RunInspection, RunListing,
         live::ForkFailure,
         replay::{MAX_TICK, ReplayDelivery, valid_entity},
     },
@@ -503,14 +503,20 @@ fn retained_nexus_summary(document: &Value) -> Option<NexusRunSummary> {
         .map(|origin| origin.tick);
     let delivery_count = last_tick.and_then(|last| measured_delivery_count(mission, last));
     let fork_failure = ForkFailure::from_report(document);
-    (execution.is_some() || fork_tick.is_some() || last_tick.is_some() || fork_failure.is_some())
-        .then_some(NexusRunSummary {
-            execution,
-            fork_tick,
-            last_tick,
-            delivery_count,
-            fork_failure,
-        })
+    let scenario_sha256 = Digest::deserialize(&document["inputDigests"]["scenario"]).ok();
+    (execution.is_some()
+        || fork_tick.is_some()
+        || last_tick.is_some()
+        || fork_failure.is_some()
+        || scenario_sha256.is_some())
+    .then_some(NexusRunSummary {
+        execution,
+        fork_tick,
+        last_tick,
+        delivery_count,
+        fork_failure,
+        scenario_sha256,
+    })
 }
 
 fn measured_delivery_count(mission: &Value, last_tick: u32) -> Option<u8> {
@@ -1584,6 +1590,54 @@ mod tests {
         inspection.document["physical"] = Value::Null;
         inspection.document["backend"] = json!("legacy");
         assert!(summary(&inspection.document).is_null());
+    }
+
+    #[test]
+    fn recent_nexus_script_digest_comes_from_an_admitted_nexus_report() {
+        let native = record();
+        let mut item = candidate(&native).unwrap();
+        let parent = ParentRun {
+            artifact: ArtifactId::new(),
+            sha256: crate::admission::digest(b"parent"),
+        };
+        let mut inspection = derived_inspection(native.artifact_id, &parent);
+        let digest = "ab".repeat(32);
+        assert!(
+            serde_json::to_value(&item)
+                .unwrap()
+                .get("nexusSummary")
+                .is_none()
+        );
+        inspection.document = json!({
+            "backend":"nexus","inputDigests":{"scenario":digest},
+            "source":{"url":"https://private.example/input.rhai"}
+        });
+        enrich_candidate(&mut item, &inspection, false);
+        let row = serde_json::to_value(&item).unwrap();
+        assert_eq!(row["nexusSummary"], json!({"scenarioSha256":digest}));
+        assert!(row.get("nexusRelation").is_none());
+        assert!(!row.to_string().contains("private.example"));
+        for invalid in [
+            Value::Null,
+            json!("AB".repeat(32)),
+            json!("ab".repeat(31)),
+            json!([digest.clone()]),
+        ] {
+            inspection.document["inputDigests"]["scenario"] = invalid;
+            enrich_candidate(&mut item, &inspection, false);
+            assert!(
+                serde_json::to_value(&item)
+                    .unwrap()
+                    .get("nexusSummary")
+                    .is_none()
+            );
+        }
+        inspection.document = json!({
+            "backend":"other","inputDigests":{"scenario":digest},"scenarioSha256":digest
+        });
+        assert!(retained_nexus_summary(&inspection.document).is_none());
+        inspection.document = json!({"backend":"nexus","scenarioSha256":digest});
+        assert!(retained_nexus_summary(&inspection.document).is_none());
     }
 
     #[test]
