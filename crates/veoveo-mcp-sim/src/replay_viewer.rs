@@ -581,9 +581,22 @@ fn setup(
     }
     commands.insert_resource(bounds);
     commands.spawn((Camera3d::default(), Tonemapping::ReinhardLuminance, camera));
+    let mut floor = StandardMaterial::from(Color::srgb(0.12, 0.17, 0.19));
+    let (key_position, illuminance) = if has_visuals {
+        commands.insert_resource(GlobalAmbientLight {
+            color: Color::srgb(0.90, 0.94, 1.0),
+            brightness: 540.0,
+            ..default()
+        });
+        floor.perceptual_roughness = 0.95;
+        floor.reflectance = 0.32;
+        (Vec3::new(6.0, 8.0, 4.0), 11_000.0)
+    } else {
+        (Vec3::new(-4.0, 9.0, -2.0), 13_000.0)
+    };
     commands.spawn((
         DirectionalLight {
-            illuminance: 13_000.0,
+            illuminance,
             shadow_maps_enabled: has_visuals,
             ..default()
         },
@@ -592,15 +605,9 @@ fn setup(
             ..default()
         }
         .build(),
-        Transform::from_xyz(-4.0, 9.0, -2.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_translation(key_position).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    if has_visuals {
-        commands.insert_resource(GlobalAmbientLight {
-            brightness: 180.0,
-            ..default()
-        });
-    }
-    let ground_material = MeshMaterial3d(materials.add(Color::srgb(0.12, 0.17, 0.19)));
+    let ground_material = MeshMaterial3d(materials.add(floor));
     if let Some(ground) = display.ground() {
         commands.spawn((
             TerrainSurface,
@@ -962,6 +969,7 @@ fn draw(
 mod tests {
     use super::*;
     use crate::api::{
+        assembly::{PartTransform, PartVisual},
         live::{NEXUS_FRAME, ObservedVehicle, TICKS_PER_SECOND},
         replay::RECORDING_FORMAT,
     };
@@ -999,6 +1007,66 @@ mod tests {
             }]
         });
         Replay::read(&serde_json::to_vec(&input).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn glb_layout_uses_a_fixed_shadow_key_and_matte_floor() {
+        for has_visuals in [false, true] {
+            let mut replay = recording();
+            if has_visuals {
+                replay.vehicles[0].parts[0].visual = Some(PartVisual {
+                    sha256: "aa".repeat(32).try_into().unwrap(),
+                    origin: PartTransform {
+                        translation_m: [0.0; 3],
+                        rotation_xyzw: Quat::IDENTITY.to_array(),
+                    },
+                });
+            }
+            let mut app = App::new();
+            app.init_resource::<Assets<Mesh>>()
+                .init_resource::<Assets<StandardMaterial>>()
+                .init_resource::<GlobalAmbientLight>()
+                .insert_resource(Display::recording(replay, 1).unwrap())
+                .add_systems(Startup, setup);
+            app.update();
+
+            let world = app.world_mut();
+            let mut lights = world.query::<(Entity, &DirectionalLight, &Transform)>();
+            let (entity, light, transform) = lights.single(world).unwrap();
+            let (light, transform) = (*light, *transform);
+            assert_eq!(light.shadow_maps_enabled, has_visuals);
+            assert!(world.get::<ChildOf>(entity).is_none());
+
+            let mut grounds = world.query_filtered::<
+                &MeshMaterial3d<StandardMaterial>,
+                (With<Mesh3d>, Without<RenderPose>, Without<ChildOf>),
+            >();
+            let ground = grounds.single(world).unwrap();
+            let floor = world
+                .resource::<Assets<StandardMaterial>>()
+                .get(&ground.0)
+                .unwrap();
+            let primitive_floor = StandardMaterial::from(Color::srgb(0.12, 0.17, 0.19));
+            assert_eq!(floor.base_color, primitive_floor.base_color);
+            let fill = world.resource::<GlobalAmbientLight>();
+            if has_visuals {
+                assert!(transform.translation.cmpgt(Vec3::ZERO).all());
+                assert!(floor.perceptual_roughness > primitive_floor.perceptual_roughness);
+                assert!(floor.reflectance < primitive_floor.reflectance);
+                assert!(fill.brightness > 180.0);
+            } else {
+                assert_eq!(transform.translation, Vec3::new(-4.0, 9.0, -2.0));
+                assert_eq!(light.illuminance, 13_000.0);
+                assert_eq!(
+                    floor.perceptual_roughness,
+                    primitive_floor.perceptual_roughness
+                );
+                assert_eq!(floor.reflectance, primitive_floor.reflectance);
+                let default_fill = GlobalAmbientLight::default();
+                assert_eq!(fill.brightness, default_fill.brightness);
+                assert_eq!(fill.color, default_fill.color);
+            }
+        }
     }
 
     #[test]

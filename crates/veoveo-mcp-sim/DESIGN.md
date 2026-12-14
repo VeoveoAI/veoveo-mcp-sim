@@ -1125,6 +1125,14 @@ choosing **Reset view** restores the full course. The Bevy scene owns the
 selection, and the browser reflects it on the selected button. Losing read
 access clears the selection with the underlying scene.
 
+When an admitted layout declares GLB visuals, the shared desktop and browser
+Bevy scene lights them with one fixed front-quarter daylight source and a
+weaker, cool sky fill. Geometry casts shadows onto the matte simulation floor.
+The lighting is fixed in the run's local frame through playback and camera
+movement. It applies while a declared visual loads or its primitive is shown.
+It leaves the authored vehicle materials and recorded poses intact. Layouts
+without GLB visuals keep the primitive scene's light and floor.
+
 Replay loads the authorized recording and the matched Wasm bundle concurrently.
 The page reports those loads and Bevy WebGPU startup separately. A delayed or
 backgrounded page can still open when Bevy finishes. The loading notice yields
