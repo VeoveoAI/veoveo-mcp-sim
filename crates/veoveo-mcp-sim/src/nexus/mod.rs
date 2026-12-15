@@ -635,8 +635,7 @@ where
             if request.scenario_url.is_none() || request.fork_point.is_some() {
                 let saved = owned_task(run)
                     .await
-                    .filter(TaskSnapshot::is_terminal)
-                    .and_then(|task| saved_scenario(task.request, &required));
+                    .and_then(|task| retained_scenario(task, &required));
                 if request.fork_point.is_some() {
                     ensure!(saved.is_some(), ParentUnavailable);
                 }
@@ -753,8 +752,7 @@ where
             .map_err(|_| ParentUnavailable)?;
         let scenario_url = owned_task(task)
             .await
-            .filter(TaskSnapshot::is_terminal)
-            .and_then(|task| saved_scenario(task.request, &required))
+            .and_then(|task| retained_scenario(task, &required))
             .context(ParentUnavailable)?;
         let point = input.point.to_string();
         let evidence = fork::read(&report, task, &point, &artifacts).await?;
@@ -790,6 +788,13 @@ where
     inspect
         .await
         .map_err(|error| InvalidScenario(error.to_string()))
+}
+
+fn retained_scenario(task: TaskSnapshot, expected: &InputDigests) -> Option<String> {
+    if !task.is_terminal() {
+        return None;
+    }
+    saved_scenario(task.request, expected)
 }
 
 fn saved_scenario(request: serde_json::Value, expected: &InputDigests) -> Option<String> {
@@ -977,6 +982,13 @@ mod rerun_tests {
             saved_scenario(value.clone(), &expected).as_deref(),
             Some("https://scenario.example/original.rhai")
         );
+        let mut without_url = value.clone();
+        without_url["nexus"]["request"]
+            .as_object_mut()
+            .unwrap()
+            .remove("scenarioUrl");
+        assert!(saved_scenario(without_url, &expected).is_none());
+        assert!(saved_scenario(serde_json::Value::Null, &expected).is_none());
         let mut reordered = expected.clone();
         reordered.vehicles.reverse();
         assert!(saved_scenario(value.clone(), &reordered).is_none());

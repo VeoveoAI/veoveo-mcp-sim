@@ -206,6 +206,7 @@ mod tests {
             pose_recording: None,
             review_uri: None,
             recording_geographic: false,
+            task_input_reuse: None,
         };
         assert!(Member::admitted(&report).is_none());
         report.pose_recording = Some(ArtifactId::new());

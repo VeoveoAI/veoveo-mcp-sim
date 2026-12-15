@@ -22,6 +22,7 @@ class Element {
   addEventListener(name,listener) { this.listeners??=new Map();const listeners=this.listeners.get(name)||[];listeners.push(listener);this.listeners.set(name,listeners); }
   emit(name) { for(const listener of this.listeners?.get(name)||[])listener({target:this}); }
   scrollIntoView() { this.scrollCalls++; }
+  focus() { this.focused = true; }
   play() { this.paused = false; return Promise.resolve(); }
   pause() { this.paused = true; }
   load() { this.loadCalls=(this.loadCalls||0)+1;this.paused=true;this.error=null;this.readyState=0;this.currentTime=0;this.ended=false; }
@@ -33,7 +34,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, appLocation = false, holdLocationReplace = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, projectScenarios = null, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, nexusGeographic = undefined, refuseFirstRerun = false, holdLaunch = false, liveFamily = null } = {}) {
+function fixture(family, { ownOrigin = true, appLocation = false, holdLocationReplace = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, projectScenarios = null, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, nexusGeographic = undefined, nexusTaskInputReuse = {canApplyMove:true}, refuseFirstRerun = false, holdLaunch = false, liveFamily = null } = {}) {
   const heldTimelineReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
@@ -52,6 +53,7 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
   const assets = { selection: family === 'training' ? { missionName:'Native A1 learning',robot:{name:'Unitree A1',viewUri:'/model'},nativeEnvironment:{numEnvs:256,seed:17,maxIterations:25} } : { missionName:'Go2 locomotion gates',robot:{name:'Unitree Go2',viewUri:'/model'},scene:{name:'Open Court',viewUri:'/scene'} }, video:family === 'training'?null:{viewUri:'/private-video'},reviewUri:'https://sim.example/review/fixture-report' };
   const history = { point:'native:0',package:{name:family},document:{source:{key:family},frames:[]} };
   if(nexusTimeline){
+   if(nexusTaskInputReuse!==null)report.taskInputReuse=nexusTaskInputReuse;
    const {nexusDeliveries,recordedPoint}=nexusTimeline;
    report.document={backend:'nexus',physical:{mission:{status:nexusDeliveries.length?'completed':'failed',
     lastTick:551,deliveries:nexusDeliveries,point:recordedPoint}},outputs:{semanticSnapshot:{artifact:'fixture-snapshot'}}};
@@ -2819,6 +2821,74 @@ test('Run again uses only the current report and accepts a fresh explicit URL af
  await settle();
  assert.deepEqual(launched(),[{parentReport:report},{scenarioUrl:url,parentReport:report}]);
  assert.equal(app.ids.get('nexus-rerun-context').hidden,true);
+});
+
+test('Timeline actions follow the inspected Task reuse and control grant',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const root='run-'+'a'.repeat(32)+':0',head='run-'+'b'.repeat(32)+':1';
+ const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],
+  continuationId:'ab'.repeat(32),nexusDeliveries:[{entity:'cart',tick:551,point:head}],
+  document:{frames:[{}]},moveOffers:{}};
+ for(const [hint,canRun,expected] of [
+  [null,true,['Run again with URL']],
+  [{canApplyMove:'true'},true,['Run again with URL']],
+  [{canApplyMove:false},true,['Run again','Fork at this point']],
+  [{canApplyMove:true},true,['Run again','Fork at this point','Choose a move']],
+  [{canApplyMove:true},false,[]],
+ ]){
+  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
+   nexusRecording:recording,nexusOrigin:'https://hub.example',nexusCanRun:canRun,nexusTaskInputReuse:hint});
+  await settle();
+  app.chooseNative(0,{point:root,step:0});
+  const panel=app.ids.get('inspection');
+  const visible=panel.querySelectorAll('button').filter(button=>!button.hidden)
+   .map(button=>button.textContent).filter(label=>/^(Run again|Fork at this point|Choose a move)/.test(label));
+  assert.deepEqual(visible,expected);
+  assert.equal(app.calls.includes('run'),false);
+  assert.equal(app.calls.includes('inspect_fork_moves'),false);
+  assert.ok(panel.querySelectorAll('button').some(button=>button.textContent==='Open pose recording'));
+  app.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+test('Run again with URL binds only the current report and never submits until the URL is entered',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',other='019a5b30-0000-7000-8000-000000000002';
+ const point='run-'+'a'.repeat(32)+':0',url='https://scenarios.example/expected.rhai';
+ const nexusTimeline={nexusDeliveries:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
+ const options={ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusTaskInputReuse:null,
+  nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
+ for(const placement of ['background','browser']){
+  const app=fixture('motion',options);
+  await settle();
+  const panel=app.ids.get('inspection'),input=app.ids.get('nexus-url');
+  const action=panel.querySelectorAll('button').find(button=>button.textContent==='Run again with URL').onclick;
+  app.ids.get('nexus-execution').value=placement;
+  await action();
+  assert.equal(input.focused,true);
+  assert.equal(input.value,'');
+  assert.match(panel.textContent,/original Task inputs are unavailable for reuse/);
+  const launched=()=>app.readRequests.filter(call=>call.name==='run').map(call=>JSON.parse(JSON.stringify(call.args)));
+  assert.deepEqual(launched(),[]);
+  input.value=url;
+  await input.onkeydown({key:'Enter',preventDefault(){}});
+  await settle();
+  const expected={scenarioUrl:url,parentReport:report,...(placement==='browser'?{execution:placement}:{})};
+  assert.deepEqual(launched(),[expected]);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+ const app=fixture('motion',options);
+ await settle();
+ const input=app.ids.get('nexus-url');
+ const action=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run again with URL').onclick;
+ await action();
+ input.value=url;
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:other}});
+ await settle();
+ await action();
+ assert.equal(input.value,'');
+ assert.equal(app.ids.get('nexus-rerun-context').hidden,true);
+ assert.equal(app.calls.includes('run'),false);
+ app.sendNotification('ui/resource-teardown',{});
 });
 
 test('Fork starts the ordinary Task at a checked native boundary and preserves it on a fresh URL retry',async()=>{

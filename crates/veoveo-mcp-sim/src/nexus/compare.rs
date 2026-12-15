@@ -345,6 +345,7 @@ mod tests {
             replay_arguments: None,
             pose_recording: Some(ArtifactId::new()),
             recording_geographic: false,
+            task_input_reuse: None,
             review_uri: None,
         }
     }

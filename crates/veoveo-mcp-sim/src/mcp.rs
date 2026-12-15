@@ -132,7 +132,11 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             "Open a caller-readable retained Sim report, validate its producer and pinned replay contract, and inspect actual accepted observations and outcomes. Its canonical authenticated review opens before optional source previews; referenced outputs require their own access.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move {
+                let identity = veoveo_hub_sdk::hosting::hub_identity(&context).ok();
                 let mut report = crate::runs::inspect(request, context).await?;
+                if let (Some(live), Some(identity)) = (domain.live.as_ref(), identity.as_ref()) {
+                    report.task_input_reuse = live.task_input_reuse(identity, &report).await;
+                }
                 if report.pose_recording.is_some() {
                     report.review_uri = crate::playback::canonical_nexus_uri(domain.app_origin.as_deref(), report.report);
                 } else if report.replay_arguments.is_some() {

@@ -285,9 +285,20 @@ pub struct RunInspection {
     /// The currently admitted recording has a verified geographic anchor.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recording_geographic: bool,
+    /// Present when the caller can run and can reuse the exact inputs from
+    /// their own terminal Task on this deployment. Source access is checked at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_input_reuse: Option<NexusTaskInputReuse>,
     /// Canonical authenticated App-origin review, bound after this report read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_uri: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NexusTaskInputReuse {
+    /// The caller currently holds the additional simulation control permission.
+    pub can_apply_move: bool,
 }
 
 /// Inspect the original native semantic store referenced by this report.

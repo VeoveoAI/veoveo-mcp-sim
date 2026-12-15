@@ -487,6 +487,7 @@ mod tests {
             replay_arguments: None,
             pose_recording: None,
             recording_geographic: false,
+            task_input_reuse: None,
             review_uri: None,
         };
         assert!(require_member(&report).is_err());

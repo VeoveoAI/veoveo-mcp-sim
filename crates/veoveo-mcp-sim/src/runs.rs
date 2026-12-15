@@ -914,6 +914,7 @@ async fn read_report(
             replay_arguments,
             pose_recording,
             recording_geographic: false,
+            task_input_reuse: None,
         })
     })
     .await
@@ -1514,9 +1515,31 @@ mod tests {
                 "physical":{"mission":{"status":"completed"}},"outputs":{}}),
             pose_recording: None,
             recording_geographic: false,
+            task_input_reuse: None,
             replay_arguments: serde_json::from_value(json!({"repository":"ab".repeat(16),
                 "revision":format!("@{}","cd".repeat(32)),"scenario":"scenarios/locomotion.json"}))
             .unwrap(),
+        }
+    }
+
+    #[test]
+    fn inspected_task_input_reuse_is_optional_and_only_exposes_the_control_flag() {
+        let parent = ParentRun {
+            artifact: ArtifactId::new(),
+            sha256: crate::admission::digest(b"parent"),
+        };
+        let mut inspection = derived_inspection(ArtifactId::new(), &parent);
+        let reader = serde_json::to_value(&inspection).unwrap();
+        assert!(reader.get("taskInputReuse").is_none());
+        let reader: RunInspection = serde_json::from_value(reader).unwrap();
+        assert!(reader.task_input_reuse.is_none());
+        for can_apply_move in [false, true] {
+            inspection.task_input_reuse = Some(crate::api::NexusTaskInputReuse { can_apply_move });
+            let owner = serde_json::to_value(&inspection).unwrap();
+            assert_eq!(
+                owner["taskInputReuse"],
+                json!({"canApplyMove": can_apply_move})
+            );
         }
     }
 

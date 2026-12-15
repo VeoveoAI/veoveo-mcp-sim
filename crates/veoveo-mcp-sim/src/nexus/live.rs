@@ -469,6 +469,24 @@ impl LiveRoutes {
         owned_run(&self.runtime, &task_owner(identity)?, run).await
     }
 
+    pub(crate) async fn task_input_reuse(
+        &self,
+        identity: &veoveo_hub_sdk::HubInternalIdentity,
+        report: &crate::api::RunInspection,
+    ) -> Option<crate::api::NexusTaskInputReuse> {
+        if report.document["backend"] != "nexus" || !identity.grants(&SimPermission::RunsRun.name())
+        {
+            return None;
+        }
+        let run = TaskId::parse(report.document["taskId"].as_str()?).ok()?;
+        let inputs = serde_json::from_value(report.document["inputDigests"].clone()).ok()?;
+        let task = self.observer_task(identity, run).await.ok()?;
+        super::retained_scenario(task, &inputs)?;
+        Some(crate::api::NexusTaskInputReuse {
+            can_apply_move: identity.grants(&SimPermission::RunsControl.name()),
+        })
+    }
+
     pub(super) fn claim_browser(&self, run: TaskId) -> Option<oneshot::Sender<WebSocket>> {
         self.runs.claim_browser(run)
     }
@@ -1017,6 +1035,7 @@ mod tests {
             replay_arguments: None,
             pose_recording: None,
             recording_geographic: true,
+            task_input_reuse: None,
             review_uri: None,
         };
         assert_eq!(browser_replay(&report), None);
@@ -1379,6 +1398,7 @@ mod tests {
             replay_arguments: None,
             pose_recording: Some(member),
             recording_geographic: false,
+            task_input_reuse: None,
             review_uri: None,
         };
         let (final_window, admitted_report) = terminal_window(run, &report, &bytes).unwrap();

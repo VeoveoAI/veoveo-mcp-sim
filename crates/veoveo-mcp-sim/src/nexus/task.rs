@@ -189,7 +189,7 @@ async fn verify_parent(
         .await
         .map_err(|_| relationships::ParentUnavailable)?;
     anyhow::ensure!(
-        source.is_terminal() && super::saved_scenario(source.request, &nexus.input).is_some(),
+        super::retained_scenario(source, &nexus.input).is_some(),
         relationships::ParentUnavailable
     );
     let parent = nexus

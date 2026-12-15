@@ -2742,7 +2742,18 @@ history read. Opening that link in another App view re-reads the report and
 projects the requested point as the current caller before showing it.
 
 An authorized rerun starts an ordinary new Task using `sim__run` with
-`parentReport`. The Timeline's Run again action asks Sim to recover the
+`parentReport`. For the inspected Nexus report, `inspect_run` advertises
+Task input reuse only when the caller can run and owns the same deployment's
+terminal Task with a saved scenario URL bound to the exact report input digests.
+This local Task lookup shares the admission check and exposes no URL. The
+additional `canApplyMove` field describes the caller's control grant at
+inspection. Neither field authorizes source reads or the subsequent action.
+The Timeline shows **Run again with URL** when reuse is unavailable and focuses
+the existing form for that report. It shows fork and move actions only with
+Task input reuse and the applicable recording, Timeline and control checks.
+Full reviews and callers without run permission offer no launch actions.
+
+The Timeline's **Run again** action asks Sim to recover the
 original scenario URL from the same owner's retained Nexus Task on the
 same deployment. Sim compares that Task's admitted input digests to the
 selected report before using its URL. The URL stays in the existing Task
