@@ -26,6 +26,7 @@ fn refused(message: &'static str) -> ToolError {
 pub async fn inspect(
     request: InspectTimelineRequest,
     context: RequestContext<RoleServer>,
+    hub: &url::Url,
 ) -> Result<RunTimeline, ToolError> {
     let artifacts = ArtifactClient::new(context.client()?, reqwest::Client::new());
     let mut report = crate::runs::inspect(
@@ -35,8 +36,48 @@ pub async fn inspect(
         context,
     )
     .await?;
-    select_trial(&mut report.document, request.trial.as_deref())?;
-    inspect_report(report, request.point, &artifacts).await
+    let trial = trial_index(&report.document, request.trial.as_deref())?;
+    bind_trial(&mut report.document, trial)?;
+    let history = inspect_report(report, request.point, &artifacts).await?;
+    Ok(with_timeline_uri(history, hub, trial))
+}
+
+fn with_timeline_uri(
+    mut history: RunTimeline,
+    hub: &url::Url,
+    trial: Option<usize>,
+) -> RunTimeline {
+    history.timeline_uri = timeline_uri(hub, history.report, trial, &history.point);
+    if history.timeline_uri.is_some()
+        && !serde_json::to_vec(&history).is_ok_and(|bytes| bytes.len() <= RESPONSE_LIMIT)
+    {
+        history.timeline_uri = None;
+    }
+    history
+}
+
+fn timeline_uri(
+    hub: &url::Url,
+    report: ArtifactId,
+    trial: Option<usize>,
+    point: &str,
+) -> Option<String> {
+    if !matches!(hub.scheme(), "https" | "http") {
+        return None;
+    }
+    let mut uri = url::Url::parse(&hub.origin().ascii_serialization()).ok()?;
+    uri.set_path("/apps/sim/runs");
+    {
+        let mut query = uri.query_pairs_mut();
+        query
+            .append_pair("view", "runs")
+            .append_pair("report", &report.to_string());
+        if let Some(trial) = trial {
+            query.append_pair("trial", &format!("trial-{trial:04}"));
+        }
+        query.append_pair("point", point);
+    }
+    Some(uri.into())
 }
 
 /// This modifies only a projection copy, choosing an actual recorded trial head.
@@ -71,7 +112,12 @@ pub(crate) fn trial_index(
 }
 
 pub(crate) fn select_trial(document: &mut Value, selected: Option<&str>) -> Result<(), ToolError> {
-    let Some(index) = trial_index(document, selected)? else {
+    let index = trial_index(document, selected)?;
+    bind_trial(document, index)
+}
+
+fn bind_trial(document: &mut Value, index: Option<usize>) -> Result<(), ToolError> {
+    let Some(index) = index else {
         return Ok(());
     };
     let trial = &document["physical"]["mission"]["trials"][index];
@@ -621,6 +667,7 @@ fn project_engine(
         point: axionomy_studio_api::PointId::from(point).to_string(),
         recorded_point: axionomy_studio_api::PointId::from(recorded).to_string(),
         ancestors,
+        timeline_uri: None,
         nexus_deliveries: None,
         nexus_moves: None,
     };
@@ -743,7 +790,8 @@ mod tests {
                 }))
                 .collect::<Vec<_>>()
         );
-        select_trial(&mut value, Some("trial-0003")).unwrap();
+        let trial = trial_index(&value, Some("trial-0003")).unwrap();
+        bind_trial(&mut value, trial).unwrap();
         let point = binding(&value).unwrap().recorded;
         assert_eq!(point.step, 5);
         assert_ne!(value["physical"]["mission"]["point"], original);
@@ -753,6 +801,20 @@ mod tests {
                 .unwrap()
                 .len(),
             4
+        );
+        let hub = url::Url::parse("http://127.0.0.1:8080/issuer").unwrap();
+        let report_id = ArtifactId::parse("019a5b30-0000-7000-8000-000000000009").unwrap();
+        let point_id = axionomy_studio_api::PointId::from(point).to_string();
+        assert_eq!(
+            timeline_uri(&hub, report_id, trial, &point_id).unwrap(),
+            "http://127.0.0.1:8080/apps/sim/runs?view=runs&report=019a5b30-0000-7000-8000-000000000009&trial=trial-0003&point=run-00000000000000000000000000000004%3A5"
+        );
+        let default = trial_index(&value, None).unwrap();
+        bind_trial(&mut value, default).unwrap();
+        let default_point = axionomy_studio_api::PointId::from(binding(&value).unwrap().recorded);
+        assert_eq!(
+            timeline_uri(&hub, report_id, default, &default_point.to_string()).unwrap(),
+            "http://127.0.0.1:8080/apps/sim/runs?view=runs&report=019a5b30-0000-7000-8000-000000000009&trial=trial-0000&point=run-00000000000000000000000000000001%3A2"
         );
         assert!(select_trial(&mut value, Some("trial-9999")).is_err());
         let mut single = report();
@@ -900,6 +962,22 @@ mod tests {
         .unwrap();
         assert_eq!(exact.document["frames"].as_array().unwrap().len(), 1);
         assert_eq!(exact.ancestors.last(), Some(&exact.point));
+        let hub = url::Url::parse("https://hub.example:8443/issuer?unrelated=1#fragment").unwrap();
+        let linked = with_timeline_uri(exact.clone(), &hub, None);
+        let expected = format!(
+            "https://hub.example:8443/apps/sim/runs?view=runs&report={artifact}&point={}",
+            exact.point.replace(':', "%3A")
+        );
+        assert_ne!(exact.point, exact.recorded_point);
+        assert_eq!(
+            serde_json::to_value(&linked).unwrap()["timelineUri"],
+            expected
+        );
+        let mut full = exact.clone();
+        full.package = json!("");
+        let budget = RESPONSE_LIMIT - serde_json::to_vec(&full).unwrap().len();
+        full.package = json!("x".repeat(budget));
+        assert!(with_timeline_uri(full, &hub, None).timeline_uri.is_none());
         let reader = Engine::new(Store::from_bytes(&bytes).unwrap()).unwrap();
         let interactive = project_engine(
             &reader,

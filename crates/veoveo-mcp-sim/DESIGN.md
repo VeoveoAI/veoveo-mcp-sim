@@ -1353,6 +1353,12 @@ responses. Snapshot inspection is read-only and bounded to 32 MiB, 128 exchanges
 and a 2 MiB projected response. Native view projection may evaluate the stored pure Rhai view functions under
 the engine's own operation/depth/allocation bounds. It invokes no decision strategy,
 external code or physics.
+After a successful inspection, `timelineUri` opens Sim Runs at that report and
+verified native point. It uses the configured public Hub origin and includes the
+resolved trial for a paired report, including the default trial. Following the
+link rechecks access to the report and snapshot. `reviewUri` on the report still
+opens app-origin replay. The optional Timeline link fits within the existing
+response bound.
 Blocking native store work runs off the async executor, with at most two native
 inspections concurrently in this process. It has no cross-request authority cache.
 

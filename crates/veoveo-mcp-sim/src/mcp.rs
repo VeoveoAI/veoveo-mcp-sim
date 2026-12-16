@@ -158,9 +158,9 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<InspectTimelineRequest, _, _>(
-            "Inspect the actual native Axionomy Timeline tree, exchanges and account changes from a report's independently caller-authorized semantic snapshot, verified against its recorded digest and point.",
+            "Inspect the actual native Axionomy Timeline tree, exchanges and account changes from a report's independently caller-authorized semantic snapshot, verified against its recorded digest and point. Use timelineUri to open the selected native point in Sim Runs.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
-            |_, request, context| async move { crate::history::inspect(request, context).await },
+            |domain, request, context| async move { crate::history::inspect(request, context, &domain.hub).await },
         )
         .task::<RunCall, _, _>(
             "Run a finite Bevy and Nexus delivery simulation as a Task. scenarioUrl selects an authorized HTTP(S) Rhai scenario. parentReport reruns its admitted inputs, and forkPoint selects an authorized native point for physical continuation. Omit scenarioUrl when reusing the source from your retained Task. The optional forkMove requires control permission. Reports are Artifact products. Use native Task methods for progress and cancellation.",

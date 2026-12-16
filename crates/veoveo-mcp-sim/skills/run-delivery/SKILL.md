@@ -96,7 +96,8 @@ opens a link to the selected point in the Runs workspace.
 
 Through MCP, call
 `sim__inspect_timeline` with `{"report":"<report-id>"}` and pass a returned
-native `point` to inspect that exact selection. `nexusDeliveries` maps delivery
+native `point` to inspect that exact selection. Use the returned `timelineUri`
+to open the selected receipt in Sim Runs. `nexusDeliveries` maps delivery
 points to measured ticks and `nexusMoves` maps points for recorded actions.
 The initial point maps to tick zero, including on a run with no delivery
 receipt. Some native points have no matching physical tick. Use the

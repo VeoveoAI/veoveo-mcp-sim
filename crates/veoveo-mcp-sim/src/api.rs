@@ -332,6 +332,9 @@ pub struct RunTimeline {
     pub point: String,
     pub recorded_point: String,
     pub ancestors: Vec<String>,
+    /// Authenticated Hub Runs link to the selected native point and its resolved trial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_uri: Option<String>,
     /// Nexus delivery ticks verified against the native snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nexus_deliveries: Option<Vec<NexusTimelineDelivery>>,
