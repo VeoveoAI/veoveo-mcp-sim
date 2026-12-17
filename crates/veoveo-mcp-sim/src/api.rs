@@ -51,7 +51,7 @@ hex_identity!(Revision, 64);
 hex_identity!(Digest, 64);
 hex_identity!(GitRevision, 40);
 
-/// Historical Isaac request evidence, used only for retained inspection and fixtures.
+/// Pinned project and controller arguments for retained inspection and fixtures.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunRequest {
@@ -276,7 +276,7 @@ pub struct RunInspection {
     pub sha256: Digest,
     /// Caller-readable projection of the retained report, with exact economic quantities as strings.
     pub document: serde_json::Value,
-    /// Original launch inputs on a historical Isaac report.
+    /// Original project and controller arguments when retained as report evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_arguments: Option<RunRequest>,
     /// The currently readable Nexus pose recording.
@@ -546,7 +546,8 @@ pub struct SourceAncestry {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
 #[serde(rename_all = "camelCase")]
 pub struct ScenarioInspection {
-    /// Whether the definition matches the historical Isaac wire format.
+    /// Whether the definition satisfies the native mission decoder used for inspection.
+    /// Nexus Task admission uses `RunCall`.
     pub launch_contract_compatible: bool,
     pub source: SourceRunIdentity,
     pub control: String,

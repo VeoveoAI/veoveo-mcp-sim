@@ -12,10 +12,7 @@ This file owns the Sim component design. The
 maps the components and trust boundaries.
 [Plan §29](https://github.com/VeoveoAI/veoveo-docs/blob/main/PLAN.md#29-simulation-with-bevy-and-nexus)
 and [checklist N.1](https://github.com/VeoveoAI/veoveo-docs/blob/main/QUALIFICATION_CHECKLIST.md#n1-bevy-and-nexus-simulation)
-track qualification. See the [historical reference](HISTORICAL.md) for the
-former Isaac worker, training and fixtures, and the retained formats they
-produced. The [current review routes](#reviewing-a-recording-with-native-events)
-still admit supported historical evidence.
+track qualification.
 
 - [Architecture and a worked delivery](#bevy-and-nexus-delivery-runs)
 - [Hosted tools, resources and Tasks](#hosted-tools-resources-and-tasks)
@@ -120,10 +117,10 @@ resource, caller or Task checks.
 | `sim__inspect_vehicle` | `modelUrl` | Read and current package access. Returns the descriptor, available skill URIs and optional assembly. |
 | `sim__list_scenario_vehicles` | `scenarioUrl` | Read and current scenario and model access. Returns vehicle entries with source pins, descriptors and effective properties. It evaluates bounded setup without starting physics. |
 | `sim__list_projects` | `repository?`, `branch?` | Read. Lists caller-readable marked projects, or resolves branch, revision and definitions in a selected project. |
-| `sim__inspect_scenario` | `repository`, `revision`, `scenario` | Read and exact pinned source access. Returns a historical definition projection, verified selected models and stage, and authorized optional previews. Use `list_scenario_vehicles` for a current Nexus URL. |
-| `sim__list_runs` | `cursor?`, `parentReport?`, `model?` | Read. Returns one Artifact-backed page of readable retained reports and `nextCursor`. The optional exact historical model selector contains `repository`, `revision`, `path` and `sha256`. Each page reauthorizes the selected parent or model. An empty page with a cursor can continue. |
+| `sim__inspect_scenario` | `repository`, `revision`, `scenario` | Read and exact pinned source access. Projects a stored definition with its verified selected models and stage and any authorized previews. Use `sim__list_scenario_vehicles` to inspect inputs for a Nexus launch. |
+| `sim__list_runs` | `cursor?`, `parentReport?`, `model?` | Read. Returns one Artifact-backed page of readable retained reports and `nextCursor`. The optional exact model selector contains `repository`, `revision`, `path` and `sha256`. Each page reauthorizes the selected parent or model. An empty page with a cursor can continue. |
 | `sim__inspect_run` | `report` | Read and current report access. Returns the verified document, digest, output availability and optional review URI. `poseRecording` and the geographic flag also need recording access. `taskInputReuse` is present only when the caller can run and owns the matching terminal Task at this deployment. |
-| `sim__inspect_assets` | `report`, `trial?` | Read. Reopens the report and exact selected historical model and scene sources. Returns source links and independently readable previews where available. |
+| `sim__inspect_assets` | `report`, `trial?` | Read. Reopens the report and verifies the exact selected model and scene sources when present. Returns source links and independently readable previews where available. |
 | `sim__inspect_timeline` | `report`, `trial?`, `point?` | Read and separate report and snapshot access. Returns native package, tree, document and ancestors with recorded and selected points, source proofs and applicable Nexus deliveries and moves. Optional `timelineUri` links to the inspected point in Hub. |
 | `sim__list_active_children` | `parentReport`, `cursor?` | Read and readable Nexus parent. Returns a caller-scoped page of their active rerun and fork Tasks with a continuation cursor. The Task requests and other callers' children stay private. |
 | `sim__retry_run_retention` | `run` | Run and read. Only the owner of an eligible stopped Task can retry publication of its already sealed evidence. Returns the authorized report Artifact product and mission outcome. |
@@ -578,30 +575,26 @@ new selection clears obsolete preflight results.
 **Runs with this script** matches a successful current inspection's scenario
 digest against already readable Recent runs pages. This does not establish
 identical model bytes, setup data, ownership or parentage. Related projects and
-historical models use recorded native source identities. An exact definition
-bookmark can specify `view=projects`,
+models use recorded native source identities. An exact definition bookmark can
+specify `view=projects`,
 `repository`, exact `revision` and `scenario`. Repo Files and optional
 thumbnails authorize again at their own destinations.
 
 ### Reviewing a recording with native events
 
-Retained Nexus reports open the measured pose recording. Supported historical
-reports still use [the authenticated review](src/playback.rs) at
-`/review/{report}`, with original film and frame-time map when both are
-currently authorized. The full-page route is separate from the opaque Runs
-App frame. The App passes authorized navigation, not video bytes, bearer
-headers or signed download URLs.
+Open a retained report in Runs, then select a delivery or other native point
+with a verified measurement tick. **Replay in 3D** opens the
+[authenticated Bevy viewer](src/playback/nexus_web.rs) at `/review/{report}/3d`
+on the Sim App origin and selects that tick. **Replay in Earth** opens the same
+pose recording at that tick when the recording has a verified geographic anchor.
+Playback or seeking changes the displayed sample. Browser Back restores the
+selected report and native point.
 
-The historical review accepts validated trials, explicit native points and
-supported comparison or grid layout choices. Each trial keeps its actual
-native head, movie, map, outcome and input identity. Missing media can leave
-readable history. A moved branch, a sibling camera or a different recording
-cannot replace an unavailable pinned member. Exact scene and model references,
-including optional independently authorized previews, go through
-`inspect_assets` or the read-only definition tools. The
-[historical reference](HISTORICAL.md#retained-historical-review) describes
-the original formats and the readers for them. The hosted `sim__run`
-accepts the Nexus `RunCall` only.
+Each viewer independently checks the bound recording and the caller's current
+access. An unavailable recording leaves any independently readable report and
+Timeline available. A missing mesh leaves the measured poses and collision
+geometry available. If a native point has no measured tick, Runs can open the
+ordinary pose recording from tick zero.
 
 ## Native Timeline review
 
@@ -625,15 +618,12 @@ native initial state and any other accepted economic history. Tick zero is
 the only initial physical sample. A native point without a proved measured
 tick remains inspectable as history.
 
-`sim__inspect_timeline` accepts an explicit `point` and optional `trial`.
-A paired report with no trial uses its first recorded trial. On success the
-bounded `timelineUri` uses the configured public Hub origin, encoded report
-and point, and the resolved trial when present. Opening it as a caller
-reauthorizes report and snapshot. `inspect_run.reviewUri` instead opens
-the authenticated full-page recording or retained review. The Runs App joins
-report, native event and measured tick for **Replay in 3D** and **Replay in
-Earth**. An unreadable member leaves the other independently readable
-views available.
+A successful `sim__inspect_timeline` can return a bounded `timelineUri`. The
+link uses the configured public Hub origin and encodes the report and selected
+point, with a resolved `trial` when applicable. Opening it reauthorizes the
+report and snapshot. `inspect_run.reviewUri` is the authenticated full-page
+replay link for the Nexus recording. The Runs App joins report, native event
+and measured tick for **Replay in 3D** and **Replay in Earth**.
 
 ### Selected Timeline points and compact inspection
 
@@ -745,8 +735,6 @@ run without linking the solver. Hosting installs the
 before initialization and keeps deployment keys apart from run scratch.
 
 Use [the repository check](../../README.md) for the locked toolchain and
-ordinary source tests. The historical native-package fixtures are opt-in
-through `mission-fixtures` and an explicit source directory. Synthetic
-observations test contracts, fencing and economics. Hardware, confinement,
-current-caller access and deployed viewer behavior require the separate
-qualification in the plan and checklist.
+ordinary source tests. Synthetic observations test contracts, fencing and
+economics. Hardware, confinement, current-caller access and deployed viewer
+behavior require separate qualification in the plan and checklist.

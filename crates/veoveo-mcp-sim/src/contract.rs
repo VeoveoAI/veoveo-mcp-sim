@@ -229,7 +229,7 @@ pub struct WorldSpec {
     #[serde(default)]
     pub control_mode: ControlMode,
     pub stage_path: PathBuf,
-    /// Absolute prim path at which the Isaac task spawns its one robot.
+    /// Absolute USD prim path for the robot's placement in the stage.
     pub robot_prim: String,
     /// Frozen caller-authorized robot model and its dependency closure, not a wheel default.
     pub robot_asset_path: PathBuf,

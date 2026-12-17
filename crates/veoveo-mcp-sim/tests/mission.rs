@@ -1,5 +1,4 @@
-//! Synthetic physical observations exercise the real native Axionomy adapter.
-//! No Isaac instance, robot controller or physical behavior is qualified here.
+//! This fixture exercises the native Axionomy adapter with synthetic physical observations.
 use axionomy::{Quantity, path};
 use axionomy_engine::{Engine, source as native_source};
 use axionomy_store::Store;

@@ -14,19 +14,11 @@ Clippy with every feature and the library and hosted server tests:
 docker build --target check .
 ```
 
-The mission fixtures require the separate content project, supplied explicitly rather
-than a workstation path:
-
-```sh
-VEOVEO_SIM_MISSION_SOURCE=../bioma-sim-inspection/missions/visit-stations cargo test --features mission-fixtures --test mission
-```
-
 Synthetic observation fixtures exercise native package compilation, economic
 transitions, validation and fencing. The `server` feature hosts the Bevy and
 Nexus `sim__run` Task and caller-scoped package guides. The `contract` feature
 exposes the same typed calls without the server or engine. The default `engine`
-feature holds local native semantics. Historical reports and the former worker's
-typed evidence remain readable.
+feature holds local native semantics.
 
 The factory builds the locked Rust checkout with [`openshell/run`](openshell/run).
 Its [environment image](openshell/image/Dockerfile) supplies the pinned Rust and
@@ -38,6 +30,7 @@ directories under `/sandbox/state` in the factory.
 
 The native Simulation App is `ui://sim/runs` (Hub `/apps/sim/runs`). It discovers
 caller-readable retained reports through Artifact, inspects accepted observations
-and exact input pins, and offers the existing Task-based `run` for explicit pinned
-replay. `list_runs` and `inspect_run` are also available to agents. Referenced
-outputs and replay inputs keep their own current access checks.
+and exact input pins, and opens recorded ticks in Bevy or Earth. **Run again**
+starts a fresh Task from the pinned inputs. `list_runs` and `inspect_run` are
+also available to agents. Source, report, snapshot and recording access are
+checked separately.
