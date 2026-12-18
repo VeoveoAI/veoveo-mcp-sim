@@ -158,9 +158,9 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<InspectTimelineRequest, _, _>(
-            "Inspect the actual native Axionomy Timeline tree, exchanges and account changes from a report's independently caller-authorized semantic snapshot, verified against its recorded digest and point. Use timelineUri to open the selected native point in Sim Runs.",
+            "Inspect the actual native Axionomy Timeline tree, exchanges and account changes from a report's independently caller-authorized semantic snapshot, verified against its recorded digest and point. Set includeEventOrigins to verify the origins of selected Nexus delivery events through the caller's retained fork chain. Use timelineUri to open the selected native point in Sim Runs.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
-            |domain, request, context| async move { crate::history::inspect(request, context, &domain.hub).await },
+            |domain, request, context| async move { crate::history::inspect(request, context, &domain.hub, domain.live.as_ref()).await },
         )
         .task::<RunCall, _, _>(
             "Run a finite Bevy and Nexus delivery simulation as a Task. scenarioUrl selects an authorized HTTP(S) Rhai scenario. parentReport reruns its admitted inputs, and forkPoint selects an authorized native point for physical continuation. Omit scenarioUrl when reusing the source from your retained Task. The optional forkMove requires control permission. Reports are Artifact products. Use native Task methods for progress and cancellation.",
@@ -211,6 +211,14 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             veoveo_hub_sdk::hosting::ResourceBuilder::new("Owned simulation run status")
                 .reader(|domain: SimMcp, request: crate::api::live::ReadRunStatus, context| async move {
                     domain.live()?.read_status(request.run, domain.http.clone(), &context).await
+                })
+                .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
+                .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
+        )
+        .ontology::<crate::api::live::ReadRunStatus, crate::api::live::ReadRunDescription, _, _>(
+            veoveo_hub_sdk::hosting::ResourceBuilder::new("Owned simulation run description")
+                .reader(|domain: SimMcp, request: crate::api::live::ReadRunDescription, context| async move {
+                    domain.live()?.read_description(request.run, domain.http.clone(), &context).await
                 })
                 .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
                 .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
@@ -604,6 +612,60 @@ mod tests {
                 validation["result"]["structuredContent"]["valid"] == true,
                 reads_context
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn run_description_templates_require_the_native_run_read_permission() {
+        let run = veoveo_types::TaskId::new();
+        for (permission, visible) in [
+            (SimPermission::RunsRead, true),
+            (SimPermission::RunsRun, false),
+        ] {
+            let caller = hosted_sim().granting([permission.name()]);
+            let discovery = caller.rpc("server/discover", json!({})).await;
+            assert_eq!(
+                discovery["result"]["capabilities"]["extensions"]["ai.veoveo/ontology"],
+                json!({"revision":1,"roles":["description"]})
+            );
+            let listed = caller.rpc("resources/templates/list", json!({})).await;
+            let templates = listed["result"]["resourceTemplates"].as_array().unwrap();
+            let record = templates
+                .iter()
+                .find(|entry| entry["uriTemplate"] == "sim://runs/{run}");
+            let description = templates
+                .iter()
+                .find(|entry| entry["uriTemplate"] == "sim://runs/{run}/description");
+            assert_eq!(record.is_some(), visible);
+            assert_eq!(description.is_some(), visible);
+            if let Some(record) = record {
+                assert_eq!(
+                    record["_meta"]["ai.veoveo/ontology"],
+                    json!({
+                        "revision":1,"descriptionTemplate":"sim://runs/{run}/description",
+                        "bindings":{"run":"run"}
+                    })
+                );
+                assert_eq!(description.unwrap()["mimeType"], "application/ld+json");
+            }
+            let denied = caller
+                .rpc(
+                    "resources/read",
+                    json!({"uri":format!("sim://runs/{run}/description")}),
+                )
+                .await;
+            // This hosted fixture has no native Task runtime. It must never publish
+            // a run node from the address alone, even with the route permission.
+            assert!(denied["error"].is_object(), "{denied}");
+            if !visible {
+                assert!(
+                    denied["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("sim.runs.read"),
+                    "{denied}"
+                );
+            }
         }
     }
 

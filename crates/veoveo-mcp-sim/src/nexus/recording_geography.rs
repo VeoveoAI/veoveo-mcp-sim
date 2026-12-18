@@ -5,14 +5,12 @@ use crate::api::{
     live::{GeographicAnchor, NEXUS_FRAME, TICKS_PER_SECOND},
     replay::{MAX_RECORDING_BYTES, RECORDING_FORMAT},
 };
+use crate::runs::matches_recording_member;
 use serde::{Deserialize, Deserializer as _, de};
 use serde_json::{Map, Value};
 use std::{fmt, time::Duration};
 use tokio::io::AsyncReadExt as _;
-use veoveo_mcp_artifact::{
-    client::ArtifactClient,
-    contract::{ArtifactId, ArtifactRecord, ArtifactState},
-};
+use veoveo_mcp_artifact::{client::ArtifactClient, contract::ArtifactId};
 use veoveo_types::TaskId;
 
 // Four vehicles with at most twelve visual digests each, plus package and setup
@@ -64,7 +62,7 @@ pub(crate) async fn authorized(report: &RunInspection, artifacts: &ArtifactClien
             .range(0..=count - 1)
             .await
             .ok()?;
-        if !matches_member(
+        if !matches_recording_member(
             &download.artifact,
             member.artifact,
             member.run,
@@ -87,31 +85,6 @@ pub(crate) async fn authorized(report: &RunInspection, artifacts: &ArtifactClien
         tokio::time::timeout(Duration::from_secs(5), candidate).await,
         Ok(Some(()))
     )
-}
-
-fn matches_member(record: &ArtifactRecord, artifact: ArtifactId, run: TaskId, length: u64) -> bool {
-    let run = run.to_string();
-    let metadata = record.metadata.as_object();
-    record.artifact_id == artifact
-        && record.state == ArtifactState::Available
-        && record.media_type.as_str() == "application/json"
-        && record
-            .size
-            .as_ref()
-            .is_some_and(|size| size.bytes() == length)
-        && record
-            .provenance
-            .acting_server
-            .as_ref()
-            .is_some_and(|server| server.as_str() == "sim")
-        && record
-            .provenance
-            .task
-            .as_ref()
-            .is_none_or(|task| task.as_str() == run)
-        && metadata.get("kind").and_then(Value::as_str) == Some("simulation")
-        && metadata.get("product").and_then(Value::as_str) == Some("recording")
-        && metadata.get("taskId").and_then(Value::as_str) == Some(run.as_str())
 }
 
 #[derive(Deserialize)]
@@ -223,23 +196,43 @@ mod tests {
             "metadata":{"kind":"simulation","product":product,"taskId":run},"createdAt":"2026-01-01T00:00:00Z"
         })).unwrap()
         };
-        assert!(matches_member(
+        assert!(matches_recording_member(
             &provenance("recording"),
             artifact,
             run,
             bytes.len() as u64
         ));
-        assert!(!matches_member(
+        assert!(!matches_recording_member(
             &provenance("report"),
             artifact,
             run,
             bytes.len() as u64
         ));
-        assert!(!matches_member(
+        assert!(!matches_recording_member(
             &provenance("recording"),
             artifact,
             run,
             bytes.len() as u64 + 1
+        ));
+        assert!(!matches_recording_member(
+            &provenance("recording"),
+            ArtifactId::new(),
+            run,
+            bytes.len() as u64
+        ));
+        assert!(!matches_recording_member(
+            &provenance("recording"),
+            artifact,
+            TaskId::new(),
+            bytes.len() as u64
+        ));
+        let mut foreign: veoveo_mcp_artifact::contract::ArtifactRecord = provenance("recording");
+        foreign.provenance.acting_server = None;
+        assert!(!matches_recording_member(
+            &foreign,
+            artifact,
+            run,
+            bytes.len() as u64
         ));
     }
 }

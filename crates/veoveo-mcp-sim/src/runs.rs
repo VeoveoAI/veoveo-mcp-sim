@@ -831,14 +831,25 @@ pub(crate) async fn inspect_report(
     report: veoveo_mcp_artifact::contract::ArtifactId,
     artifacts: &ArtifactClient,
 ) -> Result<RunInspection, ToolError> {
-    read_report(report, artifacts, false).await
+    read_report(report, artifacts, |_| false).await
 }
 
 pub(crate) async fn inspect_child_report(
     report: ArtifactId,
     artifacts: &ArtifactClient,
 ) -> Result<RunInspection, ToolError> {
-    read_report(report, artifacts, true).await
+    read_report(report, artifacts, |_| true).await
+}
+
+/// History provenance needs the native parent metadata only for actual forks.
+pub(crate) async fn inspect_history_report(
+    report: ArtifactId,
+    artifacts: &ArtifactClient,
+) -> Result<RunInspection, ToolError> {
+    read_report(report, artifacts, |document| {
+        !document["forkOrigin"].is_null()
+    })
+    .await
 }
 
 fn require_native_parent(record: &ArtifactRecord, document: &Value) -> Result<(), ToolError> {
@@ -852,7 +863,7 @@ fn require_native_parent(record: &ArtifactRecord, document: &Value) -> Result<()
 async fn read_report(
     report: ArtifactId,
     artifacts: &ArtifactClient,
-    require_parent: bool,
+    require_parent: impl FnOnce(&Value) -> bool + Send,
 ) -> Result<RunInspection, ToolError> {
     tokio::time::timeout(Duration::from_secs(30), async {
         let downloaded = artifacts
@@ -862,6 +873,9 @@ async fn read_report(
             .map_err(|_| rejected("report is unavailable or not readable by the caller"))?;
         let identified = candidate(&downloaded.artifact)
             .ok_or_else(|| rejected("artifact is not a retained Sim report"))?;
+        if identified.report != report {
+            return Err(rejected("the retained report identity disagrees"));
+        }
         if downloaded
             .artifact
             .size
@@ -888,7 +902,7 @@ async fn read_report(
                 report_read_failed("decode", ReportReadFailure::class("response_validation"))
             })
             .map_err(|_| rejected("report does not contain valid JSON"))?;
-        if require_parent {
+        if require_parent(&document) {
             require_native_parent(&downloaded.artifact, &document)?;
         }
         let (replay_arguments, pose_recording) = if document["backend"] == "nexus" {
@@ -985,7 +999,16 @@ pub(crate) async fn read_nexus_recording(
     let artifact = report
         .pose_recording
         .context("the recording is unavailable")?;
+    let run = veoveo_types::TaskId::parse(
+        report.document["taskId"]
+            .as_str()
+            .context("missing run ID")?,
+    )?;
     let expected = &report.document["outputs"]["recording"];
+    ensure!(
+        expected["artifact"].as_str() == Some(artifact.to_string().as_str()),
+        "the retained recording identity disagrees"
+    );
     let length = expected["size"]
         .as_u64()
         .filter(|size| (1..=MAX_RECORDING_BYTES as u64).contains(size))
@@ -997,8 +1020,9 @@ pub(crate) async fn read_nexus_recording(
             .await
             .map_err(|_| anyhow::anyhow!("the recording is unavailable"))?;
         ensure!(
-            download.length.is_none_or(|reported| reported == length),
-            "the retained recording length disagrees"
+            matches_recording_member(&download.artifact, artifact, run, length)
+                && download.length.is_none_or(|reported| reported == length),
+            "the retained recording member disagrees"
         );
         let mut bytes = Vec::new();
         download
@@ -1016,6 +1040,37 @@ pub(crate) async fn read_nexus_recording(
     })
     .await
     .context("reading the retained recording timed out")?
+}
+
+/// The native producer and member identity common to full and ranged reads.
+pub(crate) fn matches_recording_member(
+    record: &ArtifactRecord,
+    artifact: ArtifactId,
+    run: veoveo_types::TaskId,
+    length: u64,
+) -> bool {
+    let run = run.to_string();
+    let metadata = record.metadata.as_object();
+    record.artifact_id == artifact
+        && record.state == ArtifactState::Available
+        && record.media_type.as_str() == "application/json"
+        && record
+            .size
+            .as_ref()
+            .is_some_and(|size| size.bytes() == length)
+        && record
+            .provenance
+            .acting_server
+            .as_ref()
+            .is_some_and(|server| server.as_str() == "sim")
+        && record
+            .provenance
+            .task
+            .as_ref()
+            .is_none_or(|task| task.as_str() == run)
+        && metadata.get("kind").and_then(Value::as_str) == Some("simulation")
+        && metadata.get("product").and_then(Value::as_str) == Some("recording")
+        && metadata.get("taskId").and_then(Value::as_str) == Some(run.as_str())
 }
 
 /// Decode only a recording that matches the authorized report's run, final tick and ground.

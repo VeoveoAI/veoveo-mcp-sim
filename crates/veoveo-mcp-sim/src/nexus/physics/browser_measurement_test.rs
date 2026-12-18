@@ -613,12 +613,13 @@ async fn browser_fork_reconstructs_an_unchanged_prefix_before_issuing_child_cont
         snapshot: original.clone(),
     };
     let (loaded, mut sample) = course();
+    let child_path = dir.path().join("child.redb");
     let Fixture {
         run,
         live,
         mut peer,
         worker,
-    } = Fixture::start(&dir.path().join("child.redb"), loaded, Some(evidence)).await;
+    } = Fixture::start(&child_path, loaded, Some(evidence)).await;
     send_sample(&mut peer, &mut sample, 0).await;
     for tick in 1..=8 {
         let request = read_step(&mut peer, tick, rover().destination_xz_m).await;
@@ -644,6 +645,72 @@ async fn browser_fork_reconstructs_an_unchanged_prefix_before_issuing_child_cont
     assert_eq!(child.deliveries[1].tick, parent.deliveries[1].tick);
     assert_ne!(child.deliveries[1].point, parent.deliveries[1].point);
     assert_eq!(std::fs::read(&parent_path).unwrap(), original);
+
+    // These are actual accepted Axionomy receipts from the synthetic measurement
+    // peer. Resolve them through the native fork prefix, including the parent's
+    // later (unshared) delivery at the same tick as the child's independent one.
+    use crate::{api::RunInspection, history::nexus::origins::resolve_retained_fixture};
+    use veoveo_mcp_artifact::contract::ArtifactId;
+    let report = |recording: &Recording, snapshot: &[u8], parent: Value, fork: Value| {
+        let snapshot_sha256 = digest(snapshot);
+        let document = json!({
+            "backend":"nexus","taskId":recording.invocation,
+            "inputDigests":recording.input_digests,"parentReport":parent,"forkOrigin":fork,
+            "physical":{"semanticSnapshotSha256":snapshot_sha256,
+                "mission":{"point":recording.native_head,"lastTick":recording.frames.last().unwrap().tick,
+                    "deliveries":recording.deliveries,"nativeMoves":recording.native_moves}},
+            "outputs":{"semanticSnapshot":{"artifact":ArtifactId::new(),"sha256":snapshot_sha256}}
+        });
+        RunInspection {
+            report: ArtifactId::new(),
+            name: "synthetic observations".into(),
+            created_at: String::new(),
+            sha256: digest(&serde_json::to_vec(&document).unwrap()),
+            document,
+            replay_arguments: None,
+            pose_recording: None,
+            recording_geographic: false,
+            task_input_reuse: None,
+            review_uri: None,
+        }
+    };
+    let parent_report = report(&parent, &original, Value::Null, Value::Null);
+    let child_native = std::fs::read(child_path).unwrap();
+    let child_report = report(
+        &child,
+        &child_native,
+        json!({"artifact":parent_report.report,"sha256":parent_report.sha256}),
+        json!({"parentTask":parent_run,"point":axionomy_studio_api::PointId::from(selected.point).to_string(),"tick":selected.tick}),
+    );
+    let parent_sources = [(&parent_report, original.as_slice())];
+    let child_sources = [
+        (&child_report, child_native.as_slice()),
+        (&parent_report, original.as_slice()),
+    ];
+    let parent_origins = resolve_retained_fixture(&parent_sources, None).unwrap();
+    let child_origins = resolve_retained_fixture(&child_sources, None).unwrap();
+    assert_eq!(parent_origins.events.len(), 2);
+    assert_eq!(child_origins.events.len(), 2);
+    assert_eq!(child_origins.events[0], parent_origins.events[0]);
+    assert_eq!(child_origins.events[0].origin_task, parent_run);
+    assert_eq!(child_origins.events[1].origin_task, run);
+    assert_ne!(child_origins.events[1], parent_origins.events[1]);
+    let selected_origins = resolve_retained_fixture(&child_sources, Some(selected.point)).unwrap();
+    assert_eq!(
+        selected_origins.events,
+        vec![parent_origins.events[0].clone()]
+    );
+    assert!(resolve_retained_fixture(&child_sources[..1], None).is_err());
+    for (label, origins) in [
+        ("native-P", parent_origins),
+        ("native-C", child_origins),
+        ("native-C-early", selected_origins),
+    ] {
+        println!(
+            "event-origins {label} {}",
+            serde_json::to_string(&origins).unwrap()
+        );
+    }
 }
 
 const FIRST_DELIVERY: u32 = 8;

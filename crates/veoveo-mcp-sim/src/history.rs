@@ -23,12 +23,18 @@ fn refused(message: &'static str) -> ToolError {
     ToolError::Rejected(message.into())
 }
 
-pub async fn inspect(
+pub(crate) async fn inspect(
     request: InspectTimelineRequest,
     context: RequestContext<RoleServer>,
     hub: &url::Url,
+    live: Option<&crate::nexus::live::LiveRoutes>,
 ) -> Result<RunTimeline, ToolError> {
     let artifacts = ArtifactClient::new(context.client()?, reqwest::Client::new());
+    if request.include_event_origins {
+        let live = live.ok_or_else(|| refused("native event origins are unavailable"))?;
+        let history = nexus::origins::inspect(request, &context, &artifacts, live).await?;
+        return Ok(with_timeline_uri(history, hub, None));
+    }
     let mut report = crate::runs::inspect(
         InspectRunRequest {
             report: request.report,
@@ -326,6 +332,9 @@ pub(crate) async fn snapshot_bytes(
             log_history_failure("snapshot_download", snapshot_failure(&error), None);
             refused("semantic snapshot is unavailable or not readable by the caller")
         })?;
+        if downloaded.artifact.artifact_id != snapshot {
+            return Err(refused("semantic snapshot identity differs"));
+        }
         if downloaded
             .artifact
             .size
@@ -644,13 +653,7 @@ fn project_engine(
         document.frames.len() == point.step as usize,
         "native document does not reach the recorded point"
     );
-    let ancestors = (0..=point.step)
-        .map(|step| {
-            engine
-                .ancestor(point, step)
-                .map(|point| axionomy_studio_api::PointId::from(point).to_string())
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let ancestors = ancestor_ids(engine, point)?;
     let result = RunTimeline {
         report,
         snapshot,
@@ -670,9 +673,20 @@ fn project_engine(
         timeline_uri: None,
         nexus_deliveries: None,
         nexus_moves: None,
+        event_origins: None,
     };
     validate_projection(&result)?;
     Ok(result)
+}
+
+fn ancestor_ids(engine: &Engine, point: Point) -> anyhow::Result<Vec<String>> {
+    Ok((0..=point.step)
+        .map(|step| {
+            engine
+                .ancestor(point, step)
+                .map(|point| axionomy_studio_api::PointId::from(point).to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?)
 }
 
 fn validate_projection(result: &RunTimeline) -> anyhow::Result<()> {

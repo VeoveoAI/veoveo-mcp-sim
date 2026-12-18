@@ -116,13 +116,23 @@ pub struct VehicleVisual {
 pub enum StatusResource {
     #[resource(template = "sim://runs/{run}")]
     Run(#[resource(variable = "run", error = |_| ResourceRouteError::Field)] TaskId),
+    #[resource(template = "sim://runs/{run}/description")]
+    Description(#[resource(variable = "run", error = |_| ResourceRouteError::Field)] TaskId),
 }
 
 #[derive(Clone, Debug)]
 #[veoveo_hub_sdk::resource_read(provider = SimProvider, address_type = StatusResource, content = RunStatus,
     template = "sim://runs/{run}", address = StatusResource::Run(self.run),
-    parse = |address| match address { StatusResource::Run(run) => Some(Self {run:*run}) })]
+    parse = |address| match address { StatusResource::Run(run) => Some(Self {run:*run}), _ => None })]
 pub struct ReadRunStatus {
+    pub run: TaskId,
+}
+
+#[derive(Clone, Debug)]
+#[veoveo_hub_sdk::resource_read(provider = SimProvider, address_type = StatusResource, content = veoveo_hub_sdk::ontology::OntologyDescription,
+    template = "sim://runs/{run}/description", address = StatusResource::Description(self.run),
+    parse = |address| match address { StatusResource::Description(run) => Some(Self {run:*run}), _ => None })]
+pub struct ReadRunDescription {
     pub run: TaskId,
 }
 
@@ -732,5 +742,12 @@ mod run_status_tests {
         );
         assert!(LiveResource::parse(status.as_str()).is_err());
         assert!(StatusResource::parse(observations.as_str()).is_err());
+        let description = StatusResource::Description(run).to_uri().unwrap();
+        assert!(matches!(
+            StatusResource::parse(description.as_str()),
+            Ok(StatusResource::Description(id)) if id == run
+        ));
+        assert!(LiveResource::parse(description.as_str()).is_err());
+        assert_ne!(description, status);
     }
 }

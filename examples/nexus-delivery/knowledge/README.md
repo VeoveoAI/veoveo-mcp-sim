@@ -5,8 +5,8 @@ example. Start at [index.md](index.md). The OKF concepts explain the definitions
 with citations to the existing Sim design and ledger. [ontology.yaml](ontology.yaml)
 defines the types and relationships. [semantic-model.yaml](semantic-model.yaml)
 defines the logical row grain and measures. [mapping.yaml](mapping.yaml)
-maps them. The two metrics need an authorized projection from native evidence
-before they can be evaluated for a real run.
+maps them. Use Sim's [native history](../../../crates/veoveo-mcp-sim/DESIGN.md#native-history-and-outputs)
+to supply the authorized events for the two measures.
 
 The reviewed format sources are [Open Knowledge Format 0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/dfef2d1572aba0f9a1b7d305f6cf02836b62cce1/SPEC.md) and
 [Apache Ossie 0.3.0.dev0](https://github.com/apache/ossie/tree/3b324c072294e011abe5c6550325c5036ccb19d6). Use the ontology,
@@ -35,7 +35,7 @@ native evidence. The logical model specifies their meanings.
 The `DELIVERY_HISTORY` relation has one row per history and event at the
 selected native point. Its composite key is required because a delivery can
 appear in several histories. The source name `logical.delivery_history`
-designates the proposed authorized projection. This bundle creates no table,
+designates the authorized projection. This bundle creates no table,
 view, index or service, and defines no storage format for the native receipts.
 
 Each root object in the mapping identifies a delivery by `eventId`.
@@ -45,6 +45,36 @@ Its history membership can have many values. The two links have separate
 child object mappings at depth two. An authorized native projection must
 establish that each origin exists and that each history contains the event.
 Source and mapping validation alone cannot establish those facts.
+
+## Reading a history
+
+1. Call `sim__inspect_timeline` with the retained report, the optional native
+   point and `includeEventOrigins` set to `true`. Read the returned
+   `eventOrigins` together with the selected Timeline point. Keep the report
+   and snapshot identities and digests with the result.
+2. Bind the following values within one installation and provider. Each
+   item in `eventOrigins.events` supplies one row. The source list in
+   `eventOrigins.sources` supplies evidence, so joining it to every event
+   would multiply the rows.
+
+   | Logical field | Native value |
+   |---|---|
+   | `history_run_id` | Run URI for `eventOrigins.historyTask` |
+   | `origin_run_id` | Run URI for the item's `originTask` |
+   | `event_id` | Ordered tuple of that origin URI, the item's `eventRef` and its receipt `point`, encoded as a compact JSON array of strings for the model's String field |
+
+   Use the ordinary `sim://runs/{run}` addresses in this installation.
+   Qualify the installation when combining results across installations.
+   Do not key an inherited event by the child Task or the tick.
+3. Apply the expressions in [the model](semantic-model.yaml) to the rows for
+   this one selection. When comparing multiple points of the same run,
+   evaluate each selection separately. Combining them under the same
+   `history_run_id` would count later events in the earlier selection.
+
+The ordinary Timeline can show delivery cues outside the selected prefix.
+Those cues alone establish neither the origin nor membership in the selected
+history. If the projection fails, keep the measures unavailable. Only a
+successful selection with no events establishes zero.
 
 ## Conceptual example
 

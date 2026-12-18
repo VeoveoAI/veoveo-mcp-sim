@@ -313,6 +313,9 @@ pub struct InspectTimelineRequest {
     /// Optional native point within the authorized snapshot's actual Timeline tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<String>,
+    /// Verify the selected Nexus delivery events and their originating Tasks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_event_origins: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput)]
@@ -340,20 +343,49 @@ pub struct RunTimeline {
     pub nexus_deliveries: Option<Vec<NexusTimelineDelivery>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nexus_moves: Option<Vec<NexusTimelineMove>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_origins: Option<EventOrigins>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NexusTimelineMove {
     pub tick: u32,
     pub point: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NexusTimelineDelivery {
     pub entity: String,
     pub tick: u32,
+    pub point: String,
+}
+
+/// Verified source identities for a selected native history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EventOrigins {
+    pub history_task: veoveo_types::TaskId,
+    pub sources: Vec<EventOriginSource>,
+    pub events: Vec<DeliveryEventOrigin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EventOriginSource {
+    pub task: veoveo_types::TaskId,
+    pub report: ArtifactId,
+    pub report_sha256: Digest,
+    pub snapshot: ArtifactId,
+    pub snapshot_sha256: Digest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeliveryEventOrigin {
+    pub origin_task: veoveo_types::TaskId,
+    pub event_ref: String,
     pub point: String,
 }
 
@@ -637,6 +669,7 @@ mod tests {
             json!({"report": report, "trial": trial}),
             json!({"report": report, "point": point}),
             json!({"report": report, "trial": trial, "point": point}),
+            json!({"report": report, "point": point, "includeEventOrigins": true}),
         ] {
             let request: InspectTimelineRequest = from_value(arguments.clone()).unwrap();
             assert_eq!(to_value(request).unwrap(), arguments);

@@ -105,6 +105,15 @@ receipt. Some native points have no matching physical tick. Use the
 as the caller. Add `?tick=<verified-tick>` only for a point with a measured
 tick. Omit it to open at the start.
 
+To distinguish inherited deliveries from new ones, call `sim__inspect_timeline`
+with `{"report":"<report-id>","point":"<native-point>","includeEventOrigins":true}`.
+Omit `point` for the recorded tip. Use `eventOrigins.events` for that selection.
+Count distinct triples of `originTask`, `eventRef` and `point` for the total.
+For new deliveries, count only those whose `originTask` equals
+`eventOrigins.historyTask`. Cite the selected point and the source reports
+and snapshots in `eventOrigins.sources`. If the origin check fails, report
+that the counts are unavailable. The delivery cues can include later events.
+
 Use **Focus** in a vehicle row to follow that vehicle with the 3D camera.
 You can orbit and zoom around it. **Reset view** returns to the full course.
 

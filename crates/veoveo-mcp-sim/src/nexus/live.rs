@@ -22,6 +22,7 @@ use veoveo_hub_sdk::{
     definition::Product,
     durable_tasks::{TaskContext, authorized_snapshot, task_owner},
     hosting::{ClientContext, ResourceSubscriptions, RoutePolicy, hub_identity},
+    ontology::{NodeReference, OntologyDescription, RelatedNode, VocabularyIri},
 };
 use veoveo_mcp_artifact::{
     client::ArtifactClient,
@@ -532,7 +533,7 @@ impl LiveRoutes {
             "state":task.status,"browserFailure":failure,"forkFailure":fork_failure})
     }
 
-    async fn authorize_run(
+    pub(crate) async fn authorize_run(
         &self,
         run: TaskId,
         context: &RequestContext<RoleServer>,
@@ -540,6 +541,53 @@ impl LiveRoutes {
         let identity = hub_identity(context)?;
         let owner = task_owner(&identity)?;
         owned_run(&self.runtime, &owner, run).await
+    }
+
+    pub(crate) async fn terminal_report_candidate(
+        &self,
+        task: &TaskSnapshot,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<(Option<ArtifactId>, bool), ErrorData> {
+        if !task.is_terminal() {
+            return Ok((None, false));
+        }
+        if let Some(candidate) = retained_report(task) {
+            return Ok((Some(candidate), false));
+        }
+        let parent = self.root.join(task.task_id.to_string());
+        if self.runs.active(task.task_id).is_none()
+            && task::retry_ready(&parent, task).await.unwrap_or(false)
+            && let Ok(receipt) = retention::receipt(&parent).await
+        {
+            let can_retry =
+                receipt.is_none() && hub_identity(context)?.grants(&SimPermission::RunsRun.name());
+            return Ok((receipt, can_retry));
+        }
+        Ok((None, false))
+    }
+
+    pub(crate) async fn read_description(
+        &self,
+        run: TaskId,
+        http: reqwest::Client,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<OntologyDescription, ErrorData> {
+        let task = self.authorize_run(run, context).await?;
+        let (candidate, _) = self.terminal_report_candidate(&task, context).await?;
+        let evidence = async {
+            let candidate = candidate?;
+            let artifacts = ArtifactClient::new(context.client().ok()?, http);
+            let report = readable_report(candidate, run, &artifacts).await?;
+            let bytes = crate::runs::read_nexus_recording(&report, &artifacts)
+                .await
+                .ok()?;
+            tokio::task::spawn_blocking(move || verified_recording(run, &report, &bytes))
+                .await
+                .ok()
+                .flatten()
+        }
+        .await;
+        run_description(run, evidence)
     }
 
     pub(crate) async fn read_status(
@@ -568,18 +616,8 @@ impl LiveRoutes {
             task_background_failure(task.status, execution, task.error.as_ref());
         let mut compatibility_id = self.runs.compatibility(run);
         if task.is_terminal() {
-            let mut candidate = retained_report(&task);
-            if candidate.is_none() {
-                let parent = self.root.join(run.to_string());
-                if self.runs.active(run).is_none()
-                    && task::retry_ready(&parent, &task).await.unwrap_or(false)
-                    && let Ok(receipt) = retention::receipt(&parent).await
-                {
-                    candidate = receipt;
-                    can_retry_retention = receipt.is_none()
-                        && hub_identity(context)?.grants(&SimPermission::RunsRun.name());
-                }
-            }
+            let (candidate, can_retry) = self.terminal_report_candidate(&task, context).await?;
+            can_retry_retention = can_retry;
             if let Some(candidate) = candidate {
                 let artifacts = ArtifactClient::new(context.client()?, http);
                 if let Some(readable) = readable_report(candidate, run, &artifacts).await {
@@ -873,6 +911,64 @@ impl LiveRoutes {
     }
 }
 
+struct VerifiedRecording {
+    artifact: ArtifactId,
+    report: ArtifactId,
+}
+
+fn verified_recording(
+    run: TaskId,
+    report: &crate::api::RunInspection,
+    bytes: &[u8],
+) -> Option<VerifiedRecording> {
+    let artifact = report.pose_recording?;
+    let replay = crate::runs::parse_nexus_recording(report, bytes).ok()?;
+    (replay.invocation == run && artifact != report.report).then_some(VerifiedRecording {
+        artifact,
+        report: report.report,
+    })
+}
+
+fn run_description(
+    run: TaskId,
+    evidence: Option<VerifiedRecording>,
+) -> Result<OntologyDescription, ErrorData> {
+    let iri = |value: &str| VocabularyIri::new(value).expect("static ontology vocabulary");
+    let invalid_address =
+        |_| ErrorData::internal_error("run description address unavailable", None);
+    let mut description = OntologyDescription {
+        id: StatusResource::Run(run).to_uri().map_err(invalid_address)?,
+        types: vec![
+            iri("http://www.w3.org/ns/prov#Activity"),
+            iri("https://veoveo.ai/vocab/SimulationRun"),
+        ],
+        direct: Default::default(),
+        reverse: Default::default(),
+    };
+    if let Some(evidence) = evidence {
+        let native_artifact = |id| {
+            ArtifactResource::Artifact(id).to_uri().map_err(|_| {
+                ErrorData::internal_error("recording description address unavailable", None)
+            })
+        };
+        description.reverse.insert(
+            iri("http://www.w3.org/ns/prov#wasGeneratedBy"),
+            vec![RelatedNode {
+                id: native_artifact(evidence.artifact)?,
+                types: vec![
+                    iri("http://www.w3.org/ns/prov#Entity"),
+                    iri("https://schema.org/Dataset"),
+                    iri("https://veoveo.ai/vocab/PoseRecording"),
+                ],
+                referenced_by: vec![NodeReference {
+                    id: native_artifact(evidence.report)?,
+                }],
+            }],
+        );
+    }
+    Ok(description)
+}
+
 fn terminal_window(
     run: TaskId,
     report: &crate::api::RunInspection,
@@ -1022,6 +1118,82 @@ impl ResourceSubscriptions for LiveRoutes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_description_links_only_the_verified_recording_fixture() {
+        use serde_json::json;
+        let run = TaskId::parse("019a5b30-0000-7000-8000-000000000001").unwrap();
+        let recording = ArtifactId::parse("019a5b30-0000-7000-8000-000000000002").unwrap();
+        let report_id = ArtifactId::parse("019a5b30-0000-7000-8000-000000000003").unwrap();
+        let bytes = serde_json::to_vec(&json!({
+            "format":crate::api::replay::RECORDING_FORMAT,
+            "frame":NEXUS_FRAME,"invocation":run,"ticksPerSecond":60,
+            "vehicles":[{"entity":"cart","halfExtentsM":[0.4,0.3,0.2],
+                "startXzM":[0.0,0.0],"destinationXzM":[5.0,0.0]}],
+            "frames":[{"tick":0,"poses":[{"entity":"cart",
+                "translationM":[0.0,0.3,0.0],"rotationXyzw":[0.0,0.0,0.0,1.0],
+                "velocityMps":[0.0,0.0,0.0]}]}],
+            "deliveries":[],"reroutes":[]
+        }))
+        .unwrap();
+        let mut report = crate::api::RunInspection {
+            report: report_id,
+            name: "synthetic fixture".into(),
+            created_at: String::new(),
+            sha256: crate::admission::digest(b"synthetic report"),
+            document: json!({"backend":"nexus","taskId":run,
+                "inputDigests":{"ground":null},"physical":{"mission":{"lastTick":0}},
+                "outputs":{"recording":{"artifact":recording,"size":bytes.len(),
+                    "sha256":crate::admission::digest(&bytes)}}}),
+            replay_arguments: None,
+            pose_recording: Some(recording),
+            recording_geographic: false,
+            task_input_reuse: None,
+            review_uri: None,
+        };
+        let empty = run_description(run, None).unwrap();
+        assert_eq!(
+            json!(empty),
+            json!({
+                "@id":format!("sim://runs/{run}"),
+                "@type":["http://www.w3.org/ns/prov#Activity","https://veoveo.ai/vocab/SimulationRun"]
+            })
+        );
+        let evidence = verified_recording(run, &report, &bytes).expect("matching synthetic replay");
+        let full = run_description(run, Some(evidence)).unwrap();
+        assert_eq!(
+            json!(full),
+            json!({
+                "@id":format!("sim://runs/{run}"),
+                "@type":["http://www.w3.org/ns/prov#Activity","https://veoveo.ai/vocab/SimulationRun"],
+                "@reverse":{"http://www.w3.org/ns/prov#wasGeneratedBy":[{
+                    "@id":format!("artifact://artifacts/{recording}"),
+                    "@type":["http://www.w3.org/ns/prov#Entity","https://schema.org/Dataset","https://veoveo.ai/vocab/PoseRecording"],
+                    "http://purl.org/dc/terms/isReferencedBy":[{"@id":format!("artifact://artifacts/{report_id}")}]
+                }]}
+            })
+        );
+        println!("{}", serde_json::to_string(&full).unwrap());
+        assert_eq!(
+            run_description(run, verified_recording(run, &report, b"malformed")).unwrap(),
+            empty
+        );
+        assert!(verified_recording(TaskId::new(), &report, &bytes).is_none());
+        report.document["physical"]["mission"]["lastTick"] = json!(1);
+        assert!(verified_recording(run, &report, &bytes).is_none());
+        report.document["physical"]["mission"]["lastTick"] = json!(0);
+        report.document["inputDigests"]["ground"] =
+            json!(crate::admission::digest(b"other ground"));
+        assert!(verified_recording(run, &report, &bytes).is_none());
+        report.document["inputDigests"]["ground"] = json!(null);
+        // The existing authorized report reader drops the recording when its
+        // independent grant is absent or revoked.
+        report.pose_recording = None;
+        assert_eq!(
+            run_description(run, verified_recording(run, &report, &bytes)).unwrap(),
+            empty
+        );
+    }
 
     #[test]
     fn terminal_browser_replay_uses_only_the_admitted_recording() {

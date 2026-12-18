@@ -10,8 +10,41 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use veoveo_types::TaskId;
 
+pub(crate) mod origins;
+
 const MAX_DELIVERIES: usize = 4;
 const MAX_MOVES: usize = 32;
+
+/// A native fork point has an exact physical boundary only at tick zero or
+/// after the last receipt committed at its tick.
+pub(crate) fn receipt_boundary_tick(
+    point: &str,
+    initial: &str,
+    deliveries: &[NexusTimelineDelivery],
+    moves: &[NexusTimelineMove],
+) -> anyhow::Result<u32> {
+    if point == initial {
+        return Ok(0);
+    }
+    let events = || {
+        deliveries
+            .iter()
+            .map(|fact| (&fact.point, fact.tick))
+            .chain(moves.iter().map(|fact| (&fact.point, fact.tick)))
+    };
+    let (_, tick) = events()
+        .find(|(event, _)| event.as_str() == point)
+        .context("the native point has no verified physics boundary")?;
+    let selected: PointId = point.parse()?;
+    ensure!(
+        !events().any(|(point, event_tick)| event_tick == tick
+            && point
+                .parse::<PointId>()
+                .is_ok_and(|other| other.point().step > selected.point().step)),
+        "the native point is within several receipts recorded at one physics tick"
+    );
+    Ok(tick)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -137,6 +170,14 @@ async fn project_prepared<const N: usize>(
     inspections: Arc<Semaphore>,
     prepared: [Result<PreparedInspection, ToolError>; N],
 ) -> [Result<RunTimeline, ToolError>; N] {
+    project_prepared_with(inspections, prepared, PreparedInspection::project).await
+}
+
+async fn project_prepared_with<const N: usize, T: Send + 'static>(
+    inspections: Arc<Semaphore>,
+    prepared: [Result<PreparedInspection, ToolError>; N],
+    project: fn(PreparedInspection) -> Result<T, ToolError>,
+) -> [Result<T, ToolError>; N] {
     let acquired = prepared
         .iter()
         .any(Result::is_ok)
@@ -155,7 +196,7 @@ async fn project_prepared<const N: usize>(
     };
     match tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        prepared.map(|side| side.and_then(PreparedInspection::project))
+        prepared.map(|side| side.and_then(project))
     })
     .await
     {
@@ -191,6 +232,32 @@ impl PreparedInspection {
             refused("native snapshot does not contain the report's inspectable history")
         })
     }
+
+    fn project_with_tip(self) -> Result<ProjectedInspection, ToolError> {
+        project_native(
+            self.report.report,
+            self.snapshot,
+            self.expected,
+            self.producer,
+            &self.report.document,
+            ProjectionSelection {
+                point: self.selected,
+                include_tip: true,
+            },
+            &self.bytes,
+        )
+        .map_err(|_| refused("native history evidence is unavailable"))
+    }
+}
+
+struct ProjectionSelection {
+    point: Option<Point>,
+    include_tip: bool,
+}
+
+struct ProjectedInspection {
+    timeline: RunTimeline,
+    tip_ancestors: Vec<String>,
 }
 
 pub(crate) fn project_nexus(
@@ -202,6 +269,30 @@ pub(crate) fn project_nexus(
     selected: Option<Point>,
     bytes: &[u8],
 ) -> anyhow::Result<RunTimeline> {
+    Ok(project_native(
+        report,
+        snapshot,
+        expected,
+        producer_revision,
+        document,
+        ProjectionSelection {
+            point: selected,
+            include_tip: false,
+        },
+        bytes,
+    )?
+    .timeline)
+}
+
+fn project_native(
+    report: ArtifactId,
+    snapshot: ArtifactId,
+    expected: Digest,
+    producer_revision: Option<GitRevision>,
+    document: &Value,
+    selection: ProjectionSelection,
+    bytes: &[u8],
+) -> anyhow::Result<ProjectedInspection> {
     let task: TaskId = serde_json::from_value(document["taskId"].clone())?;
     let saved = &document["physical"]["mission"];
     let mission: Mission = serde_json::from_value(saved.clone())?;
@@ -224,6 +315,11 @@ pub(crate) fn project_nexus(
         ensure!(point == recorded, "native head differs from report");
     }
     engine.reach(recorded)?;
+    let tip_ancestors = if selection.include_tip {
+        ancestor_ids(&engine, recorded)?
+    } else {
+        Vec::new()
+    };
 
     let mut refs = vec![head];
     let mut deliveries = Vec::new();
@@ -348,14 +444,17 @@ pub(crate) fn project_nexus(
             recorded,
             producer_revision,
         },
-        selected.unwrap_or(recorded),
+        selection.point.unwrap_or(recorded),
         bytes.len(),
         ProjectionExtent::Selected,
     )?;
     result.nexus_deliveries = Some(deliveries);
     result.nexus_moves = Some(moves);
     validate_projection(&result)?;
-    Ok(result)
+    Ok(ProjectedInspection {
+        timeline: result,
+        tip_ancestors,
+    })
 }
 
 fn move_points(

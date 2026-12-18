@@ -201,36 +201,15 @@ pub(super) fn prefix_lineage(parent: &Replay, boundary: u32) -> Vec<RouteAncesto
 }
 
 fn boundary_tick(projected: &crate::api::RunTimeline, recording: &Replay) -> Result<u32> {
-    let tick = if projected.ancestors.first() == Some(&projected.point) {
-        0
-    } else {
-        let events = projected
-            .nexus_deliveries
-            .iter()
-            .flatten()
-            .map(|fact| (&fact.point, fact.tick))
-            .chain(
-                projected
-                    .nexus_moves
-                    .iter()
-                    .flatten()
-                    .map(|fact| (&fact.point, fact.tick)),
-            )
-            .collect::<Vec<_>>();
-        let (_, tick) = events
-            .iter()
-            .find(|(point, _)| point.as_str() == projected.point)
-            .context("the native point has no verified physics boundary")?;
-        let selected: PointId = projected.point.parse()?;
-        ensure!(
-            !events.iter().any(|(point, event_tick)| event_tick == tick
-                && point
-                    .parse::<PointId>()
-                    .is_ok_and(|other| other.point().step > selected.point().step)),
-            "the native point is within several receipts recorded at one physics tick"
-        );
-        *tick
-    };
+    let tick = crate::history::nexus::receipt_boundary_tick(
+        &projected.point,
+        projected
+            .ancestors
+            .first()
+            .context("the native history has no opening point")?,
+        projected.nexus_deliveries.as_deref().unwrap_or_default(),
+        projected.nexus_moves.as_deref().unwrap_or_default(),
+    )?;
     ensure!(
         tick < recording.last_tick(),
         "the native point is at the end of the physical run"
