@@ -140,7 +140,7 @@ sequence.
 | Read surface | Contract |
 | --- | --- |
 | `ui://sim/runs` | Hub's hosted App at `/apps/sim/runs`. Read permission and the caller's selected Sim deployment apply. The embedded bridge uses the App's declared tool subset. |
-| `sim://rhai/scenario` | Private script context describing signatures, setup effects and validation. The run tool advertises it as `_meta["ai.veoveo/rhai"]` when the caller can also read it. |
+| `sim://rhai/scenario` | Private script context describing signatures, entry points, setup and callback effects, import policy and source size limit. See [Rhai context discovery](#rhai-context-discovery). |
 | `sim://runs/{run}` | No-store status of the caller's native Task. May expose the live observation URI, point, eligible moves, geographic flag, device or fork diagnostics and readable report. |
 | `sim://runs/{run}/observations` | No-store bounded current or terminal observation window. Run ownership, labels, profile and deployment are checked for reads and subscriptions. |
 | `sim://runs/{run}/visuals/{sha256}` | No-store typed GLB response. The Task and digest must be admitted and the source must remain readable. The app-origin viewer has the same guarded binary lookup. |
@@ -299,6 +299,14 @@ and `applied`, `superseded`, `runFinished` or `limitReached` disposition.
 A terminal callback request cannot produce another physics step.
 
 ### Rhai context discovery
+
+The run Task, its fixed context and the synchronous validator register together
+through the [SDK Rhai contract](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#rhai).
+The run descriptor carries the context URI and validator tool name in
+`_meta["ai.veoveo/rhai"]` when all three routes are visible to the caller.
+Clients follow the names as listed. Setup and delivery are required entry
+points. The two optional callback entry points are mutually exclusive. The
+validator reports compilation and entry-point diagnostics through the SDK.
 
 The [Rhai context endpoint](src/nexus/script.rs) describes signatures, phase
 effects, setup functions and validation. The compiler checks a bounded 128 KiB

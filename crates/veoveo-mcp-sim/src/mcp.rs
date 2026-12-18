@@ -182,12 +182,12 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
                 .cache(veoveo_hub_sdk::hosting::ReadCache::Private),
         )
-        .tool_resource_meta::<RunCall, _>("ai.veoveo/rhai", crate::api::script::ReadScriptContext)
         .tool::<crate::api::script::ValidateScript, _, _>(
             "Compile a Nexus scenario script and check its entry points without evaluating it. The bindings are at sim://rhai/scenario.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"),
             |_, request, _| async move { Ok(crate::nexus::script::validate(&request.script)) },
         )
+        .rhai::<RunCall, _, crate::api::script::ValidateScript>(crate::api::script::ReadScriptContext)
         .tool::<crate::api::vehicle::InspectVehicleRequest, _, _>(
             "Read the descriptor of a vehicle module the caller can access. This does not instantiate a vehicle or allocate a GPU world.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
@@ -570,6 +570,16 @@ mod tests {
                 run.and_then(|tool| tool["_meta"]["ai.veoveo/rhai"]["resourceUri"].as_str()),
                 (sees_run && reads_context).then_some(resource)
             );
+            assert_eq!(
+                run.and_then(|tool| tool["_meta"]["ai.veoveo/rhai"]["validationTool"].as_str()),
+                (sees_run && reads_context).then_some("validate_scenario_script")
+            );
+            assert_eq!(
+                tools
+                    .iter()
+                    .any(|tool| tool["name"] == "validate_scenario_script"),
+                reads_context
+            );
             let vehicles = tools
                 .iter()
                 .find(|tool| tool["name"] == "list_scenario_vehicles");
@@ -586,6 +596,47 @@ mod tests {
                 .rpc("resources/read", json!({ "uri": resource }))
                 .await;
             assert_eq!(read["result"].is_object(), reads_context, "{read}");
+            let validation = caller.rpc("tools/call", json!({
+                "name": "validate_scenario_script",
+                "arguments": {"script": "fn scenario() { #{} } fn delivered(d, s, n) { false }"}
+            })).await;
+            assert_eq!(
+                validation["result"]["structuredContent"]["valid"] == true,
+                reads_context
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn scenario_script_implements_the_shared_rhai_contract() {
+        use veoveo_hub_sdk::rhai::{ModuleImports, RhaiConvention};
+        let caller = hosted_sim().granting([
+            SimPermission::RunsRead.name(),
+            SimPermission::RunsRun.name(),
+        ]);
+        let context = veoveo_hub_sdk::testing::rhai(
+            &caller,
+            "run",
+            "fn scenario() { fetch(\"https://absent.invalid\"); throw \"never run\"; } fn delivered(d, s, n) { false }",
+            "fn scenario() { #{} }",
+        )
+        .await;
+        assert_eq!(context.convention, RhaiConvention::Rhai);
+        assert_eq!(context.module_imports, ModuleImports::Disabled);
+        assert_eq!(context.max_source_bytes.get(), 128 * 1024);
+        assert_eq!(context.context, "sim.scenario");
+        assert_eq!(
+            context
+                .entry_points
+                .iter()
+                .map(|entry| (entry.name.as_str(), entry.optional))
+                .collect::<Vec<_>>(),
+            [
+                ("scenario", false),
+                ("delivered", false),
+                ("on_tick", true),
+                ("on_delivery", true)
+            ]
+        );
     }
 }

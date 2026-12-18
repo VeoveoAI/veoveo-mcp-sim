@@ -1,6 +1,10 @@
 //! Introspects the registered scenario engine and validates source without running it.
-use crate::api::script::{Diagnostic, Effect, EntryPoint, RhaiContext, ScriptValidation};
 use rhai::{Engine, OptimizationLevel};
+use std::num::NonZeroU32;
+use veoveo_hub_sdk::rhai::{
+    Diagnostic, DiagnosticPhase, Effect, EntryPoint, ModuleImports, RhaiContext, RhaiConvention,
+    ScriptValidation,
+};
 
 fn inert_engine() -> Engine {
     let mut engine = super::setup_engine(
@@ -24,7 +28,7 @@ pub(crate) fn context() -> serde_json::Result<RhaiContext> {
         description: description.to_owned(),
     };
     Ok(RhaiContext {
-        convention: "ai.veoveo/rhai".to_owned(),
+        convention: RhaiConvention::Rhai,
         context: "sim.scenario".to_owned(),
         entry_points: vec![
             entry("scenario", &[], "Map with vehicles, maxTicks, optional geographicAnchor and nativeEconomy { url, initialRef, candidateSets, effects }", false),
@@ -51,7 +55,8 @@ pub(crate) fn context() -> serde_json::Result<RhaiContext> {
                 true,
             ),
         ],
-        module_imports: "disabled".to_owned(),
+        module_imports: ModuleImports::Disabled,
+        max_source_bytes: NonZeroU32::new(super::MAX_SCENARIO_BYTES.try_into().expect("script limit fits contract")).expect("nonzero script limit"),
         effects: vec![
             effect(
                 "fetch",
@@ -77,22 +82,27 @@ pub(crate) fn context() -> serde_json::Result<RhaiContext> {
             },
         ],
         bindings: serde_json::from_str(&inert_engine().gen_fn_metadata_to_json(false)?)?,
-        validation_tool: "sim__validate_scenario_script".to_owned(),
     })
 }
 
 pub(crate) fn validate(source: &str) -> ScriptValidation {
     let diagnostics = if source.len() > super::MAX_SCENARIO_BYTES {
         vec![diagnostic(
-            "compile",
+            DiagnosticPhase::Compile,
             "scenario script exceeds 128 KiB".to_owned(),
             rhai::Position::NONE,
         )]
     } else {
         match inert_engine().compile(source) {
-            Err(error) => vec![diagnostic("compile", error.to_string(), error.position())],
+            Err(error) => vec![diagnostic(
+                DiagnosticPhase::Compile,
+                error.to_string(),
+                error.position(),
+            )],
             Ok(ast) => {
-                let entry = |message| diagnostic("entryPoint", message, rhai::Position::NONE);
+                let entry = |message| {
+                    diagnostic(DiagnosticPhase::EntryPoint, message, rhai::Position::NONE)
+                };
                 let mut diagnostics = [("scenario", 0), ("delivered", 3)]
                     .into_iter()
                     .filter(|(name, arity)| {
@@ -115,9 +125,9 @@ pub(crate) fn validate(source: &str) -> ScriptValidation {
     }
 }
 
-fn diagnostic(phase: &str, message: String, position: rhai::Position) -> Diagnostic {
+fn diagnostic(phase: DiagnosticPhase, message: String, position: rhai::Position) -> Diagnostic {
     Diagnostic {
-        phase: phase.to_owned(),
+        phase,
         message,
         line: position.line(),
         column: position.position(),
@@ -171,10 +181,10 @@ mod tests {
         );
         assert!(validate("fn scenario() { fetch(\"https://absent.invalid\"); throw \"never run\"; } fn delivered(d, s, n) { false }").valid);
         let syntax = validate("fn scenario() {\n let = ;\n}");
-        assert_eq!(syntax.diagnostics[0].phase, "compile");
+        assert_eq!(syntax.diagnostics[0].phase, DiagnosticPhase::Compile);
         assert!(syntax.diagnostics[0].line.is_some());
         let missing = validate("fn scenario() { #{} }");
-        assert_eq!(missing.diagnostics[0].phase, "entryPoint");
+        assert_eq!(missing.diagnostics[0].phase, DiagnosticPhase::EntryPoint);
         assert!(!missing.valid);
     }
 
@@ -196,7 +206,7 @@ mod tests {
             let outcome = validate(&source);
             assert!(!outcome.valid);
             assert_eq!(outcome.diagnostics.len(), 1);
-            assert_eq!(outcome.diagnostics[0].phase, "entryPoint");
+            assert_eq!(outcome.diagnostics[0].phase, DiagnosticPhase::EntryPoint);
             assert_eq!(outcome.diagnostics[0].message, message);
             let ast = inert_engine().compile(&source).unwrap();
             let error = super::super::Rules::new(&ast).err().unwrap();
