@@ -1,0 +1,35 @@
+version: 0.3.0.dev0
+name: Delivery history rows
+description: Logical relation of accepted delivery events in a selected verified history.
+datasets:
+  - name: DELIVERY_HISTORY
+    source: logical.delivery_history
+    description: A conceptual caller-authorized projection, one row per history and delivery event at the selected native point. There is no materialized table or view supplied by this bundle.
+    primary_key: [history_run_id, event_id]
+    fields:
+      - name: history_run_id
+        description: The scoped native Task identity of the simulation whose history contains the event.
+        datatype: String
+        expression:
+          sql: history_run_id
+      - name: event_id
+        description: The scoped identity of the accepted event established by its originating Task, delivery reference and verified native receipt point. Unchanged in inherited histories.
+        datatype: String
+        expression:
+          sql: event_id
+      - name: origin_run_id
+        description: The scoped native Task identity of the simulation in which the event was accepted.
+        datatype: String
+        expression:
+          sql: origin_run_id
+    metrics:
+      - name: total_deliveries
+        description: Count distinct accepted delivery events after selecting one complete authorized history.
+        datatype: Integer
+        expression:
+          sql: COUNT(DISTINCT event_id)
+      - name: new_deliveries
+        description: Count distinct accepted delivery events originating in the selected history.
+        datatype: Integer
+        expression:
+          sql: COUNT(DISTINCT CASE WHEN origin_run_id = history_run_id THEN event_id END)

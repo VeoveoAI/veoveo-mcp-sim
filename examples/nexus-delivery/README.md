@@ -27,6 +27,12 @@ gets a private model instance with a different traction gain. The run report
 links the pose recording and its Axionomy database. It identifies each
 delivery by rover, event and exact physics tick.
 
+The [delivery knowledge bundle](knowledge/index.md) explains how a delivery's
+native receipt establishes its origin and how forks inherit that event.
+It includes OKF definitions, an Apache Ossie ontology and a logical mapping
+for new and total delivery counts, with illustrative parent, child, grandchild
+and rerun examples.
+
 Download the pose recording from the run's Artifact outputs, then open it in
 the local Bevy viewer from the workspace root.
 

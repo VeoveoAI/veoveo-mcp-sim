@@ -1,0 +1,35 @@
+version: 0.3.0.dev0
+name: DeliveryHistory
+description: Accepted deliveries, their originating simulation runs and the histories in which they appear.
+prefixes:
+  vv: https://veoveo.ai/vocab/
+concepts:
+  - name: SimulationRun
+    type: EntityType
+    iri: vv:SimulationRun
+    description: A simulation invocation identified by its scoped native Task identity.
+    identify_by: [runId]
+    relationships:
+      - name: runId
+        roles: [{concept: String}]
+        multiplicity: OneToOne
+        verbalizes: ["{SimulationRun} has run identifier {String}"]
+  - name: Delivery
+    type: EntityType
+    iri: vv:Delivery
+    description: An accepted delivery with its measured observation and native receipt point.
+    identify_by: [eventId]
+    relationships:
+      - name: eventId
+        roles: [{concept: String}]
+        multiplicity: OneToOne
+        verbalizes: ["{Delivery} has event identifier {String}"]
+      - name: originatedIn
+        iri: vv:originatedIn
+        roles: [{concept: SimulationRun}]
+        multiplicity: ManyToOne
+        verbalizes: ["{Delivery} originated in {SimulationRun}"]
+      - name: appearsIn
+        iri: vv:appearsIn
+        roles: [{concept: SimulationRun}]
+        verbalizes: ["{Delivery} appears in the history of {SimulationRun}"]

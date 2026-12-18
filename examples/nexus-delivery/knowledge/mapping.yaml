@@ -1,0 +1,33 @@
+version: 0.3.0.dev0
+name: Delivery history mapping
+description: Map native identity projections to origin and history membership as separate binary relationships.
+ontology_ref:
+  name: DeliveryHistory
+  iri: ./ontology.yaml
+semantic_model_ref:
+  name: Delivery history rows
+  iri: ./semantic-model.yaml
+concept_mappings:
+  - concept: Delivery
+    object_mappings:
+      - referent_mappings:
+          - relationship: eventId
+            expression: DELIVERY_HISTORY.event_id
+    link_mappings:
+      - object_mapping:
+          referent_mappings:
+            - relationship: eventId
+              expression: DELIVERY_HISTORY.event_id
+        children:
+          - relationship: originatedIn
+            object_mapping:
+              concept: SimulationRun
+              referent_mappings:
+                - relationship: runId
+                  expression: DELIVERY_HISTORY.origin_run_id
+          - relationship: appearsIn
+            object_mapping:
+              concept: SimulationRun
+              referent_mappings:
+                - relationship: runId
+                  expression: DELIVERY_HISTORY.history_run_id

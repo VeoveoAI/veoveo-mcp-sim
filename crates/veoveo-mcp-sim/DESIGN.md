@@ -437,6 +437,13 @@ An identical retry of a committed delivery recovers the same point and
 receipt. Reusing its identity with changed facts fails. Sim does not advance
 a second semantic counter as another source of truth.
 
+The [delivery knowledge example](../../examples/nexus-delivery/knowledge/index.md)
+uses OKF for definitions and Apache Ossie for relationships, measures and their
+mapping. It distinguishes the Task where an event originated from each history
+that includes it. The example describes a logical projection. Computing either
+measure on a real run requires the caller's authorized history and verified
+native receipts, including inherited events.
+
 A scenario's optional `nativeEconomy` names a bounded native redb export or
 standard single-file Studio ZIP, `initialRef`, `candidateSets` and optional
 `effects`. The [package adapter](src/nexus/economy.rs) opens the verified
