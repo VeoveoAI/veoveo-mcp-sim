@@ -786,8 +786,8 @@ mod tests {
                     "sim://runs/{run}/evidence/description",
                 ),
                 (
-                    "sim://runs/{run}/events/{point}",
-                    "sim://runs/{run}/events/{point}/description",
+                    "sim://runs/{run}/events/{+point}",
+                    "sim://descriptions/runs/{run}/events/{+point}",
                 ),
             ] {
                 let record = templates
@@ -840,6 +840,185 @@ mod tests {
             }
             let result=caller.rpc("tools/call",json!({"name":"run_actions","arguments":{"subject":format!("sim://runs/{run}"),"revision":report,"point":point}})).await;
             assert!(result["error"].is_object() || result["result"]["isError"] == true);
+        }
+    }
+
+    fn observation_point() -> String {
+        // The synthetic store point uses precisely the same native formatter
+        // as the retained observation reader; no URI spelling is invented.
+        axionomy_studio_api::PointId::from(axionomy_store::Point {
+            run: "run-00000000000000000000000000000001".parse().unwrap(),
+            step: 1,
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn observation_ontology_marker_round_trips_typed_native_point() {
+        use crate::api::evidence::{
+            EvidenceResource, ReadObservationDescription, ReadObservationEvidence,
+        };
+        use veoveo_hub_sdk::{
+            calls::ResourceRead as _, definition::TemplateRead as _, ontology::OntologyMarker,
+        };
+        use veoveo_types::{ResourceAddress, ResourceTemplateUri};
+
+        let run = veoveo_types::TaskId::new();
+        let point = observation_point();
+        let record = ReadObservationEvidence {
+            run,
+            point: point.clone(),
+        };
+        let description = ReadObservationDescription {
+            run,
+            point: point.clone(),
+        };
+        let record_uri = record.uri().unwrap();
+        let description_uri = description.uri().unwrap();
+        let record_template = ResourceTemplateUri::new(ReadObservationEvidence::TEMPLATE).unwrap();
+        let description_template =
+            ResourceTemplateUri::new(ReadObservationDescription::TEMPLATE).unwrap();
+        let caller = hosted_sim().granting([SimPermission::RunsRead.name()]);
+        let listed = caller.rpc("resources/templates/list", json!({})).await;
+        let templates = listed["result"]["resourceTemplates"].as_array().unwrap();
+        let declared = templates
+            .iter()
+            .find(|entry| entry["uriTemplate"] == record_template.as_str())
+            .unwrap();
+        let paired = templates
+            .iter()
+            .find(|entry| entry["uriTemplate"] == description_template.as_str())
+            .unwrap();
+        assert_eq!(paired["mimeType"], "application/ld+json");
+        let marker: OntologyMarker =
+            serde_json::from_value(declared["_meta"]["ai.veoveo/ontology"].clone()).unwrap();
+        marker.validate(&record_template).unwrap();
+
+        // Exercise both real advertised pair directions and the ordinary
+        // RFC6570 expander, with the native PointId as the decoded value.
+        let values = std::collections::BTreeMap::from([
+            ("run".to_owned(), run.to_string()),
+            ("point".to_owned(), point.clone()),
+        ]);
+        let expanded_record = record_template.expand_scalars(&values).unwrap();
+        let expanded_description = description_template.expand_scalars(&values).unwrap();
+        let forward = marker.description_uri(&record_template, &record_uri);
+        let reverse = marker.record_uri(&record_template, &description_uri);
+        let admitted_record = <EvidenceResource as ResourceAddress>::parse(&expanded_record)
+            .ok()
+            .and_then(|address| ReadObservationEvidence::from_address(&address));
+        let admitted_description =
+            <EvidenceResource as ResourceAddress>::parse(&expanded_description)
+                .ok()
+                .and_then(|address| ReadObservationDescription::from_address(&address));
+        assert!(
+            expanded_record == record_uri
+                && expanded_description == description_uri
+                && forward.as_ref().ok() == Some(&description_uri)
+                && reverse.as_ref().ok() == Some(&record_uri)
+                && admitted_record
+                    .as_ref()
+                    .is_some_and(|read| read.run == run && read.point == point)
+                && admitted_description
+                    .as_ref()
+                    .is_some_and(|read| read.run == run && read.point == point),
+            "typed record={record_uri}; RFC6570 record={expanded_record}; typed description={description_uri}; RFC6570 description={expanded_description}; forward={forward:?}; reverse={reverse:?}; record parsed={admitted_record:?}; description parsed={admitted_description:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn observation_description_and_record_reach_same_strict_native_dispatch() {
+        use crate::api::evidence::{ReadObservationDescription, ReadObservationEvidence};
+        use veoveo_hub_sdk::calls::ResourceRead as _;
+
+        let run = veoveo_types::TaskId::new();
+        let point = observation_point();
+        let record = ReadObservationEvidence {
+            run,
+            point: point.clone(),
+        }
+        .uri()
+        .unwrap();
+        let description = ReadObservationDescription {
+            run,
+            point: point.clone(),
+        }
+        .uri()
+        .unwrap();
+        let caller = hosted_sim().granting([SimPermission::RunsRead.name()]);
+        // The actual hosted Sim fixture deliberately lacks a live Task
+        // runtime. Both correctly dispatched routes reach the same native
+        // handler's unavailable error. A marker or address rejection will
+        // occur before that error and must not count as handler admission.
+        let record_result = caller.rpc("resources/read", json!({"uri":record})).await;
+        let description_result = caller
+            .rpc("resources/read", json!({"uri":description}))
+            .await;
+        let alternate = |uri: &veoveo_types::ResourceUri| {
+            if uri.as_str().contains(":1") {
+                uri.as_str().replace(":1", "%3A1")
+            } else {
+                uri.as_str().replace("%3A1", ":1")
+            }
+        };
+        let alternate_record = caller
+            .rpc("resources/read", json!({"uri":alternate(&record)}))
+            .await;
+        let alternate_description = caller
+            .rpc("resources/read", json!({"uri":alternate(&description)}))
+            .await;
+        let native_error = "live simulation is unavailable";
+        assert_eq!(
+            record_result["error"]["message"], native_error,
+            "{record_result}"
+        );
+        assert_eq!(
+            description_result["error"]["message"], native_error,
+            "{description_result}"
+        );
+        for rejected in [alternate_record, alternate_description] {
+            assert!(rejected["error"].is_object(), "{rejected}");
+            assert_ne!(rejected["error"]["message"], native_error, "{rejected}");
+        }
+
+        // The pair's reserved expansion is structural. The registered typed
+        // readers still reject a missing point, multiple segments, encoded
+        // separators, alternate step spelling and other origins.
+        for uri in [&record, &description] {
+            let prefix = uri.as_str().strip_suffix(&point).unwrap();
+            for rejected in [
+                prefix.to_owned(),
+                format!("{uri}/extra"),
+                format!("{uri}%2Fextra"),
+                format!("{prefix}{}", point.replace(':', ":0")),
+                format!("{uri}?unexpected=1"),
+                uri.as_str().replacen("sim://", "artifact://", 1),
+                uri.as_str().replacen("sim://", "sim://other/", 1),
+            ] {
+                let result = caller.rpc("resources/read", json!({"uri":rejected})).await;
+                assert!(result["error"].is_object(), "{result}");
+                assert_ne!(result["error"]["message"], native_error, "{result}");
+            }
+        }
+        let obsolete = caller
+            .rpc(
+                "resources/read",
+                json!({"uri":format!("{record}/description")}),
+            )
+            .await;
+        assert!(obsolete["error"].is_object(), "{obsolete}");
+        assert_ne!(obsolete["error"]["message"], native_error, "{obsolete}");
+
+        let denied = hosted_sim().granting(Vec::<veoveo_types::PermissionName>::new());
+        for uri in [record, description] {
+            let result = denied.rpc("resources/read", json!({"uri":uri})).await;
+            assert!(
+                result["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("sim.runs.read"),
+                "{result}"
+            );
         }
     }
 

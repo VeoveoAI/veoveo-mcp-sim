@@ -128,7 +128,7 @@ resource, caller or Task checks.
 | `sim__run_actions` | Exact SDK action selection | Current eligible replay, comparison and continuation choices. |
 | `sim__run_relationships` | SDK relationship selection and page | Current verified evidence relationships. |
 | `sim://runs/{run}/evidence` and paired description | Native Task | Authorized retained run evidence and checked products. |
-| `sim://runs/{run}/events/{point}` and paired description | Originating native Task and point | The verified native observation receipt. |
+| `sim://runs/{run}/events/{+point}` and paired description | Originating native Task and point | The verified native observation receipt. |
 | `sim__list_active_children` | `parentReport`, `cursor?` | Read and readable Nexus parent. Returns a caller-scoped page of their active rerun and fork Tasks with a continuation cursor. The Task requests and other callers' children stay private. |
 | `sim__retry_run_retention` | `run` | Run and read. Only the owner of an eligible stopped Task can retry publication of its already sealed evidence. Returns the authorized report Artifact product and mission outcome. |
 | `sim__reroute_vehicle` | `run`, `commandId`, `entity`, `destinationXzM` | Control and current ownership of an active run. Returns the accepted command and measured `effectiveTick`. |
@@ -783,8 +783,16 @@ limit on the evidence. Never invent a missing revision. The basic run,
 report and recording retain their own access rules.
 
 Each accepted event has a single native address
-`sim://runs/{run}/events/{point}`. The run here is the originating Task.
+`sim://runs/{run}/events/{+point}`. The run here is the originating Task.
+Pair it with `sim://descriptions/runs/{run}/events/{+point}`.
 The point is the canonical Axionomy point of the actual observation.
+Its colon is part of the native identifier. Both templates use terminal
+[RFC 6570 reserved expansion](https://datatracker.ietf.org/doc/html/rfc6570#section-3.2.3)
+so the typed address and the advertised pair preserve that colon.
+Require exactly one path segment and the canonical native point grammar
+in both directions. Reject alternate encodings, extra segments and
+noncanonical steps. Clients discover the description through the
+advertised pair. Its subject is the original event URI.
 Check that the origin, native reference, measured entity, tick and
 point agree with that Task's own retained event. A child cannot
 relabel an inherited observation. Reopen the native receipt and its

@@ -19,18 +19,18 @@ pub enum EvidenceResource {
     Evidence(#[resource(variable = "run",error = |_| ResourceRouteError::Field)] TaskId),
     #[resource(template = "sim://runs/{run}/evidence/description")]
     EvidenceDescription(#[resource(variable = "run",error = |_| ResourceRouteError::Field)] TaskId),
-    #[resource(template = "sim://runs/{run}/events/{point}")]
+    #[resource(template = "sim://runs/{run}/events/{+point}")]
     Event {
         #[resource(variable = "run",error = |_| ResourceRouteError::Field)]
         run: TaskId,
-        #[resource(variable = "point",codec = PointCodec,error = |_| ResourceRouteError::Field)]
+        #[resource(variable = "point",tail,codec = PointTailCodec,error = |_| ResourceRouteError::Field)]
         point: String,
     },
-    #[resource(template = "sim://runs/{run}/events/{point}/description")]
+    #[resource(template = "sim://descriptions/runs/{run}/events/{+point}")]
     EventDescription {
         #[resource(variable = "run",error = |_| ResourceRouteError::Field)]
         run: TaskId,
-        #[resource(variable = "point",codec = PointCodec,error = |_| ResourceRouteError::Field)]
+        #[resource(variable = "point",tail,codec = PointTailCodec,error = |_| ResourceRouteError::Field)]
         point: String,
     },
 }
@@ -60,6 +60,23 @@ impl veoveo_types::ResourceFieldCodec<String> for PointCodec {
     }
 }
 
+// In the URI template use reserved expansion for the point's literal colon.
+// The native point still occupies exactly one path segment.
+struct PointTailCodec;
+
+impl veoveo_types::ResourceTailCodec<String> for PointTailCodec {
+    type Error = &'static str;
+    fn parse(segments: &[std::borrow::Cow<'_, str>]) -> Result<String, Self::Error> {
+        let [point] = segments else {
+            return Err("invalid native point");
+        };
+        <PointCodec as veoveo_types::ResourceFieldCodec<String>>::parse(point.as_ref())
+    }
+    fn segments(value: &String) -> Vec<std::borrow::Cow<'_, str>> {
+        vec![value.as_str().into()]
+    }
+}
+
 #[derive(Clone, Debug)]
 #[veoveo_hub_sdk::resource_read(provider=SimProvider,address_type=EvidenceResource,content=RunEvidence,
     template="sim://runs/{run}/evidence",address=EvidenceResource::Evidence(self.run),
@@ -76,7 +93,7 @@ pub struct ReadEvidenceDescription {
 }
 #[derive(Clone, Debug)]
 #[veoveo_hub_sdk::resource_read(provider=SimProvider,address_type=EvidenceResource,content=ObservationEvidence,
-    template="sim://runs/{run}/events/{point}",address=EvidenceResource::Event{run:self.run,point:self.point.clone()},
+    template="sim://runs/{run}/events/{+point}",address=EvidenceResource::Event{run:self.run,point:self.point.clone()},
     parse=|address|match address{EvidenceResource::Event{run,point}=>Some(Self{run:*run,point:point.clone()}),_=>None})]
 pub struct ReadObservationEvidence {
     pub run: TaskId,
@@ -84,7 +101,7 @@ pub struct ReadObservationEvidence {
 }
 #[derive(Clone, Debug)]
 #[veoveo_hub_sdk::resource_read(provider=SimProvider,address_type=EvidenceResource,content=OntologyDescription,
-    template="sim://runs/{run}/events/{point}/description",address=EvidenceResource::EventDescription{run:self.run,point:self.point.clone()},
+    template="sim://descriptions/runs/{run}/events/{+point}",address=EvidenceResource::EventDescription{run:self.run,point:self.point.clone()},
     parse=|address|match address{EvidenceResource::EventDescription{run,point}=>Some(Self{run:*run,point:point.clone()}),_=>None})]
 pub struct ReadObservationDescription {
     pub run: TaskId,
@@ -231,17 +248,24 @@ mod tests {
         let run = TaskId::new();
         let point = format!("run-{}:{}", "ab".repeat(16), u64::MAX);
         assert_eq!(PointCodec::parse(&point).unwrap(), point);
-        for address in [
-            EvidenceResource::Event {
-                run,
-                point: point.clone(),
-            },
-            EvidenceResource::EventDescription {
-                run,
-                point: point.clone(),
-            },
+        for (address, expected) in [
+            (
+                EvidenceResource::Event {
+                    run,
+                    point: point.clone(),
+                },
+                format!("sim://runs/{run}/events/{point}"),
+            ),
+            (
+                EvidenceResource::EventDescription {
+                    run,
+                    point: point.clone(),
+                },
+                format!("sim://descriptions/runs/{run}/events/{point}"),
+            ),
         ] {
             let uri = address.to_uri().unwrap();
+            assert_eq!(uri.as_str(), expected);
             assert_eq!(
                 EvidenceResource::parse(uri.as_str())
                     .unwrap()
@@ -249,7 +273,27 @@ mod tests {
                     .unwrap(),
                 uri
             );
+            let prefix = expected.strip_suffix(&point).unwrap();
+            for invalid in [
+                prefix.trim_end_matches('/').to_owned(),
+                prefix.to_owned(),
+                format!("{prefix}{point}/extra"),
+                format!("{prefix}{point}%2Fextra"),
+                format!("{prefix}{}", point.replace(':', "%3A")),
+                format!("{prefix}{}", point.replace(':', "%3a")),
+                format!("{prefix}{}", point.replace(':', ":0")),
+                format!("{prefix}{point}?extra=1"),
+                format!("{prefix}{point}#fragment"),
+                expected.replacen("sim://", "artifact://", 1),
+                expected.replacen("sim://", "sim://other/", 1),
+            ] {
+                assert!(EvidenceResource::parse(&invalid).is_err(), "{invalid}");
+            }
         }
+        assert!(
+            EvidenceResource::parse(&format!("sim://runs/{run}/events/{point}/description"))
+                .is_err()
+        );
         for step in ["01", "+1", "18446744073709551616", "-1", "0/1", "1?foo"] {
             assert!(PointCodec::parse(&format!("run-{}:{step}", "ab".repeat(16))).is_err());
         }
