@@ -3,7 +3,7 @@ use super::{InputDigests, browser, fork, live::RunLease, physics, verify};
 use crate::{
     admission::digest,
     api::{
-        RunCall, RunExecution,
+        Digest, NativeSourceReceipt, RunCall, RunExecution,
         live::{BackgroundFailure, ForkFailure},
     },
     relationships::{self, ParentRun},
@@ -11,6 +11,7 @@ use crate::{
     work::{ExecutionUnavailable, Work},
 };
 use anyhow::{Context, Result};
+use futures::{StreamExt as _, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{future::poll_fn, path::Path, sync::Arc, time::Duration};
@@ -90,7 +91,7 @@ impl AdmittedNexus {
                 && execution(document)? == self.request.execution,
         )
     }
-    pub(crate) fn definition_source(&self) -> Result<crate::api::NativeSourceReceipt> {
+    pub(crate) fn definition_source(&self) -> Result<NativeSourceReceipt> {
         self.world.definition_source()
     }
     pub(crate) async fn reauthorize_interpretation(
@@ -120,10 +121,7 @@ impl AdmittedNexus {
         // Reopen each exact native source once. A model's slot also binds the
         // public SHA-256 of the actual compiled bytes, independent of the
         // SHA-384 receipt for its logical/contributing source.
-        let mut receipts: Vec<(
-            &crate::api::NativeSourceReceipt,
-            Option<&crate::api::Digest>,
-        )> = Vec::new();
+        let mut receipts: Vec<(&NativeSourceReceipt, Option<&Digest>)> = Vec::new();
         receipts.extend(
             self.script
                 .scenario
@@ -168,34 +166,82 @@ impl AdmittedNexus {
                     .context("missing native economy digest")?,
             ),
         ));
-        let mut seen: Vec<(&crate::api::NativeSourceReceipt, crate::api::Digest)> = Vec::new();
-        for (receipt, expected) in receipts {
-            let digest = if let Some((_, digest)) = seen.iter().find(|(prior, _)| *prior == receipt)
-            {
-                digest.clone()
-            } else {
-                anyhow::ensure!(
-                    receipt.bytes <= super::economy::MAX_PACKAGE_BYTES,
-                    "retained source size exceeds its bound"
-                );
-                let source = reader
-                    .get_lore(&receipt.logical, &receipt.logical.path, receipt.bytes)
-                    .await?;
-                anyhow::ensure!(
-                    source.receipt(receipt.logical.clone())? == *receipt,
-                    "retained interpretation source changed"
-                );
-                let digest = source.digest();
-                seen.push((receipt, digest.clone()));
-                digest
-            };
-            anyhow::ensure!(
-                expected.is_none_or(|expected| expected == &digest),
-                "retained source bytes differ from the bound input"
-            );
-        }
-        Ok(())
+        reauthorize_sources(&reader, receipts).await
     }
+}
+
+struct SourceRead<'a> {
+    receipt: &'a NativeSourceReceipt,
+    expected: Vec<&'a Digest>,
+}
+
+const MAX_SOURCE_READS: usize = 4;
+
+async fn reauthorize_sources(
+    reader: &super::fetch::Reader,
+    receipts: Vec<(&NativeSourceReceipt, Option<&Digest>)>,
+) -> Result<()> {
+    let mut reads: Vec<SourceRead<'_>> = Vec::new();
+    for (receipt, expected) in receipts {
+        anyhow::ensure!(
+            receipt.bytes <= super::economy::MAX_PACKAGE_BYTES,
+            "retained source size exceeds its bound"
+        );
+        let read = if let Some(index) = reads.iter().position(|read| read.receipt == receipt) {
+            &mut reads[index]
+        } else {
+            reads.push(SourceRead {
+                receipt,
+                expected: Vec::new(),
+            });
+            reads.last_mut().expect("new source read")
+        };
+        read.expected.extend(expected);
+    }
+
+    let mut pending = reads.into_iter().peekable();
+    let mut active = FuturesUnordered::new();
+    let mut reserved = 0;
+    loop {
+        while active.len() < MAX_SOURCE_READS {
+            let Some(read) = pending.peek() else {
+                break;
+            };
+            let bytes = read.receipt.bytes;
+            if bytes > super::economy::MAX_PACKAGE_BYTES - reserved {
+                break;
+            }
+            reserved += bytes;
+            active.push(read_source(
+                reader,
+                pending.next().expect("pending source read"),
+            ));
+        }
+        let Some(result) = active.next().await else {
+            break;
+        };
+        reserved -= result?;
+    }
+    Ok(())
+}
+
+async fn read_source(reader: &super::fetch::Reader, read: SourceRead<'_>) -> Result<usize> {
+    let receipt = read.receipt;
+    let source = reader
+        .get_lore(&receipt.logical, &receipt.logical.path, receipt.bytes)
+        .await?;
+    anyhow::ensure!(
+        source.receipt(receipt.logical.clone())? == *receipt,
+        "retained interpretation source changed"
+    );
+    let digest = source.digest();
+    anyhow::ensure!(
+        read.expected
+            .into_iter()
+            .all(|expected| expected == &digest),
+        "retained source bytes differ from the bound input"
+    );
+    Ok(receipt.bytes)
 }
 
 pub(super) const RETENTION_PENDING: &str = "simulation_retention_pending";
@@ -641,7 +687,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
 // Share the physical report serialization between the Task and native qualification.
 pub(super) fn physical_report(
     recording: &physics::Recording,
-    snapshot: &crate::api::Digest,
+    snapshot: &Digest,
     outcome: &str,
 ) -> Result<serde_json::Value> {
     let mut physical = json!({
@@ -669,6 +715,297 @@ mod tests {
     };
 
     const TEST_LIMIT: Duration = Duration::from_secs(5);
+
+    // Synthetic native Lore transport. Hold actual authorized HTTP responses
+    // at independently controlled gates, without sleeping or simulating reads.
+    #[derive(Default)]
+    struct ReadWindowStats {
+        active: usize,
+        bytes: usize,
+        peak_active: usize,
+        peak_bytes: usize,
+    }
+
+    struct SourceFixture {
+        reader: super::super::fetch::Reader,
+        receipts: Vec<NativeSourceReceipt>,
+        digests: Vec<Digest>,
+        gates: Arc<Vec<Semaphore>>,
+        arrivals: tokio::sync::mpsc::UnboundedReceiver<usize>,
+        stats: Arc<std::sync::Mutex<ReadWindowStats>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for SourceFixture {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl SourceFixture {
+        async fn start(sizes: &[usize], denied: Option<usize>) -> Self {
+            use axum::{
+                Router,
+                body::Bytes,
+                extract::Path as RoutePath,
+                http::{HeaderMap, StatusCode, header},
+                response::IntoResponse as _,
+                routing::get,
+            };
+            use veoveo_hub_sdk::client::{HubClient, StaticBearer};
+
+            veoveo_hub_sdk::tls::install().unwrap();
+            let repository = "ab".repeat(16);
+            let revision = "cd".repeat(32);
+            let bodies = Arc::new(
+                sizes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, size)| Bytes::from(vec![u8::try_from(index).unwrap(); *size]))
+                    .collect::<Vec<_>>(),
+            );
+            let receipts = bodies
+                .iter()
+                .enumerate()
+                .map(|(index, bytes)| {
+                    let logical = crate::api::SourceIdentity {
+                        repository: repository.clone().try_into().unwrap(),
+                        revision: revision.clone().try_into().unwrap(),
+                        path: index.to_string(),
+                    };
+                    NativeSourceReceipt {
+                        logical: logical.clone(),
+                        contributor: logical,
+                        digest: super::super::fetch::sha384(bytes),
+                        bytes: bytes.len(),
+                    }
+                })
+                .collect();
+            let digests = bodies.iter().map(|bytes| digest(bytes)).collect();
+            let gates = Arc::new(sizes.iter().map(|_| Semaphore::new(0)).collect::<Vec<_>>());
+            let stats = Arc::new(std::sync::Mutex::new(ReadWindowStats::default()));
+            let (entered, arrivals) = tokio::sync::mpsc::unbounded_channel();
+            let app = Router::new().route(
+                "/lore/repositories/{repository}/files/{revision}/{slot}",
+                get({
+                    let gates = gates.clone();
+                    let stats = stats.clone();
+                    move |RoutePath((repo, pin, slot)): RoutePath<(String, String, usize)>,
+                          headers: HeaderMap| {
+                        let repository = repository.clone();
+                        let revision = revision.clone();
+                        let gates = gates.clone();
+                        let stats = stats.clone();
+                        let entered = entered.clone();
+                        let bodies = bodies.clone();
+                        async move {
+                            assert_eq!(repo, repository);
+                            assert_eq!(pin, format!("@{revision}"));
+                            assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-caller");
+                            let body = bodies[slot].clone();
+                            {
+                                let mut stats = stats.lock().unwrap();
+                                stats.active += 1;
+                                stats.bytes += body.len();
+                                stats.peak_active = stats.peak_active.max(stats.active);
+                                stats.peak_bytes = stats.peak_bytes.max(stats.bytes);
+                            }
+                            entered.send(slot).unwrap();
+                            gates[slot].acquire().await.unwrap().forget();
+                            {
+                                let mut stats = stats.lock().unwrap();
+                                stats.active -= 1;
+                                stats.bytes -= body.len();
+                            }
+                            if denied == Some(slot) {
+                                return StatusCode::FORBIDDEN.into_response();
+                            }
+                            (
+                                [
+                                    (
+                                        header::CONTENT_LOCATION,
+                                        format!("/lore/repositories/{repo}/files/{pin}/{slot}"),
+                                    ),
+                                    (header::HeaderName::from_static("lore-revision"), revision),
+                                ],
+                                body,
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let hub =
+                url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let caller = HubClient::new(
+                hub.join("mcp/testing").unwrap(),
+                reqwest::Client::new(),
+                StaticBearer::new("fixture-caller"),
+            );
+            let reader = super::super::fetch::Reader::new(hub, caller).unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self {
+                reader,
+                receipts,
+                digests,
+                gates,
+                arrivals,
+                stats,
+                server,
+            }
+        }
+
+        fn release(&self, slot: usize) {
+            self.gates[slot].add_permits(1);
+        }
+    }
+
+    #[tokio::test]
+    async fn retained_sources_overlap_with_both_count_and_byte_limits() {
+        let maximum = super::super::economy::MAX_PACKAGE_BYTES;
+        let mut fixture =
+            SourceFixture::start(&[maximum / 2, maximum / 4, maximum / 4, 1, 1, 1, 1], None).await;
+        let mut receipts = fixture
+            .receipts
+            .iter()
+            .zip(&fixture.digests)
+            .map(|(receipt, digest)| (receipt, Some(digest)))
+            .collect::<Vec<_>>();
+        // Identical slot receipts are read once, even when some bind a
+        // public digest and other uses bind just the native receipt.
+        receipts.push((&fixture.receipts[0], None));
+        receipts.push((&fixture.receipts[0], Some(&fixture.digests[0])));
+        let gates = &fixture.gates;
+        let arrivals = &mut fixture.arrivals;
+        let stats = &fixture.stats;
+        let (result, ()) = tokio::time::timeout(TEST_LIMIT, async {
+            tokio::join!(reauthorize_sources(&fixture.reader, receipts), async {
+                let mut initial = Vec::new();
+                for _ in 0..3 {
+                    initial.push(arrivals.recv().await.unwrap());
+                }
+                initial.sort_unstable();
+                assert_eq!(initial, [0, 1, 2]);
+                assert_eq!(stats.lock().unwrap().bytes, maximum);
+                // Read 0 stays held across three other actual complete
+                // source checks. Refill the window as each finishes.
+                gates[1].add_permits(1);
+                let mut next = [
+                    arrivals.recv().await.unwrap(),
+                    arrivals.recv().await.unwrap(),
+                ];
+                next.sort_unstable();
+                assert_eq!(next, [3, 4]);
+                gates[2].add_permits(1);
+                assert_eq!(arrivals.recv().await.unwrap(), 5);
+                gates[3].add_permits(1);
+                assert_eq!(arrivals.recv().await.unwrap(), 6);
+                for slot in [0, 4, 5, 6] {
+                    gates[slot].add_permits(1);
+                }
+            })
+        })
+        .await
+        .expect("three later source checks and all seven distinct reads complete");
+        result.unwrap();
+        assert!(arrivals.try_recv().is_err());
+        let stats = stats.lock().unwrap();
+        assert_eq!(stats.peak_active, MAX_SOURCE_READS);
+        assert_eq!(stats.peak_bytes, maximum);
+        assert_eq!(stats.active, 0);
+        assert_eq!(stats.bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn retained_sources_refuse_denial_and_mismatched_duplicate_slot() {
+        let mut fixture = SourceFixture::start(&[2, 2], None).await;
+        fixture.release(0);
+        let error = tokio::time::timeout(
+            TEST_LIMIT,
+            reauthorize_sources(
+                &fixture.reader,
+                vec![
+                    (&fixture.receipts[0], Some(&fixture.digests[0])),
+                    (&fixture.receipts[0], Some(&fixture.digests[1])),
+                ],
+            ),
+        )
+        .await
+        .expect("the identical source is read once")
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "retained source bytes differ from the bound input"
+        );
+        assert_eq!(fixture.arrivals.try_recv().unwrap(), 0);
+        assert!(fixture.arrivals.try_recv().is_err());
+
+        let mut different_contributor = fixture.receipts[0].clone();
+        different_contributor.contributor.path = "different".into();
+        let gates = &fixture.gates;
+        let arrivals = &mut fixture.arrivals;
+        let (result, ()) = tokio::time::timeout(TEST_LIMIT, async {
+            tokio::join!(
+                reauthorize_sources(
+                    &fixture.reader,
+                    vec![(&fixture.receipts[0], None), (&different_contributor, None)],
+                ),
+                async {
+                    assert_eq!(arrivals.recv().await.unwrap(), 0);
+                    assert_eq!(arrivals.recv().await.unwrap(), 0);
+                    gates[0].add_permits(2);
+                }
+            )
+        })
+        .await
+        .expect("different complete receipts have separate reads");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "retained interpretation source changed"
+        );
+
+        let mut oversized = fixture.receipts[0].clone();
+        oversized.bytes = super::super::economy::MAX_PACKAGE_BYTES + 1;
+        let error = reauthorize_sources(&fixture.reader, vec![(&oversized, None)])
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "retained source size exceeds its bound");
+        assert!(arrivals.try_recv().is_err());
+
+        let mut denied = SourceFixture::start(&[2, 2, 2, 2, 2], Some(1)).await;
+        let gates = &denied.gates;
+        let arrivals = &mut denied.arrivals;
+        let (result, ()) = tokio::time::timeout(TEST_LIMIT, async {
+            tokio::join!(
+                reauthorize_sources(
+                    &denied.reader,
+                    denied
+                        .receipts
+                        .iter()
+                        .map(|receipt| (receipt, None))
+                        .collect(),
+                ),
+                async {
+                    let mut first = Vec::new();
+                    for _ in 0..MAX_SOURCE_READS {
+                        first.push(arrivals.recv().await.unwrap());
+                    }
+                    first.sort_unstable();
+                    assert_eq!(first, [0, 1, 2, 3]);
+                    // No successful source check can free capacity for slot 4.
+                    gates[1].add_permits(1);
+                }
+            )
+        })
+        .await
+        .expect("a denial ends the pass even with other reads held");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "simulation input is unavailable or unreadable"
+        );
+        assert!(arrivals.try_recv().is_err());
+    }
 
     #[test]
     fn incompatible_fork_keeps_the_authorized_failed_report_link_and_diagnostic() {

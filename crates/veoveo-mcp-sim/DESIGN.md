@@ -362,7 +362,15 @@ compiled bindings, entry points and parameters. Recheck the entire input
 closure when admitting a rerun or fork. Apply the parent's interpretation
 to an inherited event. A change to that interpretation requires a new
 admission. Reopening the retained interpretation uses exact authorized
-inputs. A temporary type goes out of scope with its world. No admission
+inputs. Independent exact-source reads in that same authorization pass
+may overlap, with up to four reads and a combined declared byte limit
+of one maximum native package. Identical complete receipts require one
+read per pass. Every bound input digest must still agree. A failure
+ends the pass without revealing partial evidence. Cancellation drops
+the outstanding reads. No source bytes or authorization results are
+cached between requests.
+
+A temporary type goes out of scope with its world. No admission
 publishes a definition to other worlds.
 
 ### A native experiment in the warehouse
@@ -1312,8 +1320,19 @@ acknowledgement and the native receipt binds the effective tick. A purely
 economic move has no route effect. Identical retries return the original
 result. A stale point or mismatched command ID is refused and the UI requires a
 new deliberate choice. The fork form uses the same offer contract before any
-world starts and rechecks it in the child. This command cannot manufacture
-a measured event.
+world starts and rechecks it in the child. Offer discovery and command
+admission share the remaining vehicle selection. Reopen the verified native
+fork evidence and use the admitted scenario's vehicle order. Remove a vehicle
+only when its verified observation names the exact native ancestor of the
+selected point. An observation later in the parent's history leaves that
+vehicle pending. A point within an incomplete same-tick receipt boundary
+already refuses a physical fork. Check conservation of the remaining
+observation exchanges against the selected native state, as in the advancing
+worker. A candidate with a physical route must name a remaining vehicle.
+The shared offer and command assessment excludes routes to an already
+observed vehicle, while independent economic offers retain their native
+assessment. The worker rechecks the physical route before applying it.
+This command cannot manufacture a measured event.
 
 ### Browsing explicit derived simulation runs
 

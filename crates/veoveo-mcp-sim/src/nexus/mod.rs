@@ -701,14 +701,9 @@ where
                 &evidence.snapshot,
             )?)?;
             let command = choice.request(evidence.binding.parent_task, evidence.point)?;
-            let rovers = prepared
-                .scenario
-                .vehicles
-                .iter()
-                .map(|vehicle| vehicle.entity.clone())
-                .collect::<Vec<_>>();
+            let remaining = evidence.remaining_vehicles(&engine, &prepared.scenario.vehicles)?;
             let checked = economy
-                .check(&engine, &command, &rovers)
+                .check(&engine, &command, &remaining)
                 .map_err(|error| anyhow::anyhow!("{}", error.message()))?;
             ensure!(
                 checked.reroute.is_none() || economy.route_policy.native,
@@ -776,14 +771,9 @@ where
         let economy = &prepared.economics;
         let engine =
             axionomy_engine::Engine::new(axionomy_store::Store::from_bytes(&evidence.snapshot)?)?;
-        let rovers = prepared
-            .scenario
-            .vehicles
-            .iter()
-            .map(|vehicle| vehicle.entity.clone())
-            .collect::<Vec<_>>();
+        let remaining = evidence.remaining_vehicles(&engine, &prepared.scenario.vehicles)?;
         economy
-            .offers_native(&engine, evidence.point, input.set, &rovers)
+            .offers_native(&engine, evidence.point, input.set, &remaining)
             .map_err(|error| anyhow::anyhow!("{}", error.message()))
     };
     inspect

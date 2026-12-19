@@ -340,6 +340,12 @@ impl Authored {
                     return None;
                 }
                 let reroute = self.effect(&set, &candidate.exchange);
+                if reroute
+                    .as_ref()
+                    .is_some_and(|route| !remaining.contains(&route.entity))
+                {
+                    return None;
+                }
                 // An exchange with a declared physical effect cannot be
                 // selected under another candidate set as an independent move.
                 if reroute.is_none()
