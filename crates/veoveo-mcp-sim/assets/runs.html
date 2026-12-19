@@ -1089,7 +1089,7 @@ output {
 <button id="nexus-new-run" type="button" hidden>Start an independent run</button>
 </section>
 <p id="error" class="error" role="alert"></p>
-<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="task-parent" type="button" class="link" hidden>Return to parent</button><button id="cancel">Cancel</button></div><p id="task-status"></p><p id="task-native" class="source-note" hidden></p><button id="live-moves" type="button" hidden>Live moves</button><section id="live-moves-panel" hidden></section><button id="nexus-live" type="button" class="primary" hidden>Watch live in 3D</button><button id="earth-live" type="button" class="link" hidden>Follow in Earth</button><p id="retention-status" class="muted" aria-live="polite"></p><button id="task-report" type="button" hidden></button><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
+<section id="task" hidden aria-live="polite"><div class="row"><h2>Current simulation</h2><span class="spacer"></span><button id="task-parent" type="button" class="link" hidden>Return to parent</button><button id="cancel">Cancel</button></div><p id="task-status"></p><p id="task-native" class="source-note" hidden></p><button id="live-moves" type="button" hidden>Live moves</button><section id="live-moves-panel" hidden></section><button id="nexus-live" type="button" class="primary" hidden>Watch live in 3D</button><button id="earth-live" type="button" class="link" hidden>Follow in Earth</button><button id="task-ontology" type="button" class="link" hidden>View ontology</button><p id="retention-status" class="muted" aria-live="polite"></p><button id="task-report" type="button" hidden></button><details><summary>Task details</summary><pre id="task-detail"></pre></details></section>
 <div class="layout" id="run-view">
 <aside class="sidebar"><h2>Recent runs</h2><div id="reports" class="run-list" aria-live="polite"></div><div class="list-footer"><p id="page-status" class="muted"></p><button id="more" hidden>Load earlier runs</button><details><summary>Open a report directly</summary><div class="advanced-open"><input id="report-id" aria-label="Report Artifact ID" placeholder="Artifact ID" spellcheck="false"><button id="open">Open</button></div></details></div></aside>
 <article id="inspection" aria-live="polite"><div class="empty"><div class="eyebrow">Simulation</div><h1>Reading your recent runs</h1><p>A run brings together its selected robot, environment, recorded observations and native decisions.</p></div></article>
@@ -1131,6 +1131,16 @@ function earthApp(kind,id,tick){
  const query=new URLSearchParams({[kind]:id});
  if(kind==='recording'&&Number.isInteger(tick)&&tick>=0&&tick<=4294967295)query.set('tick',tick);
  return '/apps/earth/globe?'+query;
+}
+function ontologyRecordUri(kind,id){
+ if(typeof id!=='string'||!uuidPattern.test(id))return null;
+ if(kind==='run')return 'sim://runs/'+id;
+ if(kind==='report'||kind==='recording')return 'artifact://artifacts/'+id;
+ return null;
+}
+function ontologyCatalogUrl(kind,id){
+ const uri=ontologyRecordUri(kind,id);
+ return uri?'/catalog#record='+encodeURIComponent(uri):null;
 }
 function nexusRecordingLink(value,target='earth',tick){
  const id=value?.poseRecording;
@@ -2138,7 +2148,9 @@ function renderNexus(value,comparisonTick){
   const history=activeHistory?.report===value.report?activeHistory:null;
   openLink(runsWorkspaceUrl(value.report,history?.nexusPending?null:history?.nexusSelectedPoint??null));
  };
- header.append(title,open);
+ const actions=node('div',undefined,'actions');actions.append(open);
+ if(!fullReview)actions.append(retainedOntologyActions(value,comparisonTick));
+ header.append(title,actions);
  root.replaceChildren(header,node('p',backgroundFailure?'Background device unavailable':forkFailure?forkRefusedLabel:facts.outcome?human(facts.outcome):'Outcome unavailable','outcome'));
  const placement=value.document.execution==='browser'?'Browser execution · caller-supplied physics measurements':'Background execution';
  root.append(node('p',placement,'source-note'));
@@ -2228,6 +2240,73 @@ function saveNexusReplayLocation(report,history,compareTick=''){
  const savedPoint=point&&nativePointId(point)===point&&history.data?.ancestors?.includes(point)?point:'';
  return request('ai.veoveo/app-location',{action:'replace',arguments:{view:'runs',report,point:savedPoint,compareTick:String(compareTick)}});
 }
+/* ontology-navigation:start */
+function retainedOntologyActions(value,comparisonTick){
+ const actions=node('div',undefined,'actions');
+ actions.setAttribute('role','group');actions.setAttribute('aria-label','Ontology records');
+ for(const [label,kind,id] of [
+  ['View ontology','run',value.document?.backend==='nexus'?value.document.taskId:null],
+  ['Report ontology','report',value.report],
+  ['Recording ontology','recording',value.poseRecording],
+ ]){
+  if(!ontologyCatalogUrl(kind,id))continue;
+  const button=node('button',label,'link');
+  button.onclick=()=>openRetainedOntology(value,kind,id,button,comparisonTick);
+  actions.append(button);
+ }
+ return actions;
+}
+async function openRetainedOntology(value,kind,id,button,comparisonTick){
+ const generation=openGeneration,history=activeHistory?.report===value.report?activeHistory:null;
+ const query=history?.query,point=history?.nexusSelectedPoint;
+ const current=()=>!closed&&generation===openGeneration&&selected?.report===value.report
+  &&(activeHistory?.report===value.report?activeHistory:null)===history
+  &&history?.query===query&&history?.nexusSelectedPoint===point;
+ if(button.disabled||!current()||!ontologyCatalogUrl(kind,id))return;
+ button.disabled=true;
+ try{
+  const fresh=await tool('inspect_run',{report:value.report});
+  if(!current())return;
+  if(fresh.report!==value.report)throw Error('The report read belongs to another selection.');
+  if(kind==='run'){
+   if(fresh.document?.backend!=='nexus'||fresh.document.taskId!==id)throw Error('The selected run is not available.');
+   // Use the existing authorized native status read, including its exact
+   // resource URI and Task/retained report binding. A report is not a Task grant.
+   const status=await readReopenedTask(id);
+   if(!current())return;
+   if(status.taskId!==id||status.report!==value.report)throw Error('The selected run is not available.');
+  }else if(kind==='recording'&&fresh.poseRecording!==id){
+   throw Error('The selected recording is not available.');
+  }else if(kind==='report'&&fresh.report!==id){
+   throw Error('The selected report is not available.');
+  }
+  const url=ontologyCatalogUrl(kind,id);
+  if(hostAppLocation&&!fullReview){
+   await saveNexusReplayLocation(value.report,history,comparisonTick??'');
+   if(!current())return;
+  }
+  await request('ui/open-link',{url});
+ }catch{if(current())error("The selected ontology record is unavailable.")}
+ finally{button.disabled=false}
+}
+async function openLiveOntology(task,button){
+ const generation=openGeneration,run=task?.run;
+ const current=()=>!closed&&generation===openGeneration&&currentTask===task&&task.run===run;
+ if(!ontologyCatalogUrl('run',run)||button.hidden||button.disabled||!current())return;
+ button.disabled=true;
+ try{
+  const status=await readReopenedTask(run);
+  if(!current())return;
+  if(status.taskId!==run)throw Error('The selected run is unavailable.');
+  if(hostAppLocation&&!fullReview){
+   await request('ai.veoveo/app-location',{action:'replace',arguments:{view:'task',task:run,compareTick:''}});
+   if(!current())return;
+  }
+  await request('ui/open-link',{url:ontologyCatalogUrl('run',run)});
+ }catch{if(current())error("The selected ontology record is unavailable.")}
+ finally{button.disabled=false}
+}
+/* ontology-navigation:end */
 function nexusRecordingActions(value){
  if(!nexusRecordingLink(value,'artifact'))return node('p','A pose recording is not available to this account.','muted');
  const actions=node('div',undefined,'actions');
@@ -2803,7 +2882,7 @@ function closeLiveMoves(){
 function clearNexusTask(){
  clearTimeout(pollTimer);currentTask=null;closeLiveMoves();$('task').hidden=true;
  $('task-detail').textContent='';$('task-native').hidden=true;$('live-moves').hidden=true;
- $('nexus-live').hidden=true;$('nexus-live').onclick=null;$('earth-live').hidden=true;$('earth-live').onclick=null;$('task-parent').hidden=true;$('cancel').hidden=true;taskReport(null);retentionStatus('');updateNexusLaunch();
+ $('nexus-live').hidden=true;$('nexus-live').onclick=null;$('earth-live').hidden=true;$('earth-live').onclick=null;$('task-ontology').hidden=true;$('task-ontology').onclick=null;$('task-parent').hidden=true;$('cancel').hidden=true;taskReport(null);retentionStatus('');updateNexusLaunch();
 }
 function selectNexusTask(id){
  closeScenarioEntry();
@@ -2949,6 +3028,9 @@ function taskView(t){
  const live=nexusLiveLink(meta),button=$('earth-live');button.hidden=!live;button.onclick=live?()=>openLiveViewer(task,button,nexusLiveLink,live):null;
  const observe=nexusObserverLink(meta),watch=$('nexus-live');watch.hidden=!observe;
  watch.onclick=observe?()=>openLiveViewer(task,watch,nexusObserverLink,observe):null;
+ const ontology=$('task-ontology');
+ ontology.hidden=!task||!meta||!ontologyCatalogUrl('run',meta.run);
+ ontology.onclick=ontology.hidden?null:()=>openLiveOntology(task,ontology);
  const measured=nativePointId(meta?.point)&&Number.isSafeInteger(meta?.lastTick)&&meta.lastTick>=0;
  const refusal=forkFailure&&typeof t.report==='string'&&uuidPattern.test(t.report)
   ?forkFailure+' Open the retained report for details.':forkFailure;

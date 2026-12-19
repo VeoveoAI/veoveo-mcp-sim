@@ -18,10 +18,18 @@ const FILE_LIMIT: usize = 128 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 enum Failure {
-    #[error("metric definition is unsupported or inconsistent")]
+    #[error("metric definition is incompatible with the supported delivery profile")]
     Unsupported,
-    #[error("metric definition or required evidence is unavailable")]
-    Unavailable,
+    #[error("metric definition is stale. Resolve a reviewed current definition.")]
+    Stale,
+    #[error(
+        "metric definition sources are unavailable. Check the exact revision and current source access."
+    )]
+    DefinitionUnavailable,
+    #[error(
+        "native metric evidence is incomplete or unavailable. Select a retained authorized report and point."
+    )]
+    EvidenceUnavailable,
 }
 
 impl From<anyhow::Error> for Failure {
@@ -43,7 +51,8 @@ async fn resolve_definition(
     context: &RequestContext<RoleServer>,
     hub: &url::Url,
 ) -> std::result::Result<ResolvedMetric, ToolError> {
-    let reader = Reader::new(hub.clone(), context.client()?).map_err(|_| Failure::Unavailable)?;
+    let reader =
+        Reader::new(hub.clone(), context.client()?).map_err(|_| Failure::DefinitionUnavailable)?;
     let logical = definition.clone();
     let resolved = tokio::time::timeout(
         Duration::from_secs(60),
@@ -54,9 +63,9 @@ async fn resolve_definition(
                 let source = reader
                     .get_lore(&logical, &path, FILE_LIMIT)
                     .await
-                    .map_err(|_| Failure::Unavailable)?;
+                    .map_err(|_| Failure::DefinitionUnavailable)?;
                 let sha256 = source.digest();
-                let contributor = source.native_lore.ok_or(Failure::Unavailable)?;
+                let contributor = source.native_lore.ok_or(Failure::DefinitionUnavailable)?;
                 let receipt = MetricSource {
                     logical_path: path,
                     contributor,
@@ -68,7 +77,7 @@ async fn resolve_definition(
         }),
     )
     .await
-    .map_err(|_| Failure::Unavailable)??;
+    .map_err(|_| Failure::DefinitionUnavailable)??;
     Ok(resolved)
 }
 
@@ -101,8 +110,8 @@ pub(crate) async fn compute(
         live,
     )
     .await
-    .map_err(|_| Failure::Unavailable)?;
-    let event_origins = history.event_origins.ok_or(Failure::Unavailable)?;
+    .map_err(|_| Failure::EvidenceUnavailable)?;
+    let event_origins = history.event_origins.ok_or(Failure::EvidenceUnavailable)?;
     if !(history.report == request.report
         && request
             .point
@@ -115,11 +124,10 @@ pub(crate) async fn compute(
                 && source.snapshot_sha256 == history.snapshot_sha256
         }))
     {
-        return Err(Failure::Unavailable.into());
+        return Err(Failure::EvidenceUnavailable.into());
     }
     let value = count(operation, &event_origins);
-    profile::require_fresh(resolved.stale_after.as_deref(), chrono::Utc::now())
-        .map_err(Failure::from)?;
+    profile::require_fresh(resolved.stale_after.as_deref(), chrono::Utc::now())?;
     Ok(MetricReceipt {
         resolved,
         operation,
@@ -239,7 +247,7 @@ mod tests {
             assert!(
                 failed
                     .to_string()
-                    .contains("metric definition or required evidence is unavailable")
+                    .contains("metric definition sources are unavailable")
             );
         }
         mode.store(0, Ordering::SeqCst);
@@ -257,5 +265,10 @@ mod tests {
             .await;
         assert!(failed["result"]["isError"] == true || failed["error"].is_object());
         assert!(failed["result"]["structuredContent"].is_null());
+        assert!(
+            failed
+                .to_string()
+                .contains("native metric evidence is incomplete or unavailable")
+        );
     }
 }

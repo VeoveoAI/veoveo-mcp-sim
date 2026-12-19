@@ -172,6 +172,9 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move { crate::nexus::metric::compute(request, context, &domain.hub, domain.live.as_ref()).await },
         )
+        .ontology_metric::<crate::api::metric::ComputeMetricRequest, crate::api::metric::ResolveMetricRequest, InspectTimelineRequest>(
+            crate::api::metric::DELIVERY_RUNTIME,
+        )
         .task::<RunCall, _, _>(
             "Run a finite Bevy and Nexus delivery simulation as a Task. scenarioUrl selects an authorized HTTP(S) Rhai scenario. parentReport reruns its admitted inputs, and forkPoint selects an authorized native point for physical continuation. Omit scenarioUrl when reusing the source from your retained Task. The optional forkMove requires control permission. Reports are Artifact products. Use native Task methods for progress and cancellation.",
             RoutePolicy::permission(SimPermission::RunsRun).expect("simulation run permission"),
@@ -581,6 +584,16 @@ mod tests {
                     );
                 }
             }
+            if reads_context {
+                let marker = veoveo_hub_sdk::testing::ontology_metric(
+                    &caller,
+                    "compute_metric",
+                    crate::api::metric::DELIVERY_RUNTIME,
+                )
+                .await;
+                assert_eq!(marker.definition_tool.as_str(), "resolve_metric");
+                assert_eq!(marker.evidence_tool.as_str(), "inspect_timeline");
+            }
             let run = tools.iter().find(|tool| tool["name"] == "run");
             assert_eq!(run.is_some(), sees_run);
             if let Some(run) = run {
@@ -656,7 +669,7 @@ mod tests {
             let discovery = caller.rpc("server/discover", json!({})).await;
             assert_eq!(
                 discovery["result"]["capabilities"]["extensions"]["ai.veoveo/ontology"],
-                json!({"revision":1,"roles":["description"]})
+                json!({"revision":1,"roles":["description","metric"]})
             );
             let listed = caller.rpc("resources/templates/list", json!({})).await;
             let templates = listed["result"]["resourceTemplates"].as_array().unwrap();

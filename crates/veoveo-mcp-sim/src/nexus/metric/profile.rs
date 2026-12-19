@@ -172,12 +172,14 @@ fn parse_freshness(value: Option<&Value>) -> Result<Option<DateTime<Utc>>> {
     ))
 }
 
-pub(super) fn require_fresh(deadline: Option<&str>, now: DateTime<Utc>) -> Result<()> {
+pub(super) fn require_fresh(deadline: Option<&str>, now: DateTime<Utc>) -> Resolution<()> {
     if let Some(deadline) = deadline {
-        ensure!(
-            now < DateTime::parse_from_rfc3339(deadline)?.with_timezone(&Utc),
-            "stale definition"
-        );
+        let deadline = DateTime::parse_from_rfc3339(deadline)
+            .map_err(|_| Failure::Unsupported)?
+            .with_timezone(&Utc);
+        if now >= deadline {
+            return Err(Failure::Stale);
+        }
     }
     Ok(())
 }
@@ -485,7 +487,7 @@ async fn read<F: Future<Output = Resolution<(Vec<u8>, MetricSource)>> + Send>(
     }
     let (bytes, source) = loader(path.to_owned()).await?;
     if bytes.len() > super::FILE_LIMIT || bytes.is_empty() || source.logical_path != path {
-        return Err(Failure::Unavailable);
+        return Err(Failure::DefinitionUnavailable);
     }
     Ok((bytes, source))
 }
@@ -637,10 +639,14 @@ mod tests {
                     if *name == file {
                         replacement.as_bytes().to_vec()
                     } else {
-                        fixture_file(file).ok_or(Failure::Unavailable)?.to_vec()
+                        fixture_file(file)
+                            .ok_or(Failure::DefinitionUnavailable)?
+                            .to_vec()
                     }
                 } else {
-                    fixture_file(file).ok_or(Failure::Unavailable)?.to_vec()
+                    fixture_file(file)
+                        .ok_or(Failure::DefinitionUnavailable)?
+                        .to_vec()
                 };
                 let source = MetricSource {
                     logical_path: path.to_owned(),
@@ -844,8 +850,11 @@ mod tests {
             .unwrap()
             .with_timezone(&Utc);
         assert!(require_fresh(deadline, boundary - chrono::Duration::nanoseconds(1)).is_ok());
-        assert!(require_fresh(deadline, boundary).is_err());
-        for deadline in ["\"bad\"", "\"2000-01-01\"", "\"2099-02-30\""] {
+        assert!(matches!(
+            require_fresh(deadline, boundary),
+            Err(Failure::Stale)
+        ));
+        for deadline in ["\"bad\"", "\"2099-02-30\""] {
             assert!(matches!(
                 load(
                     "new-deliveries",
@@ -855,6 +864,14 @@ mod tests {
                 Err(Failure::Unsupported)
             ));
         }
+        assert!(matches!(
+            load(
+                "new-deliveries",
+                Some(("index.md", with_deadline("\"2000-01-01\"")))
+            )
+            .await,
+            Err(Failure::Stale)
+        ));
         for deadline in ["null", "\"\""] {
             assert_eq!(
                 load(

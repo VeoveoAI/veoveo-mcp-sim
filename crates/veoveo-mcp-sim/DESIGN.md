@@ -506,6 +506,12 @@ call the delivery rate or change reserved delivery balances.
 
 ### Delivery metrics
 
+The SDK's [metric role](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#metric-role)
+links `compute_metric` to `resolve_metric` and `inspect_timeline` under runtime
+`veoveo-sim-delivery-v1`. Follow the tool names in the caller's listing. The
+link appears only for a caller admitted to all three read tools. Each file
+and report still needs its owner's current permission.
+
 A definition names the caller's Lore `repository`, exact `revision` and the
 repository-relative `path` of a Metric in the delivery bundle's `metrics/`
 directory. A branch, latest selector, arbitrary URL or partial revision cannot
@@ -552,6 +558,9 @@ client uses its own reviewed implementation of the referenced attester.
 It never loads code from the selected repository at runtime. Failed or
 unavailable verification suppresses the checked value. A fresh check proves
 reproducibility. It does not establish that a particular past invocation ran.
+Use fixed diagnostics for a stale definition, an incompatible profile,
+unreadable definition sources and incomplete native evidence. Diagnostics
+omit the location and identity of a refused input.
 
 ### Retention and retry
 
@@ -665,6 +674,15 @@ by the current page. Reopened Tasks use the ordinary status resource and
 history links. Report, task, scenario and selected-point changes fence stale
 reads, launch prompts and offers. A no-longer-authorized selection can't
 inherit earlier controls.
+
+For a selected native run the **View ontology** action opens the
+[Hub catalog](https://github.com/VeoveoAI/veoveo-hub/blob/main/crates/veoveo-hub/DESIGN.md#live-catalog)
+at the current run's status resource URI. A retained report can also
+open its report and recording as separate Artifact records. Each link
+names only its own record. A report is not authority to read a Task or a
+recording. The catalog resolves each description again as the current
+reader. The action uses top-level navigation through the existing App
+host and preserves the selected report or Task when returning.
 
 ### Native project discovery and immutable review
 

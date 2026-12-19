@@ -57,6 +57,7 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
    const {nexusDeliveries,recordedPoint}=nexusTimeline;
    report.document={backend:'nexus',physical:{mission:{status:nexusDeliveries.length?'completed':'failed',
     lastTick:551,deliveries:nexusDeliveries,point:recordedPoint}},outputs:{semanticSnapshot:{artifact:'fixture-snapshot'}}};
+   if(nexusTimeline.taskId)report.document.taskId=nexusTimeline.taskId;
    if(nexusTimeline.execution)report.document.execution=nexusTimeline.execution;
    if(nexusTimeline.continuationId)report.document.executables={nexusContinuation:nexusTimeline.continuationId};
    if(nexusTimeline.moveOffers)report.document.physical.mission.nativeEconomy={name:'warehouse'};
@@ -177,7 +178,7 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
   if(modelThumbnail)assets.selection.thumbnailDataUri=modelThumbnail;
   if(modelIdentity){assets.selection.robot={...assets.selection.robot,...modelIdentity};if(assets.participants)for(const role of ['red','blue'])assets.participants[role].robot={...assets.participants[role].robot,...modelIdentity};}
   const body = new Element('body'), ids = new Map();
-  for (const id of ['nexus-placement','nexus-execution','nexus-execution-guidance','nexus-launch','nexus-url','nexus-start','nexus-rerun-context','nexus-new-run','nexus-live','earth-live','refresh','library','error','task','cancel','task-status','task-parent','task-native','live-moves','live-moves-panel','retention-status','task-report','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
+  for (const id of ['nexus-placement','nexus-execution','nexus-execution-guidance','nexus-launch','nexus-url','nexus-start','nexus-rerun-context','nexus-new-run','nexus-live','earth-live','task-ontology','refresh','library','error','task','cancel','task-status','task-parent','task-native','live-moves','live-moves-panel','retention-status','task-report','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
   ids.get('project-view').hidden=/<section id="project-view"[^>]*\shidden(?:\s|>)/.test(html);
   Object.assign(ids.get('nexus-launch').dataset,{nexusOrigin,nexusAppOrigin,nexusRun:String(nexusCanRun),
     nexusBrowserRun:String(nexusBrowserRun)});
@@ -2685,6 +2686,37 @@ test('the Nexus App shows a genuine step-zero miss and preserves the physical re
  }
 });
 
+test('retained ontology controls independently read the selected run, report and recording',async()=>{
+ const run='019a5b30-0000-7000-8000-000000000007',report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const point='run-'+'a'.repeat(32)+':0';
+ const liveFamily={manualPoll:true,statuses:{[run]:{run,state:'completed',report,observations:null,execution:'background'}}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,appLocation:true,nexusReportId:report,nexusRecording:recording,liveFamily,
+  nexusTimeline:{taskId:run,point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}}});
+ await settle();
+ const actions=app.ids.get('inspection').querySelectorAll('div').find(item=>item.attributes['aria-label']==='Ontology records');
+ assert.ok(actions);
+ for(const [label,uri] of [['View ontology','sim://runs/'+run],['Report ontology','artifact://artifacts/'+report],['Recording ontology','artifact://artifacts/'+recording]]){
+  const button=actions.querySelectorAll('button').find(item=>item.textContent===label);
+  assert.ok(button);
+  const native=app.nativeCalls.length,reads=app.readRequests.filter(call=>call.name==='inspect_run').length;
+  await button.onclick();
+  assert.equal(app.readRequests.filter(call=>call.name==='inspect_run').length,reads+1);
+  const navigation=app.nativeCalls.slice(native);
+  if(label==='View ontology')assert.equal(navigation[0].params.uri,'sim://runs/'+run);
+  else assert.equal(navigation.some(call=>call.method==='resources/read'),false);
+  assert.equal(navigation.at(-2).method,'ai.veoveo/app-location');
+  assert.equal(navigation.at(-2).params.arguments.report,report);
+  assert.equal(navigation.at(-1).params.url,'/catalog#record='+encodeURIComponent(uri));
+ }
+ const runButton=actions.querySelectorAll('button').find(item=>item.textContent==='View ontology');
+ const previous=app.nativeCalls.filter(call=>call.method==='ui/open-link').length;
+ delete liveFamily.statuses[run];
+ await runButton.onclick();
+ assert.equal(app.nativeCalls.filter(call=>call.method==='ui/open-link').length,previous);
+ assert.match(app.ids.get('error').textContent,/ontology record is unavailable/);
+ app.sendNotification('ui/resource-teardown',{});
+});
+
 test('recording actions stay directly below the selected tick across a native Timeline rerender',async()=>{
  const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
  const ancestors=['run-'+'a'.repeat(32)+':0','run-'+'b'.repeat(32)+':1','run-'+'c'.repeat(32)+':2'];
@@ -3349,6 +3381,14 @@ test('launched and reopened Tasks save the authorized native run before opening 
   assert.equal(bevy.hidden,false);
   assert.equal(moves.hidden,false);
   assert.ok(!app.calls.includes('apply_move')&&!app.nativeCalls.some(call=>call.method==='tasks/cancel'));
+  const ontology=app.ids.get('task-ontology'),ontologyStart=app.nativeCalls.length;
+  assert.equal(ontology.hidden,false);
+  await ontology.onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.nativeCalls.slice(ontologyStart).map(({method,params})=>[method,params]))),[
+   ['resources/read',{uri:'sim://runs/'+run}],
+   ['ai.veoveo/app-location',{action:'replace',arguments:{view:'task',task:run,compareTick:''}}],
+   ['ui/open-link',{url:'/catalog#record='+encodeURIComponent('sim://runs/'+run)}],
+  ]);
   app.sendNotification('ui/resource-teardown',{});
  }
 });

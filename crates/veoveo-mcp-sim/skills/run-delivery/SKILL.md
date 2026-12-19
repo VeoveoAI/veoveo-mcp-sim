@@ -105,22 +105,35 @@ receipt. Some native points have no matching physical tick. Use the
 as the caller. Add `?tick=<verified-tick>` only for a point with a measured
 tick. Omit it to open at the start.
 
-To answer a delivery count question with a pinned knowledge definition, use
-`sim__resolve_metric` with `{"definition":{"repository":"…","revision":"…","path":"…"}}`.
-Select the bundle's `metrics/new-deliveries.md` or `metrics/total-deliveries.md`
-at its exact native Lore revision. Then call `sim__compute_metric` with the
-same definition, the authorized report and optional native point. The
-structured receipt contains the exact definition and source identities,
-selected point, native event origins, operation, unit and value. Do not
-substitute a query, infer a count from delivery cues, or treat missing
-evidence as zero.
+To answer a delivery count question with a pinned knowledge definition, check
+`server/discover` for `ai.veoveo/ontology` revision 1 and the `metric` role.
+In `tools/list`, find the metric computation with runtime
+`veoveo-sim-delivery-v1`. Follow its `definitionTool` and `evidenceTool`
+names exactly as advertised, including the caller's runner namespace.
+For the base Sim provider these are `sim__resolve_metric` and
+`sim__inspect_timeline`, linked from `sim__compute_metric`.
+
+Pass `{"definition":{"repository":"…","revision":"…","path":"…"}}`
+to the resolver. Select the bundle's `metrics/new-deliveries.md` or
+`metrics/total-deliveries.md` at its exact native Lore revision. Then call the
+computation with the same definition, the authorized report and optional
+native point. The structured receipt contains the exact definition and
+source identities, selected point, native event origins, operation, unit and
+value. Do not substitute a query, infer a count from delivery cues or treat
+missing evidence as zero.
 
 A trusted consumer verifies the receipt using the reviewed delivery attester
-from its own package. It reopens the definition with `sim__resolve_metric`
-and the selected report with `sim__inspect_timeline`, setting
+from its own package. It reopens the definition through `definitionTool`
+and the selected report through `evidenceTool`, setting
 `includeEventOrigins` to true. Use the same authorized provider for each
 call. Display a checked value only after successful verification. An
-unavailable dependency or stale definition prevents a checked result.
+unavailable dependency, incomplete history, incompatible profile or stale
+definition prevents a checked result.
+
+Use **View ontology** in Runs to open the selected native run in Hub's
+catalog, and **Report ontology** or **Recording ontology** to open each
+readable retained Artifact separately. The catalog rechecks the selected
+record's description as the current caller.
 
 Use **Focus** in a vehicle row to follow that vehicle with the 3D camera.
 You can orbit and zoom around it. **Reset view** returns to the full course.
