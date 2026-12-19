@@ -1,5 +1,8 @@
 //! Fresh native evidence and semantic relationships. No execution or graph store.
-use super::{AdmittedNexus, live::LiveRoutes};
+use super::{
+    AdmittedNexus,
+    live::{LiveRoutes, SIMULATION_RUN_TYPE},
+};
 use crate::{
     api::{Digest, InspectTimelineRequest, NativeSourceReceipt, evidence::*, live::StatusResource},
     history::nexus::origins::{self, HistoryProof},
@@ -53,7 +56,7 @@ fn run_node(run: TaskId) -> RelatedNode {
         StatusResource::Run(run)
             .to_uri()
             .expect("native run address"),
-        vec![iri(ACTIVITY), iri("https://veoveo.ai/vocab/SimulationRun")],
+        vec![iri(ACTIVITY), iri(SIMULATION_RUN_TYPE)],
     )
 }
 fn member_node(artifact: ArtifactId) -> RelatedNode {

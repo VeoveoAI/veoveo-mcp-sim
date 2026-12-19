@@ -228,7 +228,8 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
                 .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
         )
-        .ontology::<crate::api::live::ReadRunStatus, crate::api::live::ReadRunDescription, _, _>(
+        .ontology_shaped::<crate::api::live::ReadRunStatus, crate::api::live::ReadRunDescription, _, _>(
+            crate::nexus::live::run_description_shape(),
             veoveo_hub_sdk::hosting::ResourceBuilder::new("Owned simulation run description")
                 .reader(|domain: SimMcp, request: crate::api::live::ReadRunDescription, context| async move {
                     domain.live()?.read_description(request.run,&domain.hub,domain.http.clone(), &context).await
@@ -708,6 +709,12 @@ mod tests {
 
     #[tokio::test]
     async fn run_description_templates_require_the_native_run_read_permission() {
+        use crate::api::live::{ReadRunDescription, ReadRunStatus};
+        use veoveo_hub_sdk::{
+            calls::ResourceRead as _, definition::TemplateRead as _, ontology::OntologyMarker,
+        };
+        use veoveo_types::ResourceTemplateUri;
+
         let run = veoveo_types::TaskId::new();
         for (permission, visible) in [
             (SimPermission::RunsRead, true),
@@ -734,11 +741,55 @@ mod tests {
                     record["_meta"]["ai.veoveo/ontology"],
                     json!({
                         "revision":1,"descriptionTemplate":"sim://runs/{run}/description",
-                        "bindings":{"run":"run"}
+                        "bindings":{"run":"run"},
+                        "shape":{
+                            "@type":["http://www.w3.org/ns/shacl#NodeShape"],
+                            "http://www.w3.org/ns/shacl#targetClass":[{
+                                "@id":"https://veoveo.ai/vocab/SimulationRun"
+                            }],
+                            "http://www.w3.org/ns/shacl#property":[{
+                                "http://www.w3.org/ns/shacl#path":[{
+                                    "http://www.w3.org/ns/shacl#inversePath":[{
+                                        "@id":"http://www.w3.org/ns/prov#wasGeneratedBy"
+                                    }]
+                                }],
+                                "http://www.w3.org/ns/shacl#class":[{
+                                    "@id":"https://veoveo.ai/vocab/PoseRecording"
+                                }]
+                            }]
+                        }
                     })
                 );
-                assert_eq!(description.unwrap()["mimeType"], "application/ld+json");
+                let description = description.unwrap();
+                assert_eq!(description["mimeType"], "application/ld+json");
+                assert!(description["_meta"]["ai.veoveo/ontology"].is_null());
+                let marker: OntologyMarker =
+                    serde_json::from_value(record["_meta"]["ai.veoveo/ontology"].clone()).unwrap();
+                let template = ResourceTemplateUri::new(ReadRunStatus::TEMPLATE).unwrap();
+                let record_uri = ReadRunStatus { run }.uri().unwrap();
+                let description_uri = ReadRunDescription { run }.uri().unwrap();
+                assert_eq!(
+                    marker.description_uri(&template, &record_uri).unwrap(),
+                    description_uri
+                );
+                assert_eq!(
+                    marker.record_uri(&template, &description_uri).unwrap(),
+                    record_uri
+                );
             }
+            let shaped = templates
+                .iter()
+                .filter(|entry| !entry["_meta"]["ai.veoveo/ontology"]["shape"].is_null())
+                .map(|entry| entry["uriTemplate"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                shaped,
+                if visible {
+                    vec!["sim://runs/{run}"]
+                } else {
+                    vec![]
+                }
+            );
             let denied = caller
                 .rpc(
                     "resources/read",
@@ -780,14 +831,16 @@ mod tests {
             let caller = hosted_sim().granting(grants);
             let result = caller.rpc("resources/templates/list", json!({})).await;
             let templates = result["result"]["resourceTemplates"].as_array().unwrap();
-            for (source, description) in [
+            for (source, description, bindings) in [
                 (
                     "sim://runs/{run}/evidence",
                     "sim://runs/{run}/evidence/description",
+                    json!({"run":"run"}),
                 ),
                 (
                     "sim://runs/{run}/events/{+point}",
                     "sim://descriptions/runs/{run}/events/{+point}",
+                    json!({"run":"run","point":"point"}),
                 ),
             ] {
                 let record = templates
@@ -800,10 +853,12 @@ mod tests {
                 assert_eq!(desc.is_some(), read);
                 if let Some(record) = record {
                     assert_eq!(
-                        record["_meta"]["ai.veoveo/ontology"]["descriptionTemplate"],
-                        description
+                        record["_meta"]["ai.veoveo/ontology"],
+                        json!({"revision":1,"descriptionTemplate":description,"bindings":bindings})
                     );
-                    assert_eq!(desc.unwrap()["mimeType"], "application/ld+json");
+                    let desc = desc.unwrap();
+                    assert_eq!(desc["mimeType"], "application/ld+json");
+                    assert!(desc["_meta"]["ai.veoveo/ontology"].is_null());
                 }
             }
             let tools = caller.rpc("tools/list", json!({})).await;

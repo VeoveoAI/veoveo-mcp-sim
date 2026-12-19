@@ -659,6 +659,16 @@ the expanded terms from the same projection. A class diagram can show
 this relationship before the person chooses a run. Only the record
 read can establish which recording belongs to a particular execution.
 
+The run status pair advertises this vocabulary-only shape on its ordinary
+resource template. Its paired description retains the same no-store read
+contract. Observation classes belong to the admitted world and can vary by
+execution. Retained evidence also relates different classes of native
+records, reports, recordings and source revisions. The observation and wider
+evidence pairs use the ordinary, unshaped description contract. Their
+actual types and relationships are established by authorized instance reads.
+The shared ontology discovery roles and native resource registry retain
+these pairs and their existing identities.
+
 No visible recording, an unavailable report or an inconsistent binding leaves
 only the independently authorized run node. Omission makes no statement about
 existence or a count. Denied runs yield no node. A person with only a recording

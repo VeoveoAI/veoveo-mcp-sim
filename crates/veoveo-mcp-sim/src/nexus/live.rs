@@ -22,7 +22,10 @@ use veoveo_hub_sdk::{
     definition::Product,
     durable_tasks::{TaskContext, authorized_snapshot, task_owner},
     hosting::{ClientContext, ResourceSubscriptions, RoutePolicy, hub_identity},
-    ontology::{NodeReference, OntologyDescription, RelatedNode, VocabularyIri},
+    ontology::{
+        NodeReference, OntologyDescription, OntologyShape, RelatedNode, ShapePath, ShapeProperty,
+        VocabularyIri, ontology_shape,
+    },
 };
 use veoveo_mcp_artifact::{
     client::ArtifactClient,
@@ -986,18 +989,36 @@ fn verified_recording(
     })
 }
 
+pub(super) const SIMULATION_RUN_TYPE: &str = "https://veoveo.ai/vocab/SimulationRun";
+const POSE_RECORDING_TYPE: &str = "https://veoveo.ai/vocab/PoseRecording";
+const WAS_GENERATED_BY: &str = "http://www.w3.org/ns/prov#wasGeneratedBy";
+
+fn ontology_iri(value: &str) -> VocabularyIri {
+    VocabularyIri::new(value).expect("static ontology vocabulary")
+}
+
+pub(crate) fn run_description_shape() -> OntologyShape {
+    ontology_shape(
+        ontology_iri(SIMULATION_RUN_TYPE),
+        vec![ShapeProperty::new(
+            ShapePath::inverse(ontology_iri(WAS_GENERATED_BY)),
+            ontology_iri(POSE_RECORDING_TYPE),
+        )],
+    )
+    .expect("simulation run description shape")
+}
+
 fn run_description(
     run: TaskId,
     evidence: Option<VerifiedRecording>,
 ) -> Result<OntologyDescription, ErrorData> {
-    let iri = |value: &str| VocabularyIri::new(value).expect("static ontology vocabulary");
     let invalid_address =
         |_| ErrorData::internal_error("run description address unavailable", None);
     let mut description = OntologyDescription {
         id: StatusResource::Run(run).to_uri().map_err(invalid_address)?,
         types: vec![
-            iri("http://www.w3.org/ns/prov#Activity"),
-            iri("https://veoveo.ai/vocab/SimulationRun"),
+            ontology_iri("http://www.w3.org/ns/prov#Activity"),
+            ontology_iri(SIMULATION_RUN_TYPE),
         ],
         direct: Default::default(),
         reverse: Default::default(),
@@ -1009,13 +1030,13 @@ fn run_description(
             })
         };
         description.reverse.insert(
-            iri("http://www.w3.org/ns/prov#wasGeneratedBy"),
+            ontology_iri(WAS_GENERATED_BY),
             vec![RelatedNode {
                 id: native_artifact(evidence.artifact)?,
                 types: vec![
-                    iri("http://www.w3.org/ns/prov#Entity"),
-                    iri("https://schema.org/Dataset"),
-                    iri("https://veoveo.ai/vocab/PoseRecording"),
+                    ontology_iri("http://www.w3.org/ns/prov#Entity"),
+                    ontology_iri("https://schema.org/Dataset"),
+                    ontology_iri(POSE_RECORDING_TYPE),
                 ],
                 referenced_by: vec![NodeReference {
                     id: native_artifact(evidence.report)?,
@@ -1209,7 +1230,9 @@ mod tests {
             task_input_reuse: None,
             review_uri: None,
         };
+        let shape = run_description_shape();
         let empty = run_description(run, None).unwrap();
+        assert!(shape.check_description(&empty).is_ok());
         assert_eq!(
             json!(empty),
             json!({
@@ -1219,6 +1242,7 @@ mod tests {
         );
         let evidence = verified_recording(run, &report, &bytes).expect("matching synthetic replay");
         let full = run_description(run, Some(evidence)).unwrap();
+        shape.check_description(&full).unwrap();
         assert_eq!(
             json!(full),
             json!({
@@ -1231,6 +1255,19 @@ mod tests {
                 }]}
             })
         );
+        let mut wrong_subject = empty.clone();
+        wrong_subject
+            .types
+            .retain(|class| class.as_str() != SIMULATION_RUN_TYPE);
+        assert!(shape.check_description(&wrong_subject).is_err());
+        let mut wrong_recording = full.clone();
+        wrong_recording
+            .reverse
+            .get_mut(&ontology_iri(WAS_GENERATED_BY))
+            .unwrap()[0]
+            .types
+            .retain(|class| class.as_str() != POSE_RECORDING_TYPE);
+        assert!(shape.check_description(&wrong_recording).is_err());
         println!("{}", serde_json::to_string(&full).unwrap());
         assert_eq!(
             run_description(run, verified_recording(run, &report, b"malformed")).unwrap(),
