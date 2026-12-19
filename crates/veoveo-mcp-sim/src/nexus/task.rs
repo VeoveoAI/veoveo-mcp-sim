@@ -555,7 +555,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         "invocationId":task.as_uuid(),
         "backend":"nexus",
         "execution":execution,
-        "executables":{"axionomyRevision":crate::facts::AXIONOMY_REVISION,"simPackageVersion":env!("CARGO_PKG_VERSION")},
+        "executables":crate::facts::nexus_executables()?,
         "nexusStopped":true,
         "executionGateClosed":false,
         "inputDigests":nexus.input,

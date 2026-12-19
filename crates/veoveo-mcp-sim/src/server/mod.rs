@@ -20,6 +20,7 @@ use veoveo_task::{TaskRuntime, TaskRuntimeConfig};
 pub async fn run() -> Result<()> {
     veoveo_hub_sdk::tls::install().context("installing the Veoveo TLS profile")?;
     let args = config::Args::parse();
+    crate::facts::validate_server_source_revision()?;
     let deployment = args.public_deployment()?;
     let declaration = mcp::registration(&deployment, args.deployment_id)?;
     mcp::REGISTRATION

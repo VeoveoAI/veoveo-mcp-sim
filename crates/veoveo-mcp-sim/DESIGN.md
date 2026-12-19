@@ -728,11 +728,24 @@ Include the admitted logical and immutable contributing source receipts,
 their roles, the bound model for each participant, observation meaning,
 actual execution and instrument identities, exact member references and
 the verified native event origins. Use the inputs for this execution.
-Record the building Sim package version alongside the native Axionomy
-revision in the report. Retain the actual continuation fingerprint
-where the executor supplies it. A package version, binary fingerprint
-and repository revision identify different things. Never fill in a
-missing server source revision from what happens to be serving today.
+Record the Sim package version and native Axionomy revision in the
+report. For a Factory build, capture the immutable Lore revision at which
+Factory synchronized the Sim source before building it. The build receives
+that identity as `VEOVEO_REVISION`. Bind the checked nonzero revision to
+the reporting executable, and write it as `executables.serverSourceRevision`
+when the Task produces its report. The caller supplies no part of this
+identity. A missing or malformed Factory revision prevents that build from
+being served. A standalone build without a source revision states that
+limit explicitly.
+
+Project `serverSourceRevision` from the selected report into its evidence
+and the corresponding software instrument in a portable export. Every
+ancestor keeps the revision of its own producer. Never fill a gap from a
+current deployment or a different member of the lineage. Carry only the
+source revision here. Reading its repository still requires its own grant.
+Keep the actual continuation fingerprint where the executor supplies it.
+The package version, producer revision, physical executor and binary
+fingerprint each answer a different question.
 Check the selected recording here. An export reopens each ancestor's
 own evidence, including its required recording.
 

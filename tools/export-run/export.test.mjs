@@ -17,6 +17,8 @@ const origin = "https://synthetic.example";
 const revision = "ab".repeat(40 / 2);
 const repo = "ab".repeat(16);
 const sourceRevision = "cd".repeat(32);
+const parentServerRevision = "12".repeat(32);
+const childServerRevision = "34".repeat(32);
 const parent = ID(1), child = ID(2), parentReport = ID(101), childReport = ID(102);
 const p0 = "run-" + "01".repeat(16) + ":0";
 const p1 = "run-" + "01".repeat(16) + ":1";
@@ -40,7 +42,7 @@ function fact(entity, tick, selectedPoint) {
         receipt: {exchange: {rate: "synthetic-observation", units: "1"}, deltas: [["fixture", "1"]]}};
 }
 
-async function fixture({wrongClass = false, wrongGround = false, workerLog = false, rerun = false, station = false, missed = false} = {}) {
+async function fixture({wrongClass = false, wrongGround = false, workerLog = false, rerun = false, station = false, missed = false, standaloneChild = false} = {}) {
     const data = new Map();
     const sourceKey = identity => JSON.stringify(identity);
     const source = (path, content, contributor = path) => {
@@ -81,6 +83,7 @@ async function fixture({wrongClass = false, wrongGround = false, workerLog = fal
         const nativeFork = ancestor && !rerun ? {parentTask: ancestor.evidence.run, point: p1, tick: 3} : null;
         const predecessor = ancestor && rerun ? {task: ancestor.evidence.run, report: ancestor.evidence.report} : null;
         const continuationId = sha256(Buffer.from("synthetic instrument"));
+        const serverSourceRevision = n === 1 ? parentServerRevision : standaloneChild ? null : childServerRevision;
         const recording = {format: "https://veoveo.ai/formats/simulation-recording", frame: "local-x-east-y-up-z-south",
             invocation: task, execution: "background", ticksPerSecond: 60,
             inputDigests: wrongClass && n === 2 ? {...inputDigests, world: {...meaning,eventType: "https://veoveo.ai/vocab/WrongClass"}} : inputDigests,
@@ -95,7 +98,7 @@ async function fixture({wrongClass = false, wrongGround = false, workerLog = fal
         const report = {
             format: "https://veoveo.ai/formats/simulation-run", backend:"nexus", taskId:task, invocationId:task,
             nexusStopped:true,executionGateClosed:false,execution:"background",
-            executables:{axionomyRevision:revision,simPackageVersion:"0.1.0",nexusContinuation:continuationId},
+            executables:{axionomyRevision:revision,simPackageVersion:"0.1.0",serverSourceRevision,nexusContinuation:continuationId},
             inputDigests, physical:{semanticSnapshotSha256:snapshot.sha256,mission:{
                 status:recording.missionOutcome,lastTick,point:pointObject(points.at(-1)),observations:rawFacts}},
             outputs:{recording:{artifact: recordingMember.artifact,sha256:recordingMember.sha256,size:recordingMember.bytes},
@@ -115,8 +118,8 @@ async function fixture({wrongClass = false, wrongGround = false, workerLog = fal
                 snapshot:row.snapshot.artifact,snapshotSha256:row.snapshot.sha256})),events:origins};
         const evidence={run:task,report:reportMember,recording:recordingMember,snapshot,historyMembers,history,
             point:points.at(-1),lastTick,fork:nativeFork,rerunPredecessor:predecessor,
-            execution:"background",simPackageVersion:"0.1.0",axionomyRevision:revision,continuationId,inputs,
-            limits:["missingServerSourceRevision"]};
+            execution:"background",simPackageVersion:"0.1.0",serverSourceRevision,axionomyRevision:revision,continuationId,inputs,
+            limits:serverSourceRevision===null?["missingServerSourceRevision"]:[]};
         const timeline={report:reportMember.artifact, snapshot:snapshot.artifact,snapshotSha256:snapshot.sha256,snapshotBytes:snapshot.bytes,
             engineRevision:revision,producerEngineRevision:revision,point:points.at(-1),recordedPoint:points.at(-1),
             ancestors:points,nexusMeaning:meaning,nexusObservations:rawFacts.map(fact=>({entity:fact.entity,tick:fact.tick,point:nativePoint(fact.point)})),
@@ -242,6 +245,12 @@ test("attached crate binds both generations, actual file hashes and the trusted 
     const {graph,files}=await verifyFiles(output);
     const actions=graph.filter(node=>node["@type"]==="CreateAction");
     assert.equal(actions.length,2);
+    for(const [task,revision] of [[parent,parentServerRevision],[child,childServerRevision]]){
+        const action=actions.find(node=>node["@id"]==="#run-"+task);
+        const instrument=graph.find(node=>node["@id"]===action.instrument["@id"]);
+        assert.equal(instrument["https://veoveo.ai/vocab/serverSourceRevision"],revision);
+    }
+    assert.ok(!summary.limits.includes("missingServerSourceRevision"));
     assert.equal(actions.find(node=>node["@id"]==="#run-"+child)["http://www.w3.org/ns/prov#wasInformedBy"]["@id"],"#run-"+parent);
     const events=graph.filter(node=>Array.isArray(node["@type"])&&node["@type"].includes("https://veoveo.ai/vocab/Delivery"));
     assert.equal(events.length,3);assert.equal(events.filter(event=>event["https://veoveo.ai/vocab/appearsIn"].length===2).length,1);
@@ -254,6 +263,17 @@ test("attached crate binds both generations, actual file hashes and the trusted 
     assert.ok(!JSON.stringify(graph).includes(origin));
     await writeFile(join(output,models[0]["@id"]),Buffer.from("changed bytes"));
     await assert.rejects(verifyFiles(output));
+}));
+
+test("an unavailable reporter revision is retained as a per-execution evidence limit",async()=>inTemp(async root=>{
+    const {reader}=await fixture({standaloneChild:true});
+    const output=join(root,"staging");await mkdir(output,{mode:0o700});
+    const summary=await buildRunCrate({...options(output),reader});
+    assert.deepEqual(summary.limits,["missingServerSourceRevision"]);
+    const {graph}=await verifyFiles(output);
+    const property="https://veoveo.ai/vocab/serverSourceRevision";
+    assert.equal(graph.find(node=>node["@id"]==="#instrument-"+parent)[property],parentServerRevision);
+    assert.equal(graph.find(node=>node["@id"]==="#instrument-"+child)[property],undefined);
 }));
 
 test("a station class and rerun stay independent of a physically inherited history",async()=>inTemp(async root=>{
@@ -288,6 +308,11 @@ test("unavailable, inconsistent and changed evidence never publishes a destinati
         ["wrong-class",{wrongClass:true},()=>{}],
         ["wrong-ground",{wrongGround:true},()=>{}],
         ["hidden-reference",{workerLog:true},reader=>{reader.metadata=async()=>{throw new Refusal("fixture-reference");};}],
+        ["wrong-server-revision",{},reader=>{const evidence=reader.evidence;reader.evidence=async run=>{const value=await evidence(run);if(run===child)value.serverSourceRevision="56".repeat(32);return value;};}],
+        ["transposed-server-revision",{},reader=>{const evidence=reader.evidence;reader.evidence=async run=>{const value=await evidence(run);value.serverSourceRevision=run===child?parentServerRevision:childServerRevision;return value;};}],
+        ["zero-server-revision",{},reader=>{const evidence=reader.evidence;reader.evidence=async run=>({...await evidence(run),serverSourceRevision:"0".repeat(64)});}],
+        ["missing-server-limit",{standaloneChild:true},reader=>{const evidence=reader.evidence;reader.evidence=async run=>({...await evidence(run),limits:[]});}],
+        ["changed-inspection-server-revision",{},reader=>{const inspect=reader.inspect;reader.inspect=async report=>{const value=await inspect(report);value.document.executables.serverSourceRevision=parentServerRevision;return value;};}],
         ["changed-parent",{},reader=>{const evidence=reader.evidence;reader.evidence=async run=>{const value=await evidence(run);if(run===parent)value.report.sha256="aa".repeat(32);return value;};}],
         ["duplicate-member",{},reader=>{const evidence=reader.evidence;reader.evidence=async run=>{const value=await evidence(run);value.snapshot.artifact=value.report.artifact;return value;};}],
         ["escaping-source",{},reader=>{const evidence=reader.evidence;reader.evidence=async run=>{const value=await evidence(run);value.inputs.models[0].input.source.logical.path="../outside";return value;};}],

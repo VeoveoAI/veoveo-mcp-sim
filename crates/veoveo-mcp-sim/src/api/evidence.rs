@@ -1,7 +1,7 @@
 //! Caller-authorized native evidence for retained world executions.
 use super::{
     Digest, EventOrigins, GitRevision, NativeSourceReceipt, ObservationEventOrigin,
-    ObservationMeaning, RunExecution, SimProvider, live::LiveAddresses,
+    ObservationMeaning, Revision, RunExecution, SimProvider, live::LiveAddresses,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -183,11 +183,24 @@ pub struct RunEvidence {
     pub rerun_predecessor: Option<HistoryPredecessor>,
     pub execution: RunExecution,
     pub sim_package_version: Option<String>,
+    /// Native Lore revision of the executable that produced the report.
+    #[serde(deserialize_with = "deserialize_server_source_revision")]
+    pub server_source_revision: Option<Revision>,
     pub axionomy_revision: GitRevision,
     pub continuation_id: Option<Digest>,
     pub inputs: EvidenceInputs,
     pub limits: Vec<EvidenceLimit>,
 }
+fn deserialize_server_source_revision<'de, D>(deserializer: D) -> Result<Option<Revision>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Revision>::deserialize(deserializer)?
+        .map(Revision::require_nonzero)
+        .transpose()
+        .map_err(serde::de::Error::custom)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HistoryPredecessor {
@@ -241,6 +254,33 @@ mod tests {
             assert!(PointCodec::parse(&format!("run-{}:{step}", "ab".repeat(16))).is_err());
         }
         assert!(PointCodec::parse(&point.to_uppercase()).is_err());
+    }
+
+    #[test]
+    fn reporter_revision_wire_rejects_invalid_and_zero_source() {
+        #[derive(Deserialize)]
+        struct Reporter {
+            #[serde(deserialize_with = "deserialize_server_source_revision")]
+            revision: Option<Revision>,
+        }
+        let value = "ab".repeat(32);
+        let reporter: Reporter =
+            serde_json::from_value(serde_json::json!({"revision": value})).unwrap();
+        assert_eq!(reporter.revision.unwrap().as_str(), value);
+        let absent: Reporter =
+            serde_json::from_value(serde_json::json!({"revision": null})).unwrap();
+        assert!(absent.revision.is_none());
+        for invalid in [
+            serde_json::json!("0".repeat(64)),
+            serde_json::json!("ab".repeat(20)),
+            serde_json::json!(false),
+        ] {
+            assert!(
+                serde_json::from_value::<Reporter>(serde_json::json!({"revision": invalid}))
+                    .is_err()
+            );
+        }
+        assert!(serde_json::from_value::<Reporter>(serde_json::json!({})).is_err());
     }
 
     #[test]

@@ -809,7 +809,7 @@ mod tests {
                 "format":"https://veoveo.ai/formats/simulation-run",
                 "backend":"nexus","taskId":task,"invocationId":task.as_uuid(),
                 "execution":"background","inputDigests":recording.input_digests,
-                "executables":{"axionomyRevision":crate::facts::AXIONOMY_REVISION,"simPackageVersion":env!("CARGO_PKG_VERSION")},
+                "executables":crate::facts::nexus_executables().unwrap(),
                 "nexusStopped":true,"executionGateClosed":false,
                 "physical":super::super::task::physical_report(
                     &recording, &native_hash, recording.mission_outcome
@@ -893,6 +893,16 @@ mod tests {
             )
             .unwrap();
             assert_eq!(evidence.inputs.models.len(), replay.vehicles.len());
+            assert_eq!(
+                evidence.server_source_revision,
+                crate::facts::server_source_revision().unwrap()
+            );
+            assert_eq!(
+                evidence
+                    .limits
+                    .contains(&crate::api::evidence::EvidenceLimit::MissingServerSourceRevision),
+                evidence.server_source_revision.is_none()
+            );
             let wire = serde_json::to_vec(&evidence).unwrap();
             let read: RunEvidence = serde_json::from_slice(&wire).unwrap();
             assert_eq!(serde_json::to_vec(&read).unwrap(), wire);

@@ -81,19 +81,21 @@ function validateInputs(value) {
 function validateEvidence(evidence, run, report) {
     requireThat(exact(evidence, ["run", "report", "recording", "snapshot", "historyMembers",
         "history", "point", "lastTick", "fork", "rerunPredecessor", "execution", "simPackageVersion",
-        "axionomyRevision", "continuationId", "inputs", "limits"])
+        "serverSourceRevision", "axionomyRevision", "continuationId", "inputs", "limits"])
         && evidence.run === run && member(evidence.report) && evidence.report.artifact === report
         && member(evidence.recording) && member(evidence.snapshot)
         && new Set([report, evidence.recording.artifact, evidence.snapshot.artifact]).size === 3
         && point(evidence.point) && tick(evidence.lastTick)
         && ["background", "browser"].includes(evidence.execution)
         && (evidence.simPackageVersion === null || boundedText(evidence.simPackageVersion, 128))
+        && (evidence.serverSourceRevision === null || hex(evidence.serverSourceRevision, 64)
+            && evidence.serverSourceRevision !== "0".repeat(64))
         && hex(evidence.axionomyRevision, 40)
         && (evidence.continuationId === null || hex(evidence.continuationId, 64))
         && Array.isArray(evidence.limits) && evidence.limits.every(limit => KNOWN_LIMITS.has(limit))
         && new Set(evidence.limits).size === evidence.limits.length, "evidence-binding");
     requireThat(!evidence.limits.includes("missingNativeSource"), "missing-native-source");
-    requireThat(evidence.limits.includes("missingServerSourceRevision")
+    requireThat(evidence.limits.includes("missingServerSourceRevision")===(evidence.serverSourceRevision===null)
         && evidence.limits.includes("missingPackageVersion")===(evidence.simPackageVersion===null)
         && evidence.limits.includes("missingContinuationFingerprint")===(evidence.continuationId===null),
         "evidence-binding");
@@ -251,6 +253,7 @@ function bindProducts(rawReport, recording, current, timeline, evidence) {
         && (current.document?.taskId === report.taskId) && equal(current.document?.inputDigests, expected)
         && report.executables?.axionomyRevision === evidence.axionomyRevision
         && (report.executables?.simPackageVersion ?? null) === evidence.simPackageVersion
+        && (report.executables?.serverSourceRevision ?? null) === evidence.serverSourceRevision
         && (report.executables?.nexusContinuation ?? null) === evidence.continuationId
         && report.physical?.semanticSnapshotSha256 === evidence.snapshot.sha256
         && report.physical?.mission?.lastTick === evidence.lastTick
@@ -490,6 +493,8 @@ async function currentRun(reader, row) {
     bindStatus(status, evidence);
     requireThat(equal(evidence.report, row.report) && equal(evidence.snapshot, row.snapshot), "ancestry-binding");
     const inspection = await reader.inspect(row.report.artifact);
+    requireThat((inspection.document?.executables?.serverSourceRevision ?? null) === evidence.serverSourceRevision,
+        "report-binding");
     const timeline = bindTimeline(await reader.timeline(row.report.artifact), evidence);
     return {status, evidence, inspection, timeline};
 }
@@ -649,6 +654,7 @@ function makeGraph({files, reader, runs, observations, metricFiles, date, run}) 
         const task = evidence.run, action = "#run-" + task, instrument = "#instrument-" + task;
         graph.push({"@id": instrument, "@type": "SoftwareApplication", name: "Veoveo Sim / Axionomy",
             ...(evidence.simPackageVersion === null ? {} : {softwareVersion: evidence.simPackageVersion}),
+            ...(evidence.serverSourceRevision === null ? {} : {[VOCAB + "serverSourceRevision"]: evidence.serverSourceRevision}),
             [VOCAB + "axionomyRevision"]: evidence.axionomyRevision,
             [VOCAB + "rhaiEngineRevision"]: evidence.inputs.script.engineRevision,
             ...(evidence.continuationId === null ? {} : {[VOCAB + "continuationId"]: evidence.continuationId}),

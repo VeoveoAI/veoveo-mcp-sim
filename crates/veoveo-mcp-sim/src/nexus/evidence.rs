@@ -303,6 +303,17 @@ impl LiveRoutes {
     }
 }
 
+fn report_source_revision(
+    document: &serde_json::Value,
+) -> anyhow::Result<Option<crate::api::Revision>> {
+    let revision: Option<crate::api::Revision> =
+        serde_json::from_value(document["executables"]["serverSourceRevision"].clone())?;
+    revision
+        .map(crate::api::Revision::require_nonzero)
+        .transpose()
+        .map_err(anyhow::Error::msg)
+}
+
 pub(super) fn project_evidence(
     proof: &HistoryProof,
     recording: MemberReceipt,
@@ -330,7 +341,11 @@ pub(super) fn project_evidence(
     let inputs = inputs(&proof.admitted)?;
     let sim_package_version: Option<String> =
         serde_json::from_value(proof.report.document["executables"]["simPackageVersion"].clone())?;
-    let mut limits = vec![EvidenceLimit::MissingServerSourceRevision];
+    let server_source_revision = report_source_revision(&proof.report.document)?;
+    let mut limits = Vec::new();
+    if server_source_revision.is_none() {
+        limits.push(EvidenceLimit::MissingServerSourceRevision);
+    }
     if continuation_id.is_none() {
         limits.push(EvidenceLimit::MissingContinuationFingerprint);
     }
@@ -364,6 +379,7 @@ pub(super) fn project_evidence(
         rerun_predecessor,
         execution: proof.admitted.request.execution,
         sim_package_version,
+        server_source_revision,
         axionomy_revision: serde_json::from_value(
             proof.report.document["executables"]["axionomyRevision"].clone(),
         )?,
@@ -661,4 +677,51 @@ pub(crate) async fn relationships(
     )
     .map_err(|_| invalid())?;
     pager.select(edges).map_err(|_| invalid())
+}
+
+#[cfg(test)]
+mod reporting_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn each_report_supplies_only_its_own_source_revision() {
+        let parent = "a".repeat(64);
+        let child = "b".repeat(64);
+        let parent_report = json!({"executables": {"serverSourceRevision": parent}});
+        let child_report =
+            json!({"executables": {"serverSourceRevision": child}, "parentReport": parent_report});
+        assert_eq!(
+            report_source_revision(&parent_report)
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            parent
+        );
+        assert_eq!(
+            report_source_revision(&child_report)
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            child
+        );
+        let absent = json!({"executables": {}, "parentReport": parent_report});
+        assert!(report_source_revision(&absent).unwrap().is_none());
+        assert!(
+            report_source_revision(&json!({"executables":{"serverSourceRevision":null}}))
+                .unwrap()
+                .is_none()
+        );
+        for invalid in [
+            json!("0".repeat(64)),
+            json!("A".repeat(64)),
+            json!("a".repeat(40)),
+            json!(42),
+        ] {
+            assert!(
+                report_source_revision(&json!({"executables":{"serverSourceRevision":invalid}}))
+                    .is_err()
+            );
+        }
+    }
 }

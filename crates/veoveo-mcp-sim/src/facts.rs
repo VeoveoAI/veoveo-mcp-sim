@@ -9,6 +9,57 @@ use std::{collections::BTreeMap, path::Path};
 
 pub const AXIONOMY_REVISION: &str = "1468c9378416841c94f907f023ef788d00dc3189";
 
+fn reporting_revision(value: Option<&str>) -> Result<Option<Revision>> {
+    value
+        .map(|value| {
+            Revision::try_from(value.to_owned())
+                .and_then(Revision::require_nonzero)
+                .map_err(anyhow::Error::msg)
+        })
+        .transpose()
+}
+
+/// The reporter's source is captured by rustc from the checked-out Factory
+/// revision. A runtime environment value cannot supply a missing build fact.
+pub(crate) fn server_source_revision() -> Result<Option<Revision>> {
+    reporting_revision(option_env!("VEOVEO_REVISION"))
+        .context("invalid compile-time Sim server source revision")
+}
+
+fn check_runtime_revision(built: Option<Revision>, current: Option<&str>) -> Result<()> {
+    if current.is_some() {
+        ensure!(
+            reporting_revision(current)? == built,
+            "runtime source revision differs from the reporting executable's build revision"
+        );
+    }
+    Ok(())
+}
+
+/// Check before registration, including direct invocation of a binary with
+/// a Factory revision in its runtime environment. The Factory start script
+/// itself requires that setting when it builds and starts the service.
+pub(crate) fn validate_server_source_revision() -> Result<()> {
+    let current = std::env::var_os("VEOVEO_REVISION");
+    let current = current
+        .as_ref()
+        .map(|value| {
+            value
+                .to_str()
+                .context("invalid runtime Sim server source revision")
+        })
+        .transpose()?;
+    check_runtime_revision(server_source_revision()?, current)
+}
+
+pub(crate) fn nexus_executables() -> Result<serde_json::Value> {
+    Ok(serde_json::json!({
+        "axionomyRevision": AXIONOMY_REVISION,
+        "simPackageVersion": env!("CARGO_PKG_VERSION"),
+        "serverSourceRevision": server_source_revision()?,
+    }))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     rename_all(serialize = "camelCase", deserialize = "snake_case"),
@@ -148,5 +199,51 @@ impl RuntimeFacts {
             "replay executable tuple differs from current admitted runtime"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod reporting_tests {
+    use super::*;
+
+    #[test]
+    fn reporting_revision_is_nonzero_canonical_native_identity() {
+        let value = "a".repeat(64);
+        let revision = reporting_revision(Some(&value)).unwrap().unwrap();
+        assert_eq!(revision.as_str(), value);
+        assert!(reporting_revision(None).unwrap().is_none());
+        for invalid in [
+            String::new(),
+            "a".repeat(40),
+            "0".repeat(64),
+            "A".repeat(64),
+            format!("{value}\n"),
+        ] {
+            assert!(reporting_revision(Some(&invalid)).is_err());
+        }
+    }
+
+    #[test]
+    fn runtime_revision_cannot_fill_or_replace_build_identity() {
+        let first = "1".repeat(64);
+        let second = "2".repeat(64);
+        let built = reporting_revision(Some(&first)).unwrap();
+        assert!(check_runtime_revision(None, None).is_ok());
+        assert!(check_runtime_revision(None, Some(&first)).is_err());
+        assert!(check_runtime_revision(built.clone(), Some(&first)).is_ok());
+        assert!(check_runtime_revision(built.clone(), Some(&second)).is_err());
+        assert!(check_runtime_revision(built.clone(), Some("")).is_err());
+        assert!(check_runtime_revision(built, None).is_ok());
+    }
+
+    #[test]
+    fn nexus_report_identity_comes_from_this_build() {
+        let report = nexus_executables().unwrap();
+        assert_eq!(
+            report["serverSourceRevision"],
+            serde_json::json!(server_source_revision().unwrap())
+        );
+        assert_eq!(report["simPackageVersion"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(report["axionomyRevision"], AXIONOMY_REVISION);
     }
 }

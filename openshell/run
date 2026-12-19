@@ -1,6 +1,7 @@
 #!/bin/sh
 # Native factory startup runs this exact checked-out server source.
 set -eu
+: "${VEOVEO_REVISION:?Factory must supply the synchronized Sim source revision}"
 export CARGO_BUILD_JOBS=1
 sh openshell/build-replay.sh
 cargo build --locked --release --features server --bin veoveo-mcp-sim

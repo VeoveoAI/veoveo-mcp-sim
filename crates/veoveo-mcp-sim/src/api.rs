@@ -54,6 +54,17 @@ hex_identity!(Revision, 64);
 hex_identity!(Digest, 64);
 hex_identity!(GitRevision, 40);
 
+impl Revision {
+    /// A reporting executable's immutable native revision cannot be the
+    /// zero signature of an empty repository.
+    pub(crate) fn require_nonzero(self) -> Result<Self, &'static str> {
+        if self.as_str().bytes().all(|byte| byte == b'0') {
+            return Err("expected a nonzero native revision");
+        }
+        Ok(self)
+    }
+}
+
 /// Exact native source identity. The native root is "/" and other paths are repository-relative.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

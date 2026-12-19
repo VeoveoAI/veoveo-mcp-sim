@@ -35,7 +35,10 @@ of this reviewed source checkout. The selected repository never supplies
 executable consumer code.
 
 The root dataset links to each included file and a separate CreateAction
-for each actual execution. Each action cites its recorded instrument,
+for each actual execution. The instrument includes that execution's native
+server source revision when recorded by its reporting executable. Older or
+standalone reports without it retain a missing-source-revision limit. Each
+action cites its recorded instrument,
 ordered source roles, member receipts, selected native history and
 observations. A repeated observation has one originating Task and point,
 and may appear in several histories. A rerun predecessor is a separate
