@@ -162,6 +162,16 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move { crate::history::inspect(request, context, &domain.hub, domain.live.as_ref()).await },
         )
+        .tool::<crate::api::metric::ResolveMetricRequest, _, _>(
+            "Read an exact authorized OKF delivery Metric and validate its Ossie definition closure. Returns pinned source identities and the checked expression without reading a run.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
+            |domain, request, context| async move { crate::nexus::metric::resolve(request, context, &domain.hub).await },
+        )
+        .tool::<crate::api::metric::ComputeMetricRequest, _, _>(
+            "Compute a pinned supported delivery Metric over caller-authorized native event origins. Returns a reproducible definition and evidence receipt for the selected report and point.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
+            |domain, request, context| async move { crate::nexus::metric::compute(request, context, &domain.hub, domain.live.as_ref()).await },
+        )
         .task::<RunCall, _, _>(
             "Run a finite Bevy and Nexus delivery simulation as a Task. scenarioUrl selects an authorized HTTP(S) Rhai scenario. parentReport reruns its admitted inputs, and forkPoint selects an authorized native point for physical continuation. Omit scenarioUrl when reusing the source from your retained Task. The optional forkMove requires control permission. Reports are Artifact products. Use native Task methods for progress and cancellation.",
             RoutePolicy::permission(SimPermission::RunsRun).expect("simulation run permission"),
@@ -372,7 +382,7 @@ impl McpServerContract for SimContract {
         config.capabilities = capabilities;
         config.server_info = rmcp::model::Implementation::new("sim", env!("CARGO_PKG_VERSION"));
         let instructions = format!(
-            "Runs finite Bevy and Nexus delivery simulations as sim__run Tasks with scenarioUrl. Read sim://rhai/scenario for Rhai bindings and use sim__list_scenario_vehicles to inspect a scenario. Use skills/list for package guidance. Read {DELIVERY_GUIDE} for measured replay, native TimelineTree, reruns, forks and live moves."
+            "Runs finite Bevy and Nexus delivery simulations as sim__run Tasks with scenarioUrl. Read sim://rhai/scenario for Rhai bindings and use sim__list_scenario_vehicles to inspect a scenario. Use skills/list for package guidance. Read {DELIVERY_GUIDE} for measured replay, native TimelineTree, reruns, forks, live moves and pinned delivery metrics. Use sim__resolve_metric and sim__compute_metric with exact Lore definitions."
         );
         config.instructions = Some(instructions);
         config
@@ -551,6 +561,26 @@ mod tests {
                 hosted_sim().granting(permissions.into_iter().map(|permission| permission.name()));
             let listed = caller.rpc("tools/list", json!({})).await;
             let tools = listed["result"]["tools"].as_array().unwrap();
+            for (name, expected_fields) in [
+                ("resolve_metric", vec!["definition"]),
+                ("compute_metric", vec!["definition", "point", "report"]),
+            ] {
+                let tool = tools.iter().find(|tool| tool["name"] == name);
+                assert_eq!(tool.is_some(), reads_context);
+                if let Some(tool) = tool {
+                    let schema = &tool["inputSchema"];
+                    assert_eq!(schema["additionalProperties"], false);
+                    assert_eq!(
+                        schema["properties"]
+                            .as_object()
+                            .unwrap()
+                            .keys()
+                            .map(String::as_str)
+                            .collect::<std::collections::BTreeSet<_>>(),
+                        expected_fields.into_iter().collect()
+                    );
+                }
+            }
             let run = tools.iter().find(|tool| tool["name"] == "run");
             assert_eq!(run.is_some(), sees_run);
             if let Some(run) = run {

@@ -22,7 +22,7 @@ default = ["engine"]
 engine = ["dep:rhai", "dep:axionomy", "dep:axionomy-engine", "dep:axionomy-store", "dep:axionomy-studio-api"]
 contract = ["dep:schemars", "dep:veoveo-hub-sdk", "veoveo-hub-sdk/contract", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "veoveo-mcp-artifact/contract"]
 mission-fixtures = ["engine"]
-server = ["nexus-kernel", "dep:percent-encoding", "dep:bevy_app", "dep:bevy_ecs", "dep:pollster", "dep:wgpu", "dep:zip", "dep:axionomy-authoring", "dep:veoveo-mcp-repo", "veoveo-mcp-repo/contract", "dep:axum","dep:veoveo-mcp-thumb", "veoveo-mcp-thumb/contract", "dep:veoveo-mcp-usd", "veoveo-mcp-usd/contract", "dep:base64", "engine", "contract", "veoveo-hub-sdk/server", "veoveo-mcp-artifact/client", "dep:anyhow", "dep:clap", "dep:schemars", "dep:sha2", "dep:reqwest", "dep:rustix", "dep:secrecy", "dep:tokio", "dep:tokio-util", "dep:tracing", "dep:url", "dep:veoveo-hub-sdk", "dep:veoveo-task", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "dep:rmcp", "dep:tempfile"]
+server = ["nexus-kernel", "dep:percent-encoding", "dep:bevy_app", "dep:bevy_ecs", "dep:pollster", "dep:wgpu", "dep:zip", "dep:axionomy-authoring", "dep:veoveo-mcp-repo", "veoveo-mcp-repo/contract", "dep:axum","dep:veoveo-mcp-thumb", "veoveo-mcp-thumb/contract", "dep:veoveo-mcp-usd", "veoveo-mcp-usd/contract", "dep:base64", "engine", "contract", "veoveo-hub-sdk/server", "veoveo-mcp-artifact/client", "dep:anyhow", "dep:clap", "dep:schemars", "dep:sha2", "dep:reqwest", "dep:rustix", "dep:secrecy", "dep:tokio", "dep:tokio-util", "dep:tracing", "dep:url", "dep:veoveo-hub-sdk", "dep:veoveo-task", "dep:veoveo-types", "dep:veoveo-mcp-artifact", "dep:rmcp", "dep:tempfile", "dep:yaml_serde", "dep:chrono"]
 
 [dependencies]
 bevy = { workspace = true, optional = true }
@@ -74,6 +74,8 @@ veoveo-types = { workspace = true, optional = true }
 veoveo-mcp-artifact = { workspace = true, optional = true }
 rmcp = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
+yaml_serde = { version = "=0.10.7", optional = true }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 bevy = { workspace = true, optional = true, features = ["x11"] }

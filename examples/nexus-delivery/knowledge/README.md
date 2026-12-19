@@ -46,6 +46,18 @@ child object mappings at depth two. An authorized native projection must
 establish that each origin exists and that each history contains the event.
 Source and mapping validation alone cannot establish those facts.
 
+## Computing a measure
+
+The two [Attested Computations](computations/index.md) select the native
+delivery runtime and exact model expressions. Follow the [execution and
+verification instructions](references/execute-delivery.md) using the exact
+Lore revision containing this bundle. Resolve the definition first, then
+compute on an authorized report and optional selected point. The returned
+receipt binds the definition closure to the verified event identities. A
+consumer can reopen those inputs and independently check the value using the
+reviewed local attester. Keep fresh reproducibility distinct from historical
+invocation evidence.
+
 ## Reading a history
 
 1. Call `sim__inspect_timeline` with the retained report, the optional native
@@ -101,6 +113,5 @@ would lose the relationship.
 A complete verified history with zero deliveries gives zero for both metrics.
 If an event's origin or the history's completeness cannot be established under
 the caller's current source permissions, report the missing evidence rather
-than a complete count. The modeled SQL expressions describe the intended
-measures. An attested computation still needs the native authorized executor
-and independent checker specified by the platform proposal.
+than a complete count. The modeled SQL expressions describe the intended measures and the native
+executor admits only their supported delivery-profile semantics.

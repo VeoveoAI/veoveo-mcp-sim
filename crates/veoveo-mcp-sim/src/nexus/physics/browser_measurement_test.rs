@@ -701,6 +701,15 @@ async fn browser_fork_reconstructs_an_unchanged_prefix_before_issuing_child_cont
         vec![parent_origins.events[0].clone()]
     );
     assert!(resolve_retained_fixture(&child_sources[..1], None).is_err());
+    use crate::{api::metric::Operation, nexus::metric::count};
+    for (origins, new_count, total_count) in [
+        (&parent_origins, 2, 2),
+        (&child_origins, 1, 2),
+        (&selected_origins, 0, 1),
+    ] {
+        assert_eq!(count(Operation::DistinctOriginEvents, origins), new_count);
+        assert_eq!(count(Operation::AllDistinctEvents, origins), total_count);
+    }
     for (label, origins) in [
         ("native-P", parent_origins),
         ("native-C", child_origins),

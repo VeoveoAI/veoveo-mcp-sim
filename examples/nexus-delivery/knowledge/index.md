@@ -15,6 +15,11 @@ description: Definitions for accepted deliveries and their lineage across simula
 - [New deliveries](metrics/new-deliveries.md) - Distinct accepted deliveries originating in the selected run.
 - [Total deliveries](metrics/total-deliveries.md) - Distinct accepted deliveries present in the selected history.
 
+# Computations
+
+- [New deliveries computation](computations/new-deliveries.md) - Compute the new_deliveries measure over one verified native history.
+- [Total deliveries computation](computations/total-deliveries.md) - Compute the total_deliveries measure over one verified native history.
+
 # Formal model
 
 - [Ontology](ontology.yaml) - Entity types and the origin and history membership relationships.

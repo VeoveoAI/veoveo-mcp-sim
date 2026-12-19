@@ -7,6 +7,7 @@ mod fetch;
 mod fork;
 mod ledger;
 pub(crate) mod live;
+pub(crate) mod metric;
 mod model;
 mod physics;
 pub(crate) mod recording_geography;

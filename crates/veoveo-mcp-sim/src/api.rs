@@ -2,6 +2,7 @@
 pub mod assembly;
 pub mod ground;
 pub mod live;
+pub mod metric;
 pub mod replay;
 pub mod script;
 pub mod vehicle;
@@ -50,6 +51,15 @@ hex_identity!(RepositoryId, 32);
 hex_identity!(Revision, 64);
 hex_identity!(Digest, 64);
 hex_identity!(GitRevision, 40);
+
+/// Exact native source identity. The native root is "/" and other paths are repository-relative.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceIdentity {
+    pub repository: RepositoryId,
+    pub revision: Revision,
+    pub path: String,
+}
 
 /// Pinned project and controller arguments for retained inspection and fixtures.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

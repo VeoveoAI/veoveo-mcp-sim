@@ -1,5 +1,5 @@
 //! Exact caller-bound source materialization, using the Hub's native Lore read API.
-pub use crate::source_path::safe_relative;
+pub use crate::{api::SourceIdentity, source_path::safe_relative};
 use crate::{
     api::{Digest, RepositoryId, Revision, RunRequest},
     contract::*,
@@ -125,15 +125,6 @@ fn check_pin(expected: Option<&Revision>, actual: &Revision) -> Result<()> {
         "Lore tree disagrees with the explicitly requested revision"
     );
     Ok(())
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SourceIdentity {
-    pub repository: RepositoryId,
-    pub revision: Revision,
-    /// Native root is `/`; a nonroot subtree is repository-relative.
-    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

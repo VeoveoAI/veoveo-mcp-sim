@@ -16,6 +16,10 @@ sources:
     title: Delivery history measures
 ---
 
+# Computation
+
+[New deliveries computation](../computations/new-deliveries.md)
+
 # Definition
 
 Select one run history through the requested verified native point. Count the

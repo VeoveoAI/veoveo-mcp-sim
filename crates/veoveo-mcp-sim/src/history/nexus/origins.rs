@@ -482,6 +482,18 @@ mod tests {
                     .collect::<Vec<_>>(),
                 expected
             );
+            use crate::{api::metric::Operation, nexus::metric::count};
+            let (new_count, total_count) = match label {
+                "P" => (1, 1),
+                "C" => (1, 2),
+                "G" => (1, 3),
+                "R" => (3, 3),
+                "G-early" => (0, 1),
+                "G-opening" => (0, 0),
+                _ => unreachable!(),
+            };
+            assert_eq!(count(Operation::DistinctOriginEvents, &result), new_count);
+            assert_eq!(count(Operation::AllDistinctEvents, &result), total_count);
             for event in &result.events {
                 assert!(
                     event

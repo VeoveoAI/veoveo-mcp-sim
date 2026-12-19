@@ -9384,6 +9384,7 @@ dependencies = [
  "bevy",
  "bevy_app",
  "bevy_ecs",
+ "chrono",
  "clap",
  "futures",
  "getrandom 0.2.17",
@@ -9426,6 +9427,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasmi",
  "wgpu",
+ "yaml_serde",
  "zip",
 ]
 

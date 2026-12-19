@@ -19,6 +19,7 @@ track qualification.
 - [Admission, sources and execution](#admission-and-execution-wiring)
 - [Rhai, physics and vehicle packages](#scenario-input-and-rhai)
 - [Deliveries, native history and outputs](#native-history-and-outputs)
+- [Resolving and checking delivery measures](#delivery-metrics)
 - [Live control and replay](#live-observations-and-control)
 - [Runs App and exact source discovery](#simulation-runs-app)
 - [Timeline, reruns, forks and comparison](#native-timeline-review)
@@ -103,7 +104,7 @@ separate measurements.
 
 ## Hosted tools, resources and Tasks
 
-Hub exposes the following 17 names for server `sim`. Input fields below are
+Hub exposes the following 19 names for server `sim`. Input fields below are
 the JSON spellings, with optional fields marked by `?`. The route and
 authorization declarations are in [mcp.rs](src/mcp.rs). Read means
 `sim.runs.read`, run means `sim.runs.run`, and control means
@@ -127,6 +128,8 @@ resource, caller or Task checks.
 | `sim__reroute_vehicle` | `run`, `commandId`, `entity`, `destinationXzM` | Control and current ownership of an active run. Returns the accepted command and measured `effectiveTick`. |
 | `sim__inspect_moves` | `run`, `set?` | Read and current ownership of the active run. Returns available native sets, selected set, point and assessed candidate offers with optional reroutes. |
 | `sim__inspect_fork_moves` | `report`, `point`, `set?` | Read. Uses the caller's retained Task and independently authorized fork evidence to assess candidates at the exact physical boundary. Returns the same offer shape without creating a Task. |
+| `sim__resolve_metric` | `definition` | Read. Resolve one pinned delivery Metric, its OKF computation and its Apache Ossie model, ontology and mapping. Return the authorized definition and source identities without reading a run. |
+| `sim__compute_metric` | `definition`, `report`, `point?` | Read. Resolve the definition again, inspect the selected native history as the caller and return a receipt for that measure. No caller-supplied expression or executable is accepted. |
 | `sim__apply_move` | `run`, `point`, `set`, `program`, `commandId` | Control and a matching active owned run and native point. Returns the bound request, new native point, receipt, `effectiveTick` and optional reroute. |
 | `sim__compare_nexus_fork` | `childReport`, `tick?` | Read. Reopens the bound child and parent and both recordings. Returns actual parent and child tracks, route decisions and delivery ticks at a shared tick. Native point links use separately authorized snapshots. Omission selects the last shared tick. |
 
@@ -500,6 +503,55 @@ The built-in delivery economy is used when no package is declared. An
 authored effect binds one exact native exchange to one typed vehicle reroute.
 Native moves can also be purely economic. Move assessment and apply cannot
 call the delivery rate or change reserved delivery balances.
+
+### Delivery metrics
+
+A definition names the caller's Lore `repository`, exact `revision` and the
+repository-relative `path` of a Metric in the delivery bundle's `metrics/`
+directory. A branch, latest selector, arbitrary URL or partial revision cannot
+select a definition. Use the [delivery bundle](../../examples/nexus-delivery/knowledge/index.md)
+as a worked example. Its OKF 0.3 Metric links to one Attested Computation.
+The computation declares the supported runtime, typed report and optional
+point parameters, unit, executor and consumer check. It selects a measure in
+the Ossie semantic model. That model owns the counting expression.
+
+Honor OKF `stale_after` on the index, Metric and computation. An empty or
+null value sets no deadline. Accept an RFC 3339 date-time or a full date at
+the start of its UTC day. A malformed value blocks resolution. The earliest
+deadline applies to the whole definition. Return it with the resolution
+when present and suppress a value at or past it, including when a deadline
+passes between resolution and the consumer's final check.
+
+Resolve each required file through the configured Hub's native Lore file
+route as the current caller. Resolve bundle paths within the same pinned
+logical root even when a file comes through a link. Check the root revision
+and immutable contributing file location on every read. Record the logical
+path, contributing repository, revision and path, size and SHA-256 of each
+file. Use bounded reads with no redirects or external includes. A missing
+or denied dependency makes the definition unavailable without revealing
+which private input failed. A receipt conveys no access to a later call.
+
+Sim admits the delivery history profile only. It checks the logical dataset,
+key, fields and types, the mapping's two distinct binary relationships and
+their ontology, and the selected computation and units. Its two allowed
+expressions compile to distinct event counting over the whole selection or
+only those events originating in the selected Task. An unsupported expression
+or inconsistent mapping fails before execution. Sim never runs SQL, scripts
+or code supplied by a bundle. It uses the same verified event origins as
+`inspect_timeline`, including the selected native point, fork and rerun rules
+and caller checks on every ancestor. Only a complete empty selection yields
+an empty event set. A zero for new events can also mean every event was inherited.
+
+The receipt binds the resolved definition and sources to the actual operation,
+report, requested and resolved point, history Task, native sources and event
+identities, unit and value. A trusted consumer reopens the definition with
+`resolve_metric` and the history with `inspect_timeline` under current authority.
+It independently binds the expression, compares all inputs and recomputes
+the set of event identities before displaying the result as checked. A
+client uses its own reviewed implementation of the referenced attester.
+It never loads code from the selected repository at runtime. Failed or
+unavailable verification suppresses the checked value. A fresh check proves
+reproducibility. It does not establish that a particular past invocation ran.
 
 ### Retention and retry
 

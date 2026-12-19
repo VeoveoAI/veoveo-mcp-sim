@@ -19,6 +19,8 @@ pub(super) struct Source {
     pub bytes: Vec<u8>,
     pub native_lore: Option<crate::admission::SourceIdentity>,
     content_location: Option<Url>,
+    lore_revision: Option<crate::api::Revision>,
+    complete_file: bool,
 }
 
 impl Source {
@@ -66,6 +68,38 @@ impl Reader {
         self.read(url, limit, false).await
     }
 
+    /// Read a logical pinned Lore path without rebasing to a contributing link target.
+    pub async fn get_lore(
+        &self,
+        definition: &crate::api::SourceIdentity,
+        path: &str,
+        limit: usize,
+    ) -> Result<Source> {
+        crate::admission::safe_relative(path)?;
+        let mut url = self.hub.clone();
+        url.set_query(None);
+        url.set_fragment(None);
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("invalid Hub URL"))?
+            .clear()
+            .extend([
+                "lore",
+                "repositories",
+                definition.repository.as_str(),
+                "files",
+            ])
+            .push(&format!("@{}", definition.revision.as_str()))
+            .extend(path.split('/'));
+        let source = self.get_exact(url, limit).await?;
+        ensure!(
+            source.complete_file
+                && source.lore_revision.as_ref() == Some(&definition.revision)
+                && source.native_lore.is_some(),
+            "the pinned Lore file identity is unavailable"
+        );
+        Ok(source)
+    }
+
     async fn read(&self, url: Url, limit: usize, allow_redirect: bool) -> Result<Source> {
         checked(&url)?;
         let on_hub = url.origin() == self.hub.origin();
@@ -92,16 +126,21 @@ impl Reader {
             }
             status => bail!("simulation input returned HTTP {status}"),
         }
+        let complete_file = response.status() == StatusCode::OK
+            && !response
+                .headers()
+                .contains_key(reqwest::header::CONTENT_RANGE);
         let url = response.url().clone();
         let native_location = if on_hub {
-            response
-                .headers()
-                .get(reqwest::header::CONTENT_LOCATION)
-                .and_then(|header| header.to_str().ok())
+            unique_header(response.headers(), "content-location")
                 .and_then(|location| source_location(&self.hub, &url, location))
         } else {
             None
         };
+        let lore_revision = on_hub
+            .then(|| unique_header(response.headers(), "lore-revision"))
+            .flatten()
+            .and_then(|revision| revision.to_owned().try_into().ok());
         let (content_location, native_lore) = native_location
             .map(|(url, identity)| (Some(url), Some(identity)))
             .unwrap_or_default();
@@ -124,6 +163,8 @@ impl Reader {
             bytes,
             native_lore,
             content_location,
+            lore_revision,
+            complete_file,
         })
     }
 }
@@ -141,12 +182,34 @@ pub(super) fn checked(url: &Url) -> Result<()> {
     Ok(())
 }
 
+fn unique_header<'a>(headers: &'a reqwest::header::HeaderMap, name: &str) -> Option<&'a str> {
+    let values = headers.get_all(name);
+    let mut values = values.iter();
+    let first = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(first)
+}
+
 fn source_location(
     hub: &Url,
     original: &Url,
     location: &str,
 ) -> Option<(Url, crate::admission::SourceIdentity)> {
     if original.origin() != hub.origin() || !location.starts_with('/') || location.starts_with("//")
+    {
+        return None;
+    }
+    // Reject path normalization before interpreting the contributor identity.
+    if location.contains(['\\', '?', '#'])
+        || location[1..].split('/').any(|segment| {
+            percent_encoding::percent_decode_str(segment)
+                .decode_utf8()
+                .map_or(true, |decoded| {
+                    decoded.is_empty()
+                        || decoded == "."
+                        || decoded == ".."
+                        || decoded.contains(['/', '\\'])
+                })
+        })
     {
         return None;
     }
@@ -206,6 +269,8 @@ mod tests {
             bytes: vec![],
             native_lore: Some(source),
             content_location: Some(content_location),
+            lore_revision: None,
+            complete_file: true,
         };
         assert_eq!(
             admitted.package_file("visual/body.glb").unwrap(),
