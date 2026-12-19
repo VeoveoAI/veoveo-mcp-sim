@@ -1,8 +1,9 @@
-//! Resolve delivery identity through verified native fork boundaries.
+//! Resolve observation identity through verified native fork boundaries.
 use super::*;
 use crate::{
-    api::{DeliveryEventOrigin, EventOriginSource, EventOrigins, InspectTimelineRequest},
-    nexus::{Admitted, InputDigests, live::LiveRoutes},
+    api::evidence::{HistoryMember, MemberReceipt},
+    api::{EventOriginSource, EventOrigins, InspectTimelineRequest, ObservationEventOrigin},
+    nexus::{Admitted, AdmittedNexus, InputDigests, live::LiveRoutes},
     relationships::{NexusForkOrigin, ParentRun},
 };
 use std::collections::BTreeMap;
@@ -51,18 +52,29 @@ impl ReportBinding {
 struct VerifiedHistory {
     binding: ReportBinding,
     source: EventOriginSource,
+    definition_source: crate::api::NativeSourceReceipt,
     tip: Vec<String>,
-    deliveries: Vec<NexusTimelineDelivery>,
+    observations: Vec<NexusTimelineObservation>,
     moves: Vec<NexusTimelineMove>,
 }
 
 impl VerifiedHistory {
-    fn new(binding: ReportBinding, projected: &ProjectedInspection) -> anyhow::Result<Self> {
+    fn new(
+        binding: ReportBinding,
+        projected: &ProjectedInspection,
+        definition_source: crate::api::NativeSourceReceipt,
+    ) -> anyhow::Result<Self> {
         let timeline = &projected.timeline;
         ensure!(
             projected.tip_ancestors.last() == Some(&timeline.recorded_point)
                 && projected.tip_ancestors.starts_with(&timeline.ancestors),
             "selection is outside the recorded history"
+        );
+        ensure!(
+            timeline.nexus_meaning.as_ref() == Some(&binding.input.world)
+                && definition_source.bytes > 0
+                && definition_source.digest == binding.input.world.definition,
+            "the native world meaning disagrees with the report"
         );
         let source = EventOriginSource {
             task: binding.task,
@@ -74,11 +86,12 @@ impl VerifiedHistory {
         Ok(Self {
             binding,
             source,
+            definition_source,
             tip: projected.tip_ancestors.clone(),
-            deliveries: timeline
-                .nexus_deliveries
+            observations: timeline
+                .nexus_observations
                 .clone()
-                .context("missing native deliveries")?,
+                .context("missing native observations")?,
             moves: timeline
                 .nexus_moves
                 .clone()
@@ -90,7 +103,7 @@ impl VerifiedHistory {
         receipt_boundary_tick(
             self.tip.get(step)?,
             self.tip.first()?,
-            &self.deliveries,
+            &self.observations,
             &self.moves,
         )
         .ok()
@@ -102,10 +115,35 @@ pub(crate) async fn inspect(
     context: &RequestContext<RoleServer>,
     artifacts: &ArtifactClient,
     live: &LiveRoutes,
+    hub: &url::Url,
 ) -> Result<RunTimeline, ToolError> {
-    inspect_chain(request, context, artifacts, live)
+    inspect_proof(request, context, artifacts, live, hub)
         .await
-        .map_err(|_| refused("native event origins are unavailable or inconsistent"))
+        .map(|proof| proof.timeline)
+}
+
+pub(crate) struct HistoryProof {
+    pub timeline: RunTimeline,
+    pub report: RunInspection,
+    pub admitted: AdmittedNexus,
+    pub members: Vec<HistoryMember>,
+}
+
+pub(crate) async fn inspect_proof(
+    request: InspectTimelineRequest,
+    context: &RequestContext<RoleServer>,
+    artifacts: &ArtifactClient,
+    live: &LiveRoutes,
+    hub: &url::Url,
+) -> Result<HistoryProof, ToolError> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        inspect_chain(request, context, artifacts, live, hub),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or_else(|| refused("native event origins are unavailable or inconsistent"))
 }
 
 async fn inspect_chain(
@@ -113,12 +151,16 @@ async fn inspect_chain(
     context: &RequestContext<RoleServer>,
     artifacts: &ArtifactClient,
     live: &LiveRoutes,
-) -> anyhow::Result<RunTimeline> {
+    hub: &url::Url,
+) -> anyhow::Result<HistoryProof> {
     ensure!(request.trial.is_none(), "Nexus has no paired trial");
     let mut chain = Vec::new();
     let mut selected = None;
     let mut next: Option<(TaskId, ParentRun)> = None;
     let mut seen = BTreeSet::new();
+    let mut admitted_interpretation = None;
+    let mut members = Vec::new();
+    let mut selected_report = None;
     loop {
         ensure!(
             chain.len() <= crate::api::replay::MAX_ROUTE_ANCESTORS,
@@ -127,9 +169,10 @@ async fn inspect_chain(
         let id = next
             .as_ref()
             .map_or(request.report, |(_, parent)| parent.artifact);
-        let report = crate::runs::inspect_history_report(id, artifacts)
+        let read = crate::runs::inspect_history_report_receipt(id, artifacts)
             .await
             .map_err(|_| anyhow::anyhow!("report access unavailable"))?;
+        let report = read.inspection;
         let binding = ReportBinding::read(&report)?;
         ensure!(
             binding.report.artifact == id
@@ -149,12 +192,14 @@ async fn inspect_chain(
             .map_err(|_| anyhow::anyhow!("retained candidate unavailable"))?;
         let Admitted { nexus } = serde_json::from_value(task.request)?;
         ensure!(
-            candidate == Some(id)
-                && nexus.input == binding.input
-                && nexus.fork == binding.fork
-                && nexus.parent_report == binding.parent,
+            candidate == Some(id) && nexus.matches_report(&report.document)?,
             "retained history differs from its Task"
         );
+        nexus.check_interpretation()?;
+        if admitted_interpretation.is_none() {
+            admitted_interpretation = Some(nexus.clone());
+            selected_report = Some(report.clone());
+        }
         next = binding.fork.as_ref().map(|fork| {
             (
                 fork.parent_task,
@@ -173,7 +218,24 @@ async fn inspect_chain(
         )
         .await;
         let projected = projected.map_err(|_| anyhow::anyhow!("native history unavailable"))?;
-        chain.push(VerifiedHistory::new(binding, &projected)?);
+        members.push(HistoryMember {
+            task: binding.task,
+            report: MemberReceipt {
+                artifact: id,
+                sha256: binding.report.sha256.clone(),
+                bytes: read.bytes,
+            },
+            snapshot: MemberReceipt {
+                artifact: projected.timeline.snapshot,
+                sha256: projected.timeline.snapshot_sha256.clone(),
+                bytes: projected.timeline.snapshot_bytes,
+            },
+        });
+        chain.push(VerifiedHistory::new(
+            binding,
+            &projected,
+            nexus.definition_source()?,
+        )?);
         if selected.is_none() {
             selected = Some(projected.timeline);
         }
@@ -183,8 +245,32 @@ async fn inspect_chain(
     }
     let mut selected = selected.context("no verified history")?;
     selected.event_origins = Some(resolve(&chain, &selected.ancestors)?);
+    let admitted = admitted_interpretation.context("missing admitted interpretation")?;
+    admitted
+        .reauthorize_interpretation(hub.clone(), context.client()?)
+        .await?;
     validate_projection(&selected)?;
-    Ok(selected)
+    // Final owner/candidate check for all members after source and history reads.
+    for member in &members {
+        let task = live
+            .authorize_run(member.task, context)
+            .await
+            .map_err(|_| anyhow::anyhow!("Task unavailable"))?;
+        let (candidate, _) = live
+            .terminal_report_candidate(&task, context)
+            .await
+            .map_err(|_| anyhow::anyhow!("retained candidate unavailable"))?;
+        ensure!(
+            candidate == Some(member.report.artifact),
+            "retained candidate changed"
+        );
+    }
+    Ok(HistoryProof {
+        timeline: selected,
+        report: selected_report.context("missing selected report")?,
+        admitted,
+        members,
+    })
 }
 
 /// Child and parent each prove their complete recorded lineage. The exact
@@ -199,6 +285,7 @@ fn shared_prefix(parent: &VerifiedHistory, child: &VerifiedHistory) -> anyhow::R
         child.binding.parent.as_ref() == Some(&parent.binding.report)
             && fork.parent_task == parent.binding.task
             && child.binding.input == parent.binding.input
+            && child.definition_source == parent.definition_source
             && fork.tick < parent.binding.last_tick
             && fork.tick <= child.binding.last_tick,
         "incompatible parent binding"
@@ -219,11 +306,11 @@ fn shared_prefix(parent: &VerifiedHistory, child: &VerifiedHistory) -> anyhow::R
         "native fork boundary differs"
     );
     let parent_deliveries = parent
-        .deliveries
+        .observations
         .iter()
         .filter(|event| prefix.contains(&event.point));
     let child_deliveries = child
-        .deliveries
+        .observations
         .iter()
         .filter(|event| prefix.contains(&event.point));
     let parent_moves = parent
@@ -248,7 +335,7 @@ fn resolve(chain: &[VerifiedHistory], selected: &[String]) -> anyhow::Result<Eve
         "selection is outside the history"
     );
     let mut parent = None;
-    let mut origins = BTreeMap::<String, DeliveryEventOrigin>::new();
+    let mut origins = BTreeMap::<String, ObservationEventOrigin>::new();
     for child in chain.iter().rev() {
         let prefix = match parent {
             Some(parent) => shared_prefix(parent, child)?,
@@ -258,15 +345,15 @@ fn resolve(chain: &[VerifiedHistory], selected: &[String]) -> anyhow::Result<Eve
             }
         };
         let mut current = BTreeMap::new();
-        for event in &child.deliveries {
+        for event in &child.observations {
             let origin = if child.tip[..prefix].contains(&event.point) {
                 origins
                     .remove(&event.point)
                     .context("missing inherited event origin")?
             } else {
-                DeliveryEventOrigin {
+                ObservationEventOrigin {
                     origin_task: child.binding.task,
-                    event_ref: format!("runs/{}/delivery/{}", child.binding.task, event.entity),
+                    event_ref: format!("runs/{}/observation/{}", child.binding.task, event.entity),
                     point: event.point.clone(),
                 }
             };
@@ -279,7 +366,7 @@ fn resolve(chain: &[VerifiedHistory], selected: &[String]) -> anyhow::Result<Eve
         parent = Some(child);
     }
     let events = history
-        .deliveries
+        .observations
         .iter()
         .filter(|event| selected.contains(&event.point))
         .map(|event| {
@@ -289,6 +376,8 @@ fn resolve(chain: &[VerifiedHistory], selected: &[String]) -> anyhow::Result<Eve
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(EventOrigins {
+        meaning: history.binding.input.world.clone(),
+        definition_source: history.definition_source.clone(),
         history_task: history.binding.task,
         sources: chain
             .iter()
@@ -325,9 +414,11 @@ pub(crate) fn resolve_retained_fixture(
             },
             bytes,
         )?;
+        let binding = ReportBinding::read(report)?;
         histories.push(VerifiedHistory::new(
-            ReportBinding::read(report)?,
+            binding.clone(),
             &projected,
+            fixture_definition(&binding.input.world),
         )?);
         if selected.is_none() {
             selected = Some(projected.timeline.ancestors);
@@ -337,6 +428,21 @@ pub(crate) fn resolve_retained_fixture(
         &histories,
         &selected.context("fixture has no selected history")?,
     )
+}
+
+#[cfg(test)]
+fn fixture_definition(meaning: &crate::api::ObservationMeaning) -> crate::api::NativeSourceReceipt {
+    let logical = crate::api::SourceIdentity {
+        repository: "ab".repeat(16).try_into().unwrap(),
+        revision: "cd".repeat(32).try_into().unwrap(),
+        path: "fixture/definition.jsonld".into(),
+    };
+    crate::api::NativeSourceReceipt {
+        logical: logical.clone(),
+        contributor: logical,
+        digest: meaning.definition.clone(),
+        bytes: 128,
+    }
 }
 
 #[cfg(test)]
@@ -356,8 +462,8 @@ mod tests {
         format!("run-{:032x}:{step}", label)
     }
 
-    fn event(entity: &str, tick: u32, point: &str) -> NexusTimelineDelivery {
-        NexusTimelineDelivery {
+    fn event(entity: &str, tick: u32, point: &str) -> NexusTimelineObservation {
+        NexusTimelineObservation {
             entity: entity.into(),
             tick,
             point: point.into(),
@@ -369,17 +475,18 @@ mod tests {
     fn history(
         label: u8,
         tip: Vec<String>,
-        deliveries: Vec<NexusTimelineDelivery>,
+        observations: Vec<NexusTimelineObservation>,
     ) -> VerifiedHistory {
         let report = ParentRun {
             artifact: artifact(label),
             sha256: crate::admission::digest(&[label]),
         };
         let input = serde_json::from_value(json!({
-            "scenario":crate::admission::digest(b"fixture scenario"),"vehicles":[],"setupData":[]
+            "scenario":crate::admission::digest(b"fixture scenario"),"script":veoveo_types::Sha384Digest::from_bytes([1;48]),"world":crate::nexus::world::fixture::meaning(),"vehicles":[],"setupData":[]
         }))
         .unwrap();
         VerifiedHistory {
+            definition_source: fixture_definition(&crate::api::ObservationMeaning::fixture()),
             source: EventOriginSource {
                 task: task(label),
                 report: report.artifact,
@@ -396,7 +503,7 @@ mod tests {
                 last_tick: 12,
             },
             tip,
-            deliveries,
+            observations,
             moves: Vec::new(),
         }
     }
@@ -498,7 +605,7 @@ mod tests {
                 assert!(
                     event
                         .event_ref
-                        .starts_with(&format!("runs/{}/delivery/", event.origin_task))
+                        .starts_with(&format!("runs/{}/observation/", event.origin_task))
                 );
             }
             if label == "R" {
@@ -548,7 +655,7 @@ mod tests {
             },
             {
                 let mut bad = grandchild.clone();
-                bad.deliveries.remove(0);
+                bad.observations.remove(0);
                 bad
             },
             {

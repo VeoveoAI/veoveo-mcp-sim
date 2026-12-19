@@ -104,7 +104,7 @@ fn child_row(task: TaskSnapshot, parent: &ParentRun, active: &LiveRuns) -> Optio
     Some(Child {
         task: task.task_id,
         status: task.status.as_str().to_owned(),
-        tick: current.map(|(tick, _)| tick),
+        tick: current.as_ref().map(|(tick, _)| *tick),
         native_point: current.map(|(_, point)| PointId::from(point.point).to_string()),
         fork_point: fork.as_ref().map(|fork| fork.point.clone()),
         fork_tick: fork.map(|fork| fork.tick),
@@ -133,10 +133,15 @@ mod tests {
             artifact,
             sha256: crate::admission::digest(b"retained parent bytes"),
         };
+        let (_, script) =
+            super::super::script::fixture("fn scenario(){#{} } fn qualifies(d,s,n){false}");
+        let (_, world, _) =
+            super::super::world::fixture::build(&[super::super::world::fixture::rover("fixture")]);
         let request = serde_json::json!({
             "nexus": {
                 "request": {"scenarioUrl": "https://fixture.example/scenario.rhai", "parentReport": artifact},
-                "input": {"scenario": "aa".repeat(32), "vehicles": ["bb".repeat(32)], "setupData": []},
+                "input": {"scenario": "aa".repeat(32),"script":script.digest().unwrap(),"world":world.meaning().unwrap(), "vehicles": ["bb".repeat(32)], "setupData": []},
+                "script":script,"world":world,
                 "parent_report": parent
             }
         });

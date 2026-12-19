@@ -55,7 +55,7 @@ impl PartTransform {
 
 // A transform has seven f32 values and two short JSON keys. Reserve 256
 // bytes per transform, leaving half of the recording budget for roots,
-// headers, routes and deliveries. Admission uses the complete maximum tick span.
+// headers, routes and observations. Admission uses the complete maximum tick span.
 pub(crate) fn recording_fits(max_tick: u32, parts: usize) -> bool {
     let bytes = (u64::from(max_tick) + 1) * parts as u64 * 256;
     bytes <= (super::replay::MAX_RECORDING_BYTES / 2) as u64

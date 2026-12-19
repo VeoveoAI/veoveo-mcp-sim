@@ -249,7 +249,7 @@ mod tests {
             half_extents_m: [size; 3],
             start_xz_m: [0.0; 2],
             destination_xz_m: None,
-            delivered_tick: None,
+            observed_tick: None,
             parts,
         }
     }
@@ -415,7 +415,7 @@ mod tests {
             half_extents_m: [0.25; 3],
             start_xz_m: [0.0, 3.0],
             destination_xz_m: Some([5.0, 3.0]),
-            delivered_tick: Some(551),
+            observed_tick: Some(551),
             parts: &parts,
         }];
         let mut bounds = CourseBounds::new(rotation);

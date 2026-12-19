@@ -15,17 +15,22 @@ const MAX_ELEMENTS: usize = 256;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct VisualSource {
     url: Url,
+    native: Option<crate::api::NativeSourceReceipt>,
 }
 
 pub(crate) type Sources = BTreeMap<String, VisualSource>;
 
 #[derive(Default)]
 pub(super) struct Admission {
-    verified: BTreeMap<Url, (Digest, usize)>,
+    verified: BTreeMap<Url, (Digest, usize, Option<crate::api::NativeSourceReceipt>)>,
     sources: Sources,
+    slots: Vec<super::script::VisualAdmission>,
 }
 
 impl Admission {
+    pub(super) fn slots(&self) -> &[super::script::VisualAdmission] {
+        &self.slots
+    }
     pub(super) fn sources(self) -> Sources {
         self.sources
     }
@@ -34,17 +39,18 @@ impl Admission {
         &mut self,
         reader: &super::fetch::Reader,
         module: &super::fetch::Source,
+        entity: &str,
         assembly: &mut crate::physics_kernel::assembly::GroundAssembly,
     ) -> Result<BTreeMap<String, Digest>> {
         let mut digests = BTreeMap::new();
-        let mut paths = BTreeMap::<&str, Digest>::new();
+        let mut paths = BTreeMap::<&str, (Digest, Option<crate::api::NativeSourceReceipt>)>::new();
         let mut remaining = MAX_PACKAGE_VISUAL_BYTES;
         for (link, visual) in &assembly.visuals {
-            let digest = if let Some(existing) = paths.get(visual.file.as_str()) {
+            let (digest, native) = if let Some(existing) = paths.get(visual.file.as_str()) {
                 existing.clone()
             } else {
                 let url = module.package_file(&visual.file)?;
-                let (digest, size) = if let Some(existing) = self.verified.get(&url) {
+                let (digest, size, native) = if let Some(existing) = self.verified.get(&url) {
                     existing.clone()
                 } else {
                     let source = reader
@@ -53,18 +59,31 @@ impl Admission {
                     validate(&source.bytes)?;
                     let digest = source.digest();
                     let size = source.bytes.len();
-                    self.verified.insert(url, (digest.clone(), size));
+                    let native = reader
+                        .logical_scenario(&source)?
+                        .map(|logical| source.receipt(logical))
+                        .transpose()?;
+                    self.verified
+                        .insert(url, (digest.clone(), size, native.clone()));
                     self.sources
                         .entry(digest.as_str().to_owned())
-                        .or_insert(VisualSource { url: source.url });
-                    (digest, size)
+                        .or_insert(VisualSource {
+                            url: source.url,
+                            native: native.clone(),
+                        });
+                    (digest, size, native)
                 };
                 remaining = remaining
                     .checked_sub(size)
                     .context("vehicle package visuals exceed their size limit")?;
-                paths.insert(&visual.file, digest.clone());
-                digest
+                paths.insert(&visual.file, (digest.clone(), native.clone()));
+                (digest, native)
             };
+            self.slots.push(super::script::VisualAdmission {
+                entity: entity.into(),
+                link: link.clone(),
+                source: native,
+            });
             digests.insert(link.clone(), digest);
         }
         assembly.bind_visuals(&digests)?;
@@ -81,6 +100,12 @@ impl VisualSource {
         let source = reader
             .get_exact(self.url.clone(), MAX_VEHICLE_VISUAL_BYTES)
             .await?;
+        if let Some(native) = &self.native {
+            ensure!(
+                source.receipt(native.logical.clone())? == *native,
+                "vehicle visual contributor changed"
+            );
+        }
         ensure!(
             &source.digest() == digest,
             "vehicle visual changed after admission"
@@ -345,12 +370,103 @@ mod tests {
             "ab".repeat(32)
         );
         let canonical_module = format!("{package}/husky.wasm");
+        let logical_module = format!(
+            "/lore/repositories/{}/files/@{}/linked/husky.wasm",
+            "12".repeat(16),
+            "cd".repeat(32)
+        );
+        let body_location = format!("{package}/visual/body.glb");
+        let wheel_location = format!("{package}/visual/wheel.glb");
+        let alternate_module = format!("{package}/alternate/husky.wasm");
+        let alternate_body = format!("{package}/alternate/visual/body.glb");
+        let alternate_wheel = format!("{package}/alternate/visual/wheel.glb");
+        let alternate_allowed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let alternate_access = alternate_allowed.clone();
         let app = Router::new()
             .route(
-                "/linked/husky.wasm",
+                &alternate_module,
+                get({
+                    let location = alternate_module.clone();
+                    move || {
+                        let location = location.clone();
+                        async move {
+                            (
+                                [
+                                    (header::CONTENT_LOCATION, location),
+                                    (
+                                        header::HeaderName::from_static("lore-revision"),
+                                        "ab".repeat(32),
+                                    ),
+                                ],
+                                "module",
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                &alternate_body,
+                get({
+                    let location = alternate_body.clone();
+                    move || {
+                        let location = location.clone();
+                        let access = alternate_access.clone();
+                        async move {
+                            if !access.load(Ordering::Relaxed) {
+                                return StatusCode::FORBIDDEN.into_response();
+                            }
+                            (
+                                [
+                                    (header::CONTENT_LOCATION, location),
+                                    (
+                                        header::HeaderName::from_static("lore-revision"),
+                                        "ab".repeat(32),
+                                    ),
+                                ],
+                                BODY,
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                &alternate_wheel,
+                get({
+                    let location = alternate_wheel.clone();
+                    move || {
+                        let location = location.clone();
+                        async move {
+                            (
+                                [
+                                    (header::CONTENT_LOCATION, location),
+                                    (
+                                        header::HeaderName::from_static("lore-revision"),
+                                        "ab".repeat(32),
+                                    ),
+                                ],
+                                WHEEL,
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                &logical_module,
                 get(move || {
                     let location = canonical_module.clone();
-                    async move { ([(header::CONTENT_LOCATION, location)], "module") }
+                    async move {
+                        (
+                            [
+                                (header::CONTENT_LOCATION, location),
+                                (
+                                    header::HeaderName::from_static("lore-revision"),
+                                    "cd".repeat(32),
+                                ),
+                            ],
+                            "module",
+                        )
+                    }
                 }),
             )
             .route(
@@ -358,10 +474,21 @@ mod tests {
                 get(move || {
                     let reads = body.clone();
                     let access = body_access.clone();
+                    let location = body_location.clone();
                     async move {
                         reads.fetch_add(1, Ordering::Relaxed);
                         match *access.lock().unwrap() {
-                            BodySource::Available => BODY.into_response(),
+                            BodySource::Available => (
+                                [
+                                    (header::CONTENT_LOCATION, location),
+                                    (
+                                        header::HeaderName::from_static("lore-revision"),
+                                        "ab".repeat(32),
+                                    ),
+                                ],
+                                BODY,
+                            )
+                                .into_response(),
                             BodySource::Forbidden => (
                                 StatusCode::FORBIDDEN,
                                 [(header::CONTENT_LOCATION, "/private/source/body.glb")],
@@ -371,7 +498,17 @@ mod tests {
                             BodySource::Changed => {
                                 let mut bytes = BODY.to_vec();
                                 *bytes.last_mut().unwrap() ^= 0x01;
-                                bytes.into_response()
+                                (
+                                    [
+                                        (header::CONTENT_LOCATION, location),
+                                        (
+                                            header::HeaderName::from_static("lore-revision"),
+                                            "ab".repeat(32),
+                                        ),
+                                    ],
+                                    bytes,
+                                )
+                                    .into_response()
                             }
                         }
                     }
@@ -381,7 +518,19 @@ mod tests {
                 &format!("{package}/visual/wheel.glb"),
                 get(move || {
                     wheel.fetch_add(1, Ordering::Relaxed);
-                    async { WHEEL }
+                    let location = wheel_location.clone();
+                    async move {
+                        (
+                            [
+                                (header::CONTENT_LOCATION, location),
+                                (
+                                    header::HeaderName::from_static("lore-revision"),
+                                    "ab".repeat(32),
+                                ),
+                            ],
+                            WHEEL,
+                        )
+                    }
                 }),
             )
             .layer(middleware::from_fn(
@@ -407,7 +556,8 @@ mod tests {
             reqwest::Client::new(),
             StaticBearer::new("fixture-caller"),
         );
-        let location = hub.join("linked/husky.wasm").unwrap();
+        let location = hub.join(&logical_module).unwrap();
+        let alternate_location = hub.join(&alternate_module).unwrap();
         let reader = crate::nexus::fetch::Reader::new(hub, caller).unwrap();
         let module = reader.get(location, 128).await.unwrap();
         let model: ModelDescriptor =
@@ -417,8 +567,14 @@ mod tests {
         let assemble = || assembly::parse(urdf, model.assembly.as_ref().unwrap()).unwrap();
         let (mut east, mut west, mut browser) = (assemble(), assemble(), assemble());
         let mut admission = Admission::default();
-        let east_digests = admission.bind(&reader, &module, &mut east).await.unwrap();
-        let west_digests = admission.bind(&reader, &module, &mut west).await.unwrap();
+        let east_digests = admission
+            .bind(&reader, &module, "east", &mut east)
+            .await
+            .unwrap();
+        let west_digests = admission
+            .bind(&reader, &module, "west", &mut west)
+            .await
+            .unwrap();
         assert_eq!(east_digests, west_digests);
         assert_eq!(east_digests.len(), 5);
         assert_eq!(body_reads.load(Ordering::Relaxed), 1);
@@ -433,12 +589,70 @@ mod tests {
         browser.bind_visuals(&west_digests).unwrap();
         assert_eq!(browser.description().parts, east.description().parts);
         assert_eq!(browser.description().parts, west.description().parts);
+        let slots = admission.slots();
+        assert_eq!(slots.len(), 10);
+        for (entity, group) in [("east", &slots[..5]), ("west", &slots[5..])] {
+            assert!(group.iter().all(|slot| slot.entity == entity));
+            assert_eq!(
+                group
+                    .iter()
+                    .map(|slot| slot.link.as_str())
+                    .collect::<Vec<_>>(),
+                east_digests.keys().map(String::as_str).collect::<Vec<_>>()
+            );
+            assert!(
+                group.iter().all(|slot| slot
+                    .source
+                    .as_ref()
+                    .is_some_and(
+                        |receipt| receipt.logical == receipt.contributor && receipt.bytes > 0
+                    ))
+            );
+        }
+        for (east, west) in slots[..5].iter().zip(&slots[5..]) {
+            assert_eq!(east.source, west.source);
+        }
+        let alternate = reader.get(alternate_location, 128).await.unwrap();
+        let mut alternate_assembly = assemble();
+        let alternate_digests = admission
+            .bind(&reader, &alternate, "alternate", &mut alternate_assembly)
+            .await
+            .unwrap();
+        assert_eq!(alternate_digests, east_digests);
+        let slots = admission.slots();
+        assert_eq!(slots.len(), 15);
+        for (first, other) in slots[..5].iter().zip(&slots[10..]) {
+            let first = first.source.as_ref().unwrap();
+            let other = other.source.as_ref().unwrap();
+            assert_eq!(first.digest, other.digest);
+            assert_ne!(first.contributor, other.contributor);
+        }
+        let first = slots[0].source.as_ref().unwrap().clone();
+        let other = slots[10].source.as_ref().unwrap().clone();
+        alternate_allowed.store(false, Ordering::Relaxed);
+        assert!(
+            reader
+                .get_lore(&other.logical, &other.logical.path, other.bytes)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            reader
+                .get_lore(&first.logical, &first.logical.path, first.bytes)
+                .await
+                .unwrap()
+                .receipt(first.logical.clone())
+                .unwrap(),
+            first
+        );
+        alternate_allowed.store(true, Ordering::Relaxed);
+
         let sources = admission.sources();
         assert_eq!(sources.len(), 2);
         let chassis_digest = &east_digests["base_link"];
         let chassis = &sources[chassis_digest.as_str()];
         assert_eq!(chassis.read(&reader, chassis_digest).await.unwrap(), BODY);
-        assert_eq!(body_reads.load(Ordering::Relaxed), 2);
+        assert_eq!(body_reads.load(Ordering::Relaxed), 3);
 
         *body_source.lock().unwrap() = BodySource::Forbidden;
         let denied = chassis.read(&reader, chassis_digest).await.unwrap_err();
@@ -446,7 +660,7 @@ mod tests {
             format!("{denied:#}"),
             "simulation input is unavailable or unreadable"
         );
-        assert_eq!(body_reads.load(Ordering::Relaxed), 3);
+        assert_eq!(body_reads.load(Ordering::Relaxed), 4);
         let tire = &east_digests["front_left_wheel_link"];
         assert_eq!(
             sources[tire.as_str()].read(&reader, tire).await.unwrap(),
@@ -456,15 +670,12 @@ mod tests {
 
         *body_source.lock().unwrap() = BodySource::Available;
         assert_eq!(chassis.read(&reader, chassis_digest).await.unwrap(), BODY);
-        assert_eq!(body_reads.load(Ordering::Relaxed), 4);
+        assert_eq!(body_reads.load(Ordering::Relaxed), 5);
 
         *body_source.lock().unwrap() = BodySource::Changed;
         let changed = chassis.read(&reader, chassis_digest).await.unwrap_err();
-        assert_eq!(
-            changed.to_string(),
-            "vehicle visual changed after admission"
-        );
-        assert_eq!(body_reads.load(Ordering::Relaxed), 5);
+        assert_eq!(changed.to_string(), "vehicle visual contributor changed");
+        assert_eq!(body_reads.load(Ordering::Relaxed), 6);
 
         *body_source.lock().unwrap() = BodySource::Available;
         let unknown = crate::admission::digest(b"unadmitted visual");
@@ -474,7 +685,7 @@ mod tests {
             mismatch.to_string(),
             "vehicle visual changed after admission"
         );
-        assert_eq!(body_reads.load(Ordering::Relaxed), 6);
+        assert_eq!(body_reads.load(Ordering::Relaxed), 7);
         endpoint.abort();
     }
 }

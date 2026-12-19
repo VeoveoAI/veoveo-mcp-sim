@@ -298,11 +298,11 @@ pub struct ObservedVehicle {
     pub half_extents_m: [f32; 3],
     pub start_xz_m: [f32; 2],
     pub destination_xz_m: [f32; 2],
-    pub delivered_tick: Option<u32>,
+    pub observed_tick: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<PartLayout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery_link: Option<String>,
+    pub observation_link: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -328,6 +328,8 @@ pub struct RunObservations {
     pub frame: String,
     pub state: ObservationState,
     pub ticks_per_second: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meaning: Option<super::ObservationMeaning>,
     pub geographic_anchor: Option<GeographicAnchor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground: Option<GroundGrid>,
@@ -380,7 +382,7 @@ impl RunObservations {
                     && super::replay::valid_location(vehicle.start_xz_m)
                     && super::replay::valid_location(vehicle.destination_xz_m)
                     && vehicle
-                        .delivered_tick
+                        .observed_tick
                         .is_none_or(|tick| (1..=last).contains(&tick))
             })
             && self.routes.len() <= self.vehicles.len() + 2 * REROUTES_PER_SOURCE
@@ -425,6 +427,7 @@ impl RunObservations {
         }
         let first = next.frames[0].tick;
         if next.last_tick < self.last_tick
+            || next.meaning != self.meaning
             || next.geographic_anchor != self.geographic_anchor
             || next.ground != self.ground
             || !next.same_part_layout(self)
@@ -435,8 +438,8 @@ impl RunObservations {
                 .any(|(next, previous)| {
                     next.half_extents_m != previous.half_extents_m
                         || next.start_xz_m != previous.start_xz_m
-                        || previous.delivered_tick.is_some()
-                            && next.delivered_tick != previous.delivered_tick
+                        || previous.observed_tick.is_some()
+                            && next.observed_tick != previous.observed_tick
                 })
             || self.frames.iter().any(|frame| {
                 frame
@@ -461,7 +464,7 @@ impl RunObservations {
             .sum::<usize>();
         self.vehicles.iter().all(|vehicle| {
             super::assembly::valid_layout(&vehicle.parts)
-                && match &vehicle.delivery_link {
+                && match &vehicle.observation_link {
                     Some(link) => vehicle.parts.iter().any(|part| &part.link == link),
                     None => vehicle.parts.is_empty(),
                 }
@@ -474,11 +477,11 @@ impl RunObservations {
     pub fn same_part_layout(&self, other: &Self) -> bool {
         self.vehicles
             .iter()
-            .map(|vehicle| (&vehicle.entity, &vehicle.parts, &vehicle.delivery_link))
+            .map(|vehicle| (&vehicle.entity, &vehicle.parts, &vehicle.observation_link))
             .eq(other
                 .vehicles
                 .iter()
-                .map(|vehicle| (&vehicle.entity, &vehicle.parts, &vehicle.delivery_link)))
+                .map(|vehicle| (&vehicle.entity, &vehicle.parts, &vehicle.observation_link)))
     }
 
     /// A prior server without route history can describe the newest route only.
@@ -553,11 +556,22 @@ pub struct RerouteVehicle {
     pub destination_xz_m: [f32; 2],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum RouteOrigin {
+    Caller,
+    Script,
+    Native,
+}
+
 #[derive(
     Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, veoveo_hub_sdk::SingleOutput,
 )]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppliedReroute {
+    pub origin: RouteOrigin,
+    pub source_point: String,
+    pub requested_tick: u32,
     pub run: TaskId,
     pub command_id: uuid::Uuid,
     pub entity: String,
@@ -565,8 +579,51 @@ pub struct AppliedReroute {
     pub effective_tick: u32,
 }
 
+impl AppliedReroute {
+    #[cfg(any(feature = "server", test))]
+    pub(crate) fn matches_caller_retry(&self, request: &RerouteVehicle) -> bool {
+        self.origin == RouteOrigin::Caller
+            && self.command_id == request.command_id
+            && self.run == request.run
+            && self.entity == request.entity
+            && self.destination_xz_m == request.destination_xz_m
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn route_retry_matches_origin_and_complete_request() {
+        let request = RerouteVehicle {
+            run: TaskId::new(),
+            command_id: uuid::Uuid::new_v4(),
+            entity: "rover".into(),
+            destination_xz_m: [1., 2.],
+        };
+        let mut receipt = AppliedReroute {
+            origin: RouteOrigin::Caller,
+            source_point: "run-00000000000000000000000000000001:0".into(),
+            requested_tick: 0,
+            run: request.run,
+            command_id: request.command_id,
+            entity: request.entity.clone(),
+            destination_xz_m: request.destination_xz_m,
+            effective_tick: 1,
+        };
+        assert!(receipt.matches_caller_retry(&request));
+        for origin in [RouteOrigin::Script, RouteOrigin::Native] {
+            receipt.origin = origin;
+            assert!(!receipt.matches_caller_retry(&request));
+        }
+        receipt.origin = RouteOrigin::Caller;
+        let mut changed = request.clone();
+        changed.destination_xz_m[0] += 1.;
+        assert!(!receipt.matches_caller_retry(&changed));
+        let mut changed = request;
+        changed.run = TaskId::new();
+        assert!(!receipt.matches_caller_retry(&changed));
+    }
+
     use super::*;
 
     #[test]
@@ -577,6 +634,7 @@ mod tests {
             frame: NEXUS_FRAME.to_owned(),
             state: ObservationState::Waiting,
             ticks_per_second: TICKS_PER_SECOND,
+            meaning: None,
             geographic_anchor: None,
             ground: None,
             vehicles: Vec::new(),
@@ -599,9 +657,9 @@ mod tests {
             half_extents_m: [0.5; 3],
             start_xz_m: [0., 1.],
             destination_xz_m: [5., 1.],
-            delivered_tick: Some(417),
+            observed_tick: Some(417),
             parts: Vec::new(),
-            delivery_link: None,
+            observation_link: None,
         }];
         terminal.first_tick = Some(416);
         terminal.last_tick = Some(417);
@@ -626,7 +684,7 @@ mod tests {
         advancing.state = ObservationState::Advancing;
         advancing.last_tick = Some(416);
         advancing.frames.pop();
-        advancing.vehicles[0].delivered_tick = None;
+        advancing.vehicles[0].observed_tick = None;
         let mut view = advancing.clone();
         let mut mismatch = terminal.clone();
         mismatch.frames[0].poses[0].translation_m[0] = 4.;
@@ -652,7 +710,7 @@ mod tests {
         assert!(view.update_window(stopped));
         assert_eq!(view.last_tick, Some(416));
         assert!(view.update_window(terminal));
-        assert_eq!(view.vehicles[0].delivered_tick, Some(417));
+        assert_eq!(view.vehicles[0].observed_tick, Some(417));
         assert_eq!(view.last_tick, Some(417));
         assert!(!view.update_window(advancing));
     }
@@ -673,6 +731,7 @@ mod tests {
             frame: NEXUS_FRAME.to_owned(),
             state: ObservationState::Advancing,
             ticks_per_second: 60,
+            meaning: None,
             geographic_anchor: None,
             ground: None,
             vehicles: vec![ObservedVehicle {
@@ -680,9 +739,9 @@ mod tests {
                 half_extents_m: [0.5; 3],
                 start_xz_m: [0.0; 2],
                 destination_xz_m: [7.0, 1.0],
-                delivered_tick: None,
+                observed_tick: None,
                 parts: Vec::new(),
-                delivery_link: None,
+                observation_link: None,
             }],
             first_tick: Some(5),
             last_tick: Some(10),

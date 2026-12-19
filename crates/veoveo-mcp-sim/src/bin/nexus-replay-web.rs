@@ -257,7 +257,7 @@ mod browser {
             "next-second" => PlaybackControl::Second(1),
             "first" => PlaybackControl::First,
             "last" => PlaybackControl::Last,
-            "next-delivery" => PlaybackControl::NextDelivery,
+            "next-observation" => PlaybackControl::NextObservation,
             _ => return,
         };
         enqueue(Control::Playback(control));

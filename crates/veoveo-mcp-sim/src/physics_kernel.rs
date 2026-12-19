@@ -117,7 +117,7 @@ pub struct VehicleInput<'a> {
 pub struct Control {
     pub entity: String,
     pub destination_xz_m: [f32; 2],
-    pub delivered_tick: Option<u32>,
+    pub observed_tick: Option<u32>,
 }
 
 pub struct PhysicalWorld {
@@ -406,7 +406,7 @@ impl PhysicalWorld {
                     pose,
                     velocity: Vec3::ZERO,
                     yaw_rate: 0.0,
-                    delivered_tick: None,
+                    observed_tick: None,
                     terrain_supported: None,
                 };
                 if let Some(ground) = &ground {
@@ -438,9 +438,9 @@ impl PhysicalWorld {
                 half_extents_m: vehicle.model.half_extents,
                 start_xz_m: vehicle.rover.start_xz_m,
                 destination_xz_m: vehicle.rover.destination_xz_m,
-                delivered_tick: vehicle.delivered_tick,
+                observed_tick: vehicle.observed_tick,
                 parts: vehicle.parts().to_vec(),
-                delivery_link: vehicle.delivery_link(),
+                observation_link: vehicle.observation_link(),
             })
             .collect()
     }
@@ -456,17 +456,17 @@ impl PhysicalWorld {
                         vehicle.rover.entity == control.entity
                             && control.destination_xz_m.into_iter().all(in_arena)
                             && control
-                                .delivered_tick
+                                .observed_tick
                                 .is_none_or(|tick| tick > 0 && tick <= self.tick)
                             && vehicle
-                                .delivered_tick
-                                .is_none_or(|tick| control.delivered_tick == Some(tick))
+                                .observed_tick
+                                .is_none_or(|tick| control.observed_tick == Some(tick))
                     }),
             "the physics controls differ from the admitted world"
         );
         for (vehicle, control) in self.vehicles.iter_mut().zip(controls) {
             vehicle.rover.destination_xz_m = control.destination_xz_m;
-            vehicle.delivered_tick = control.delivered_tick;
+            vehicle.observed_tick = control.observed_tick;
         }
         Ok(())
     }
@@ -484,7 +484,7 @@ impl PhysicalWorld {
             .context("Nexus lost the rigid scene")?;
         for vehicle in &mut self.vehicles {
             if let Some(assembly) = &vehicle.assembly {
-                let targets = if vehicle.delivered_tick.is_some() {
+                let targets = if vehicle.observed_tick.is_some() {
                     vec![0.0; assembly.motor_slots.len()]
                 } else {
                     let motion = vehicle.motion(tick);
@@ -577,7 +577,7 @@ pub(crate) struct Vehicle {
     pub(crate) pose: Pose,
     pub(crate) velocity: Vec3,
     pub(crate) yaw_rate: f32,
-    pub(crate) delivered_tick: Option<u32>,
+    pub(crate) observed_tick: Option<u32>,
     terrain_supported: Option<bool>,
 }
 
@@ -588,13 +588,13 @@ impl Vehicle {
             .map_or(&[], |assembly| &assembly.layout)
     }
 
-    pub(crate) fn delivery_link(&self) -> Option<String> {
+    pub(crate) fn observation_link(&self) -> Option<String> {
         self.model
             .assembly_bindings()
-            .map(|bindings| bindings.delivery_link.clone())
+            .map(|bindings| bindings.observation_link.clone())
     }
 
-    pub(crate) fn delivery_observation(&self) -> PoseObservation {
+    pub(crate) fn observation_pose(&self) -> PoseObservation {
         self.assembly.as_ref().map_or_else(
             || observe(self),
             |assembly| PoseObservation {
@@ -646,7 +646,7 @@ impl Vehicle {
     }
 
     fn effort(&mut self, tick: u32) -> Result<(Vec3, Vec3)> {
-        if self.delivered_tick.is_some() || !self.grounded() {
+        if self.observed_tick.is_some() || !self.grounded() {
             return Ok((Vec3::ZERO, Vec3::ZERO));
         }
         let motion = self.motion(tick);

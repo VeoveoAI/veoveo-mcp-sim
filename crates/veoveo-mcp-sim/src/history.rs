@@ -32,7 +32,7 @@ pub(crate) async fn inspect(
     let artifacts = ArtifactClient::new(context.client()?, reqwest::Client::new());
     if request.include_event_origins {
         let live = live.ok_or_else(|| refused("native event origins are unavailable"))?;
-        let history = nexus::origins::inspect(request, &context, &artifacts, live).await?;
+        let history = nexus::origins::inspect(request, &context, &artifacts, live, hub).await?;
         return Ok(with_timeline_uri(history, hub, None));
     }
     let mut report = crate::runs::inspect(
@@ -327,6 +327,15 @@ pub(crate) async fn snapshot_bytes(
     expected: &Digest,
     artifacts: &ArtifactClient,
 ) -> Result<Vec<u8>, ToolError> {
+    snapshot_bytes_for(snapshot, expected, artifacts, None).await
+}
+
+async fn snapshot_bytes_for(
+    snapshot: ArtifactId,
+    expected: &Digest,
+    artifacts: &ArtifactClient,
+    producer: Option<veoveo_types::TaskId>,
+) -> Result<Vec<u8>, ToolError> {
     let bytes = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let downloaded = artifacts.download(snapshot).await.map_err(|error| {
             log_history_failure("snapshot_download", snapshot_failure(&error), None);
@@ -335,11 +344,23 @@ pub(crate) async fn snapshot_bytes(
         if downloaded.artifact.artifact_id != snapshot {
             return Err(refused("semantic snapshot identity differs"));
         }
-        if downloaded
-            .artifact
-            .size
-            .is_none_or(|size| size.bytes() > SNAPSHOT_LIMIT)
-            || downloaded.length.is_some_and(|size| size > SNAPSHOT_LIMIT)
+        let length = downloaded.artifact.size.as_ref().map(|size| size.bytes());
+        if producer.is_some_and(|run| {
+            !length.is_some_and(|length| {
+                crate::runs::matches_run_member(
+                    &downloaded.artifact,
+                    snapshot,
+                    run,
+                    length,
+                    "semantic",
+                    "application/octet-stream",
+                )
+            })
+        }) {
+            return Err(refused("semantic snapshot producer differs"));
+        }
+        if length.is_none_or(|length| length == 0 || length > SNAPSHOT_LIMIT)
+            || downloaded.length.is_some_and(|size| Some(size) != length)
         {
             log_history_failure(
                 "snapshot_metadata",
@@ -364,7 +385,7 @@ pub(crate) async fn snapshot_bytes(
                 log_history_failure("snapshot_body", failure, None);
                 refused("semantic snapshot bytes could not be read")
             })?;
-        if bytes.len() as u64 > SNAPSHOT_LIMIT {
+        if Some(bytes.len() as u64) != length {
             log_history_failure("snapshot_body", HistoryFailure::class("size_limit"), None);
             return Err(refused("semantic snapshot exceeds the inspection limit"));
         }
@@ -671,7 +692,8 @@ fn project_engine(
         recorded_point: axionomy_studio_api::PointId::from(recorded).to_string(),
         ancestors,
         timeline_uri: None,
-        nexus_deliveries: None,
+        nexus_meaning: None,
+        nexus_observations: None,
         nexus_moves: None,
         event_origins: None,
     };

@@ -1,8 +1,10 @@
 //! Project the task's native delivery ledger through Studio without changing its Artifact.
 use super::*;
-use crate::api::{NexusTimelineDelivery, NexusTimelineMove, RunInspection};
+use crate::api::{NexusTimelineMove, NexusTimelineObservation, RunInspection};
 use anyhow::{Context as _, ensure};
-use axionomy::{Quantity, path, paths};
+use axionomy::paths;
+#[cfg(test)]
+use axionomy::{Quantity, path};
 use axionomy_engine::{CandidatesPath, Contents, PackagePath, Version};
 use axionomy_store::{DefinitionPath, RefPath, Target};
 use axionomy_studio_api::PointId;
@@ -12,7 +14,7 @@ use veoveo_types::TaskId;
 
 pub(crate) mod origins;
 
-const MAX_DELIVERIES: usize = 4;
+const MAX_OBSERVATIONS: usize = 4;
 const MAX_MOVES: usize = 32;
 
 /// A native fork point has an exact physical boundary only at tick zero or
@@ -20,14 +22,14 @@ const MAX_MOVES: usize = 32;
 pub(crate) fn receipt_boundary_tick(
     point: &str,
     initial: &str,
-    deliveries: &[NexusTimelineDelivery],
+    observations: &[NexusTimelineObservation],
     moves: &[NexusTimelineMove],
 ) -> anyhow::Result<u32> {
     if point == initial {
         return Ok(0);
     }
     let events = || {
-        deliveries
+        observations
             .iter()
             .map(|fact| (&fact.point, fact.tick))
             .chain(moves.iter().map(|fact| (&fact.point, fact.tick)))
@@ -58,11 +60,10 @@ impl EconomyDescription {
         let prefix = format!("{}/", self.name);
         let sets = &self.candidate_sets;
         ensure!(
-            !sets.is_empty()
-                && sets.len() <= 8
+            sets.len() <= 8
                 && sets.iter().collect::<BTreeSet<_>>().len() == sets.len()
                 && sets.iter().all(|path| path.as_str().starts_with(&prefix)),
-            "select one to eight distinct candidate sets from the opening package"
+            "select up to eight distinct candidate sets from the opening package"
         );
         sets.iter()
             .map(|path| Ok(format!("candidates/{path}").parse()?))
@@ -71,7 +72,7 @@ impl EconomyDescription {
 }
 
 #[derive(Deserialize)]
-struct RecordedDelivery {
+struct RecordedObservation {
     entity: String,
     event: String,
     tick: u32,
@@ -83,7 +84,27 @@ struct RecordedDelivery {
 #[serde(rename_all = "camelCase")]
 struct Mission {
     last_tick: u32,
-    deliveries: Vec<RecordedDelivery>,
+    observations: Vec<RecordedObservation>,
+}
+
+/// Only call after the native projection has checked every observation receipt.
+pub(crate) fn observation_receipt(
+    report: &RunInspection,
+    point: &str,
+    entity: &str,
+    tick: u32,
+) -> anyhow::Result<Value> {
+    let mission: Mission = serde_json::from_value(report.document["physical"]["mission"].clone())?;
+    mission
+        .observations
+        .into_iter()
+        .find(|fact| {
+            fact.entity == entity
+                && fact.tick == tick
+                && PointId::from(fact.point).to_string() == point
+        })
+        .map(|fact| fact.receipt)
+        .context("missing checked native observation receipt")
 }
 
 #[derive(Deserialize)]
@@ -155,7 +176,9 @@ async fn prepare(
     if selected.is_some_and(|point| point.step > MAX_STEPS) {
         return Err(refused("native history exceeds this viewer's step limit"));
     }
-    let bytes = snapshot_bytes(snapshot, &expected, artifacts).await?;
+    let run: TaskId = serde_json::from_value(report.document["taskId"].clone())
+        .map_err(|_| refused("native report task is unavailable"))?;
+    let bytes = snapshot_bytes_for(snapshot, &expected, artifacts, Some(run)).await?;
     Ok(PreparedInspection {
         report,
         snapshot,
@@ -297,10 +320,19 @@ fn project_native(
     let saved = &document["physical"]["mission"];
     let mission: Mission = serde_json::from_value(saved.clone())?;
     ensure!(
-        mission.deliveries.len() <= MAX_DELIVERIES,
+        mission.observations.len() <= MAX_OBSERVATIONS,
         "too many delivery facts"
     );
     let store = Store::from_bytes(bytes)?;
+    let world = crate::nexus::ledger::NativeWorld::read(&store, task)?;
+    let expected_meaning: crate::api::ObservationMeaning =
+        serde_json::from_value(document["inputDigests"]["world"].clone())?;
+    ensure!(
+        world.meaning == expected_meaning
+            && world.exchanges.len() <= MAX_OBSERVATIONS
+            && !world.exchanges.is_empty(),
+        "native event interpretation differs from the report"
+    );
     let engine = Engine::new(store.clone())?;
     let reader = store.read()?;
     let package: PackagePath = format!("runs/{task}").parse()?;
@@ -322,9 +354,9 @@ fn project_native(
     };
 
     let mut refs = vec![head];
-    let mut deliveries = Vec::new();
+    let mut observations = Vec::new();
     let (mut previous_tick, mut previous_step) = (0, 0);
-    for fact in mission.deliveries {
+    for fact in mission.observations {
         let step = fact.point.step;
         ensure!(
             step > previous_step
@@ -332,23 +364,27 @@ fn project_native(
                 && fact.tick >= previous_tick
                 && fact.tick <= mission.last_tick
                 && fact.tick > 0
-                && fact.event == format!("delivery/{}", fact.entity),
-            "invalid observed delivery"
+                && fact.event == format!("observation/{}", fact.entity),
+            "invalid native observation"
         );
-        let account: axionomy::AccountPath = format!("rover/{}", fact.entity).parse()?;
+        let exchange = world
+            .exchanges
+            .get(&fact.entity)
+            .context("native observation has no admitted binding")?;
         let path: RefPath = format!("{package}/{}", fact.event).parse()?;
         ensure!(
             !refs.contains(&path)
                 && fact.point == engine.ancestor(recorded, step)?
                 && reader.reference(&path)? == Some(Target::Step(fact.point)),
-            "delivery ref does not name this run's point"
+            "observation ref does not name this run's point"
         );
         let observation = reader
             .definition(&format!("{path}/observation").parse()?)?
-            .context("missing delivery observation")?;
-        let (tick, _physical_fact): (u32, Value) = serde_json::from_slice(&observation)?;
+            .context("missing native observation")?;
+        let (tick, _physical_fact, measured_exchange): (u32, Value, paths::Exchange) =
+            serde_json::from_slice(&observation)?;
         ensure!(
-            tick == fact.tick,
+            tick == fact.tick && &measured_exchange == exchange,
             "native observation has another physical tick"
         );
 
@@ -357,18 +393,16 @@ fn project_native(
             .context("missing receipt predecessor")?;
         let receipts = reader.replay(&mut state, fact.point.run, step - 1, step)?;
         let [receipt] = receipts.as_slice() else {
-            anyhow::bail!("native point has no single delivery receipt");
+            anyhow::bail!("native point has no single observation receipt");
         };
-        let exchange =
-            paths::Exchange::new(path!("deliver"), Quantity::new(1)).bind(path!("rover"), account);
         ensure!(
-            receipt.exchange() == &exchange && serde_json::to_value(receipt)? == fact.receipt,
-            "native receipt differs from the observed delivery"
+            receipt.exchange() == exchange && serde_json::to_value(receipt)? == fact.receipt,
+            "native receipt differs from the observation"
         );
         previous_tick = fact.tick;
         previous_step = step;
         refs.push(path);
-        deliveries.push(NexusTimelineDelivery {
+        observations.push(NexusTimelineObservation {
             entity: fact.entity,
             tick,
             point: PointId::from(fact.point).to_string(),
@@ -376,10 +410,10 @@ fn project_native(
     }
     ensure!(
         reader
-            .refs(&format!("{package}/delivery/"), MAX_DELIVERIES + 1)?
+            .refs(&format!("{package}/observation/"), MAX_OBSERVATIONS + 1)?
             .len()
-            == deliveries.len(),
-        "native task has an unbound delivery ref"
+            == observations.len(),
+        "native task has an unbound observation ref"
     );
     let move_values = saved.get("nativeMoves").map_or(Ok(&[][..]), |value| {
         value
@@ -391,12 +425,12 @@ fn project_native(
         &engine,
         &reader,
         &package,
-        recorded,
-        mission.last_tick,
+        (recorded, mission.last_tick),
         move_values,
+        &world,
         &mut refs,
     )?;
-    let mut cues = deliveries
+    let mut cues = observations
         .iter()
         .map(|delivery| (&delivery.point, delivery.tick, false))
         .chain(
@@ -410,11 +444,12 @@ fn project_native(
         .collect::<anyhow::Result<Vec<_>>>()?;
     cues.sort_unstable();
     ensure!(
-        cues.windows(2).all(|pair| {
-            pair[0].0 < pair[1].0
-                && pair[0].1 <= pair[1].1
-                && !(pair[0].1 == pair[1].1 && pair[1].2)
-        }),
+        cues.len() == recorded.step as usize
+            && cues.windows(2).all(|pair| {
+                pair[0].0 < pair[1].0
+                    && pair[0].1 <= pair[1].1
+                    && !(pair[0].1 == pair[1].1 && pair[1].2)
+            }),
         "native event order differs from the physics clock"
     );
     drop(reader);
@@ -448,7 +483,8 @@ fn project_native(
         bytes.len(),
         ProjectionExtent::Selected,
     )?;
-    result.nexus_deliveries = Some(deliveries);
+    result.nexus_meaning = Some(world.meaning);
+    result.nexus_observations = Some(observations);
     result.nexus_moves = Some(moves);
     validate_projection(&result)?;
     Ok(ProjectedInspection {
@@ -461,11 +497,12 @@ fn move_points(
     engine: &Engine,
     reader: &axionomy_store::Reader,
     package: &PackagePath,
-    recorded: Point,
-    last_tick: u32,
+    tip: (Point, u32),
     values: &[Value],
+    world: &crate::nexus::ledger::NativeWorld,
     refs: &mut Vec<RefPath>,
 ) -> anyhow::Result<Vec<NexusTimelineMove>> {
+    let (recorded, last_tick) = tip;
     ensure!(values.len() <= MAX_MOVES, "too many retained native moves");
     let mut result = Vec::with_capacity(values.len());
     let mut previous_step = 0;
@@ -503,7 +540,10 @@ fn move_points(
             anyhow::bail!("the native move has no single receipt")
         };
         ensure!(
-            receipt.exchange().rate() != &path!("deliver")
+            !world
+                .exchanges
+                .values()
+                .any(|exchange| exchange.rate() == receipt.exchange().rate())
                 && serde_json::to_value(receipt)? == movement.receipt,
             "a native move changed its receipt"
         );
@@ -533,7 +573,8 @@ mod tests {
     fn retained_history() -> (PreparedInspection, Point, Point) {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("snapshot.redb");
-        let engine = Engine::new(Store::open(&file).unwrap()).unwrap();
+        let store = Store::open(&file).unwrap();
+        let engine = Engine::new(store.clone()).unwrap();
         let economy = paths::EconomyBuilder::new()
             .account(path!("source"), basket([(path!("token"), 1)]).into())
             .account(path!("destination"), basket([]).into())
@@ -546,27 +587,53 @@ mod tests {
             .build()
             .unwrap();
         let root = engine.author(economy).unwrap();
-        let head = engine
-            .apply(
-                root,
-                &[paths::Exchange::new(path!("transfer"), Quantity::new(1))
-                    .bind(path!("from"), path!("source"))
-                    .bind(path!("to"), path!("destination"))],
-            )
-            .unwrap();
+        let exchange = paths::Exchange::new(path!("transfer"), Quantity::new(1))
+            .bind(path!("from"), path!("source"))
+            .bind(path!("to"), path!("destination"));
+        let head = engine.apply(root, std::slice::from_ref(&exchange)).unwrap();
         let task = TaskId::new();
         engine
             .refer(&format!("runs/{task}/head").parse().unwrap(), head)
             .unwrap();
+        engine
+            .refer(
+                &format!("runs/{task}/observation/actor").parse().unwrap(),
+                head,
+            )
+            .unwrap();
+        let world = crate::nexus::ledger::NativeWorld {
+            meaning: crate::nexus::world::fixture::meaning(),
+            exchanges: std::collections::BTreeMap::from([("actor".into(), exchange.clone())]),
+        };
+        crate::nexus::ledger::fixture_world(&store, task, &world).unwrap();
+        let fact: DefinitionPath = format!("runs/{task}/observation/actor/observation")
+            .parse()
+            .unwrap();
+        let bytes = serde_json::to_vec(&(1, json!({"fixture":true}), exchange)).unwrap();
+        store
+            .transact(axionomy_store::Durability::Immediate, move |txn| {
+                txn.define(&fact, Some(&bytes))
+            })
+            .wait()
+            .unwrap();
+        let reader = store.read().unwrap();
+        let mut state = reader.state::<paths::Paths>(root).unwrap().unwrap();
+        let receipt = reader
+            .replay(&mut state, head.run, root.step, head.step)
+            .unwrap()
+            .pop()
+            .unwrap();
+        drop(reader);
         drop(engine);
+        drop(store);
         let bytes = std::fs::read(file).unwrap();
         let snapshot = ArtifactId::new();
         let expected = crate::admission::digest(&bytes);
         let document = json!({
-            "backend": "nexus", "taskId": task,
+            "backend": "nexus", "taskId": task,"inputDigests":{"world":world.meaning},
             "physical": {
                 "semanticSnapshotSha256": expected,
-                "mission": {"point": head, "lastTick": 1, "deliveries": []},
+                "mission": {"point": head, "lastTick": 1, "observations": [{"entity":"actor","event":"observation/actor","tick":1,"point":head,"receipt":receipt}]},
             },
             "outputs": {"semanticSnapshot": {"artifact": snapshot, "sha256": expected}},
         });

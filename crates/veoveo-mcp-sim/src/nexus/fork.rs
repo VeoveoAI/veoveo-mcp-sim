@@ -2,8 +2,8 @@
 use super::{
     InputDigests,
     economy::{AppliedMove, MAX_APPLIED_MOVES},
-    ledger::Delivery,
-    physics::AuthoredReroute,
+    ledger::ObservationEvent,
+    physics::{AuthoredReroute, RouteRefusal},
 };
 use crate::{
     api::{
@@ -28,7 +28,8 @@ pub(super) struct Evidence {
     pub continuation_id: Digest,
     pub recording: Replay,
     pub authored: Vec<AuthoredReroute>,
-    pub deliveries: Vec<Delivery>,
+    pub refused: Vec<RouteRefusal>,
+    pub observations: Vec<ObservationEvent>,
     pub moves: Vec<AppliedMove>,
     pub snapshot: Vec<u8>,
 }
@@ -40,7 +41,9 @@ struct RecordingFacts {
     continuation_id: Digest,
     #[serde(default)]
     authored_reroutes: Vec<AuthoredReroute>,
-    deliveries: Vec<Delivery>,
+    #[serde(default)]
+    refused_reroutes: Vec<RouteRefusal>,
+    observations: Vec<ObservationEvent>,
     #[serde(default)]
     native_moves: Vec<AppliedMove>,
 }
@@ -96,10 +99,10 @@ pub(super) async fn read(
                 && report.document["physical"]["mission"]["lastTick"] == recording.last_tick(),
             "the retained parent inputs or physical clock disagree"
         );
-        let deliveries: Vec<Delivery> =
-            serde_json::from_value(report.document["physical"]["mission"]["deliveries"].clone())?;
+        let observations: Vec<ObservationEvent> =
+            serde_json::from_value(report.document["physical"]["mission"]["observations"].clone())?;
         ensure!(
-            serde_json::to_vec(&deliveries)? == serde_json::to_vec(&facts.deliveries)?,
+            serde_json::to_vec(&observations)? == serde_json::to_vec(&facts.observations)?,
             "the retained parent delivery facts disagree"
         );
         verify_native_moves(&report, &recording, &facts.native_moves)?;
@@ -132,7 +135,8 @@ pub(super) async fn read(
             continuation_id,
             recording,
             authored: facts.authored_reroutes,
-            deliveries,
+            refused: facts.refused_reroutes,
+            observations,
             moves: facts.native_moves,
             snapshot,
         })
@@ -172,10 +176,11 @@ pub(super) fn verify_native_moves(
                             .reroutes
                             .iter()
                             .find(|route| route.command_id == command)
-                    && event
-                        .reroute
-                        .as_ref()
-                        .is_none_or(|route| route.effective_tick == tick)
+                    && event.reroute.as_ref().is_none_or(|route| {
+                        route.effective_tick == tick
+                            && route.origin == event.origin
+                            && route.source_point == event.request.point.to_string()
+                    })
             }),
         "a native move disagrees with its acknowledged physical route"
     );
@@ -207,7 +212,7 @@ fn boundary_tick(projected: &crate::api::RunTimeline, recording: &Replay) -> Res
             .ancestors
             .first()
             .context("the native history has no opening point")?,
-        projected.nexus_deliveries.as_deref().unwrap_or_default(),
+        projected.nexus_observations.as_deref().unwrap_or_default(),
         projected.nexus_moves.as_deref().unwrap_or_default(),
     )?;
     ensure!(

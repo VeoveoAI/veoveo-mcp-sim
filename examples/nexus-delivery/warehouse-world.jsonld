@@ -1,0 +1,72 @@
+[
+  {
+    "@id": "https://veoveo.ai/vocab/WarehouseWorld",
+    "@type": [
+      "http://www.w3.org/2002/07/owl#Ontology"
+    ],
+    "http://www.w3.org/2002/07/owl#imports": [
+      {
+        "@id": "https://veoveo.ai/vocab/PhysicalWorld"
+      }
+    ]
+  },
+  {
+    "@id": "https://veoveo.ai/vocab/Delivery",
+    "@type": [
+      "http://www.w3.org/2002/07/owl#Class"
+    ],
+    "http://www.w3.org/2004/02/skos/core#notation": [
+      {
+        "@value": "Delivery"
+      }
+    ]
+  },
+  {
+    "@id": "https://veoveo.ai/vocab/WarehouseWorld/rover-east",
+    "@type": [
+      "http://www.w3.org/2002/07/owl#NamedIndividual",
+      "https://veoveo.ai/vocab/Vehicle"
+    ],
+    "http://www.w3.org/2004/02/skos/core#notation": [
+      {
+        "@value": "rover-east"
+      }
+    ]
+  },
+  {
+    "@id": "https://veoveo.ai/vocab/WarehouseWorld/rover-west",
+    "@type": [
+      "http://www.w3.org/2002/07/owl#NamedIndividual",
+      "https://veoveo.ai/vocab/Vehicle"
+    ],
+    "http://www.w3.org/2004/02/skos/core#notation": [
+      {
+        "@value": "rover-west"
+      }
+    ]
+  },
+  {
+    "@id": "https://veoveo.ai/vocab/WarehouseWorld/husky",
+    "@type": [
+      "http://www.w3.org/2002/07/owl#NamedIndividual",
+      "https://veoveo.ai/vocab/Vehicle"
+    ],
+    "http://www.w3.org/2004/02/skos/core#notation": [
+      {
+        "@value": "husky"
+      }
+    ]
+  },
+  {
+    "@id": "https://veoveo.ai/vocab/WarehouseWorld/warehouse-cart",
+    "@type": [
+      "http://www.w3.org/2002/07/owl#NamedIndividual",
+      "https://veoveo.ai/vocab/Vehicle"
+    ],
+    "http://www.w3.org/2004/02/skos/core#notation": [
+      {
+        "@value": "warehouse-cart"
+      }
+    ]
+  }
+]

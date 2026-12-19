@@ -1,21 +1,32 @@
 ---
 name: run-delivery
-description: Inspect a caller-readable Rhai scenario, start a Bevy and Nexus delivery Task, and follow or replay its measured run.
+description: Inspect a caller-readable Rhai scenario, start a Bevy and Nexus world Task, and follow or replay its measured run.
 ---
 
 ## Inspect the scenario and packages
 
-Start with the caller-readable HTTP(S) URL of the scenario's Rhai source.
-A native Hub file URL can select a pinned Lore revision and follow its package
-links. The caller also needs access to each linked vehicle publisher.
+Start with a caller-readable scenario URL and its required world. The shared
+physical host measures position, speed and settling. The world declares the
+qualified observation class, its participants, measured predicate, exact
+native exchange and route policy. A warehouse delivery and a station
+inspection can use the same vehicle and simulator. The bound native evidence
+has different meaning.
+
+Use a pinned native Lore scenario URL for relative semantic definitions,
+Rhai imports and the native opening package. A public scenario must name its
+independent exact Lore inputs. Current grants also cover every linked
+contributor. A model's or report's display label cannot establish an event type.
 
 - Read `sim://rhai/scenario` with `resources/read` for the setup bindings and
-  optional callbacks. Define either `on_tick(tick, rovers)` for every measured
-  step or `on_delivery(tick, rovers)` for a step with newly committed deliveries.
-  In either callback, `delivered_this_tick` identifies the rovers whose exchanges
-  just committed. An optional reroute takes effect on the next step if admitted.
-  `sim__validate_scenario_script` accepts `{"script":"…"}` and checks compilation
-  and entry points without reading package URLs or starting a world.
+  profile, required `scenario()` and `qualifies(distance_m, speed_mps, settled_ticks)`
+  entry points, optional callbacks and module bounds. Define either
+  `on_tick(tick, vehicles)` for every measured step or
+  `on_observation(tick, vehicles)` for newly committed observations.
+  `observed_this_tick` identifies vehicles whose exchanges just committed.
+  A returned reroute is subject to the world's command policy.
+  `sim__validate_scenario_script` checks `{"script":"…","modules":[]}` without
+  reading package URLs or evaluating source. Supply exact module pins and
+  source text for validation if the source imports modules.
 - Call `sim__list_scenario_vehicles` with `{"scenarioUrl":"…"}` for the selected
   models and effective properties. Call `sim__inspect_vehicle` with
   `{"modelUrl":"…"}` for a particular module's digest, descriptor, and declared
@@ -75,7 +86,10 @@ With `sim.runs.control`, call `sim__reroute_vehicle` while the caller's run is
 active. Use the `run` UUID and vehicle `entity` from the observation, a new
 UUID as `commandId`, and `destinationXzM` as `[x, z]` in local metres. For a
 retry of the same command, keep its ID and arguments. Record the reply's
-`effectiveTick` as the physics tick that applied the reroute.
+`sourcePoint`, `requestedTick` and `effectiveTick`. A permit-required world
+accepts a caller or script route only through its checked native candidate.
+A refused or superseded request cannot spend a permit. A command ID is
+bound to its origin and complete inputs.
 
 ## Open the retained result
 
@@ -87,7 +101,7 @@ and use its currently authorized `poseRecording` when present. The completed
 Task can also include `result.structuredContent.metadata.poseRecording`.
 
 In the Sim App, open the report from **Recent runs**. Pick a point in the native
-TimelineTree or select **Inspect [vehicle] delivery · tick [tick]**. Read its
+TimelineTree or select the selected observation label and tick. Read its
 native exchange, receipt and account changes. Choose **Replay in 3D** to open
 the browser Bevy viewer at the verified point's measured tick. Use the
 playback controls to hold, seek or play the recorded motion. In Hub, browser
@@ -97,10 +111,8 @@ opens a link to the selected point in the Runs workspace.
 Through MCP, call
 `sim__inspect_timeline` with `{"report":"<report-id>"}` and pass a returned
 native `point` to inspect that exact selection. Use the returned `timelineUri`
-to open the selected receipt in Sim Runs. `nexusDeliveries` maps delivery
-points to measured ticks and `nexusMoves` maps points for recorded actions.
-The initial point maps to tick zero, including on a run with no delivery
-receipt. Some native points have no matching physical tick. Use the
+to open the selected receipt in Sim Runs. `nexusObservations` maps native observation points to measured ticks and `nexusMoves` maps points for recorded actions.
+The initial point maps to tick zero, including on a run with no observation receipt. Some native points have no matching physical tick. Use the
 `reviewUri` from the authorized `sim__inspect_run` result to open web replay
 as the caller. Add `?tick=<verified-tick>` only for a point with a measured
 tick. Omit it to open at the start.
@@ -108,7 +120,7 @@ tick. Omit it to open at the start.
 To answer a delivery count question with a pinned knowledge definition, check
 `server/discover` for `ai.veoveo/ontology` revision 1 and the `metric` role.
 In `tools/list`, find the metric computation with runtime
-`veoveo-sim-delivery-v1`. Follow its `definitionTool` and `evidenceTool`
+`veoveo-sim-delivery-v2`. Follow its `definitionTool` and `evidenceTool`
 names exactly as advertised, including the caller's runner namespace.
 For the base Sim provider these are `sim__resolve_metric` and
 `sim__inspect_timeline`, linked from `sim__compute_metric`.
@@ -120,7 +132,9 @@ computation with the same definition, the authorized report and optional
 native point. The structured receipt contains the exact definition and
 source identities, selected point, native event origins, operation, unit and
 value. Do not substitute a query, infer a count from delivery cues or treat
-missing evidence as zero.
+missing evidence as zero. The selected history must have the qualified
+Delivery class and exact checked world meaning even at step zero. A station
+inspection is incompatible with the delivery metric.
 
 A trusted consumer verifies the receipt using the reviewed delivery attester
 from its own package. It reopens the definition through `definitionTool`
@@ -191,3 +205,19 @@ profile other than `local`. Pausing the displayed tick leaves physics running.
 Parents, children, native snapshots, recordings and source packages are checked
 independently. A readable report alone grants no live control, source, snapshot,
 recording or child access. Share only links appropriate for the current audience.
+
+For a retained run, discover the ontology relationship and actions roles of
+Sim through its current MCP markers. Read the exact run evidence resource
+`sim://runs/{run}/evidence` and its paired description. Follow checked event
+URIs to the originating Task, including inherited observations. The Runs
+App's **Evidence graph** opens the same records. Use `run_relationships`
+with the native subject, direction and optional predicate. Follow cursors
+only while the selection is current. An inaccessible member or Task can
+withhold evidence even when the report itself remains readable.
+
+Use `run_actions` with the exact run status URI, report Artifact ID as revision
+and an optional exact native point. Choices describe currently eligible
+native operations and their argument bindings. Inspect the target schema,
+then request the operation explicitly if appropriate. A continuation will
+admit its actual arguments again. The absence of a choice supplies no
+authorization or physical conclusion.

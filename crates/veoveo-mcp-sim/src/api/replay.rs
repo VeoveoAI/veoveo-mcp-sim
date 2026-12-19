@@ -35,12 +35,12 @@ pub struct ReplayVehicle {
     #[serde(default)]
     pub parts: Vec<PartLayout>,
     #[serde(default)]
-    pub delivery_link: Option<String>,
+    pub observation_link: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ReplayDelivery {
+pub struct ReplayObservation {
     pub entity: String,
     pub event: String,
     pub tick: u32,
@@ -55,11 +55,32 @@ pub struct RouteAncestor {
     pub through_tick: u32,
 }
 
+fn valid_source_point(value: &str) -> bool {
+    let Some((run, step)) = value.split_once(':') else {
+        return false;
+    };
+    run.strip_prefix("run-").is_some_and(|hex| {
+        hex.len() == 32
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }) && step
+        .parse::<u32>()
+        .is_ok_and(|number| number.to_string() == step)
+}
+
 pub(crate) fn route_run(ancestors: &[RouteAncestor], current: TaskId, tick: u32) -> TaskId {
     ancestors
         .iter()
         .find(|ancestor| tick <= ancestor.through_tick)
         .map_or(current, |ancestor| ancestor.run)
+}
+
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
+struct ReplayInputs {
+    world: super::ObservationMeaning,
+    #[serde(flatten)]
+    remaining: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -69,12 +90,14 @@ pub struct Replay {
     frame: String,
     pub invocation: TaskId,
     pub execution: Option<RunExecution>,
+    pub continuation_id: Option<super::Digest>,
+    input_digests: ReplayInputs,
     pub ticks_per_second: u32,
     pub geographic_anchor: Option<GeographicAnchor>,
     #[serde(default)]
     pub ground: Option<GroundGrid>,
     pub vehicles: Vec<ReplayVehicle>,
-    pub deliveries: Vec<ReplayDelivery>,
+    pub observations: Vec<ReplayObservation>,
     pub reroutes: Vec<AppliedReroute>,
     #[serde(default)]
     pub route_ancestors: Vec<RouteAncestor>,
@@ -89,6 +112,14 @@ impl Replay {
         let recording: Self = serde_json::from_slice(bytes)?;
         recording.validate()?;
         Ok(recording)
+    }
+
+    pub fn meaning(&self) -> &super::ObservationMeaning {
+        &self.input_digests.world
+    }
+    #[cfg(feature = "server")]
+    pub(crate) fn matches_input(&self, expected: &serde_json::Value) -> bool {
+        serde_json::to_value(&self.input_digests).is_ok_and(|actual| &actual == expected)
     }
 
     pub fn frame(&self, tick: u32) -> &ObservationFrame {
@@ -137,10 +168,10 @@ impl Replay {
                 || !valid_location(vehicle.destination_xz_m)
                 || !valid_layout(&vehicle.parts)
                 || if vehicle.parts.is_empty() {
-                    vehicle.delivery_link.is_some()
+                    vehicle.observation_link.is_some()
                 } else {
                     !vehicle
-                        .delivery_link
+                        .observation_link
                         .as_ref()
                         .is_some_and(|link| vehicle.parts.iter().any(|part| &part.link == link))
                 }
@@ -170,12 +201,12 @@ impl Replay {
             }
         }
         let mut delivered = BTreeSet::new();
-        for delivery in &self.deliveries {
+        for delivery in &self.observations {
             if !names.contains(delivery.entity.as_str())
                 || !delivered.insert(&delivery.entity)
                 || delivery.tick == 0
                 || delivery.tick > self.last_tick()
-                || delivery.event != format!("delivery/{}", delivery.entity)
+                || delivery.event != format!("observation/{}", delivery.entity)
             {
                 return Err(RecordingError::Contract);
             }
@@ -200,6 +231,8 @@ impl Replay {
                 || !command_ids.insert(change.command_id)
                 || change.effective_tick < previous_tick
                 || change.effective_tick == 0
+                || change.requested_tick.checked_add(1) != Some(change.effective_tick)
+                || !valid_source_point(&change.source_point)
                 || !changed.insert((change.effective_tick, change.entity.as_str()))
                 || change.effective_tick > self.last_tick()
             {
@@ -248,15 +281,15 @@ mod tests {
             "rotationXyzw":[0.0,0.0,0.0,1.0], "velocityMps":[0.0,0.0,0.0]
         }]);
         let mut recording = json!({
-            "format":RECORDING_FORMAT, "frame":NEXUS_FRAME, "invocation":child, "ticksPerSecond":60,
+            "format":RECORDING_FORMAT, "inputDigests":{"world":crate::api::ObservationMeaning::fixture()}, "frame":NEXUS_FRAME, "invocation":child, "ticksPerSecond":60,
             "vehicles":[{"entity":"rover","halfExtentsM":[0.2,0.2,0.2],"startXzM":[0.0,0.0],"destinationXzM":[8.0,0.0]}],
             "frames":(0..=3).map(|tick| json!({"tick":tick,"poses":poses})).collect::<Vec<_>>(),
             "routeAncestors":[{"run":root,"throughTick":1},{"run":parent,"throughTick":2}],
-            "deliveries":[],
+            "observations":[],
             "reroutes":[
-                {"run":root,"commandId":uuid::Uuid::new_v4(),"entity":"rover","destinationXzM":[9.0,0.0],"effectiveTick":1},
-                {"run":parent,"commandId":uuid::Uuid::new_v4(),"entity":"rover","destinationXzM":[10.0,0.0],"effectiveTick":2},
-                {"run":child,"commandId":uuid::Uuid::new_v4(),"entity":"rover","destinationXzM":[11.0,0.0],"effectiveTick":3}
+                {"origin":"caller","run":root,"commandId":uuid::Uuid::new_v4(),"entity":"rover","destinationXzM":[9.0,0.0],"effectiveTick":1,"sourcePoint":"run-00000000000000000000000000000001:0","requestedTick":0},
+                {"origin":"caller","run":parent,"commandId":uuid::Uuid::new_v4(),"entity":"rover","destinationXzM":[10.0,0.0],"effectiveTick":2,"sourcePoint":"run-00000000000000000000000000000001:0","requestedTick":1},
+                {"origin":"caller","run":child,"commandId":uuid::Uuid::new_v4(),"entity":"rover","destinationXzM":[11.0,0.0],"effectiveTick":3,"sourcePoint":"run-00000000000000000000000000000001:0","requestedTick":2}
             ],
         });
         let read = |value: &serde_json::Value| Replay::read(&serde_json::to_vec(value).unwrap());
@@ -283,12 +316,12 @@ mod tests {
             "rotationXyzw": [0.0, 0.0, 0.0, 1.0],
         });
         let mut recording = json!({
-            "format": RECORDING_FORMAT, "frame": NEXUS_FRAME,
+            "format": RECORDING_FORMAT, "inputDigests":{"world":crate::api::ObservationMeaning::fixture()}, "frame": NEXUS_FRAME,
             "invocation": TaskId::new(), "ticksPerSecond": 60,
             "vehicles": [{
                 "entity": "cart", "halfExtentsM": [0.24, 0.12, 0.425],
                 "startXzM": [0.0, 0.0], "destinationXzM": [5.0, 0.0],
-                "deliveryLink": "wheel",
+                "observationLink": "wheel",
                 "parts": [{
                     "link": "wheel",
                     "geometry": {"cylinder": {"radiusM": 0.16, "halfLengthM": 0.04}},
@@ -303,7 +336,7 @@ mod tests {
                 }],
                 "partPoses": [transform],
             }],
-            "deliveries": [], "reroutes": [],
+            "observations": [], "reroutes": [],
         });
         let bytes = serde_json::to_vec(&recording).unwrap();
         let replay = Replay::read(&bytes).unwrap();

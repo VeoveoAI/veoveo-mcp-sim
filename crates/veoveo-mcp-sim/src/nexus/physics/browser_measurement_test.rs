@@ -3,9 +3,7 @@ use super::{AuthoredDisposition, Recording, Start, authored_reroute_id, run_at};
 use crate::{
     admission::digest,
     api::{RunExecution, live::RerouteVehicle, replay::Replay},
-    nexus::{
-        InputDigests, Loaded, Rover, Rules, Scenario, browser, fork, live::LiveRuns, rhai_engine,
-    },
+    nexus::{InputDigests, Loaded, Rover, Scenario, browser, fork, live::LiveRuns, script},
     physics_kernel::{
         measurements::{ClientMessage, Sample, Verifier},
         model,
@@ -41,11 +39,11 @@ use veoveo_types::TaskId;
 
 const FINAL_TICK: u32 = 8;
 const ROVER: &str = "rover";
-const RULE: &str = "fn delivered(distance_m, speed_mps, settled_ticks) { settled_ticks >= 8 }";
+const RULE: &str = "fn qualifies(distance_m, speed_mps, settled_ticks) { settled_ticks >= 8 }";
 const DESCRIPTOR: &[u8] = br#"{
     "abiVersion":2, "name":"Test rover", "version":"1", "description":"Stationary test assembly",
     "controls":[], "observations":[], "assembly":{
-        "deliveryLink":"base", "observations":[],
+        "observationLink":"base", "observations":[],
         "motors":[{"slot":1,"joint":"axle","maxVelocityRadS":4,"maxEffortNm":2}]
     }
 }"#;
@@ -225,7 +223,11 @@ fn admitted(guest: &[u8], rovers: Vec<Rover>, rule: &str, max_ticks: u32) -> (Lo
             )
         })
         .collect();
+    let (rules, script) = script::fixture(&format!("fn scenario() {{ #{{}} }} {rule}"));
+    let (world, _, economics) = super::super::world::fixture::build(&rovers);
     let digests = InputDigests {
+        script: script.digest().unwrap(),
+        world: super::super::world::fixture::meaning(),
         scenario: digest(rule.as_bytes()),
         vehicles: vec![module_sha; rovers.len()],
         setup_data: Vec::new(),
@@ -237,15 +239,15 @@ fn admitted(guest: &[u8], rovers: Vec<Rover>, rule: &str, max_ticks: u32) -> (Lo
         max_ticks,
         geographic_anchor: None,
         ground: None,
-        native_economy: None,
+        world,
     };
     scenario.validate().unwrap();
     let loaded = Loaded {
         scenario,
         rovers: vehicles,
-        rules: Rules::new(&rhai_engine().compile(rule).unwrap()).unwrap(),
+        rules,
         digests,
-        economics: None,
+        economics,
         browser_inputs: modules,
     };
     (loaded, sample)
@@ -342,7 +344,7 @@ async fn exercise(guest: &[u8], case: FinalSample) {
     send_sample(&mut peer, &mut sample, 0).await;
     for tick in 1..=FINAL_TICK {
         let request = read_step(&mut peer, tick, rover().destination_xz_m).await;
-        assert!(request["controls"][0]["deliveredTick"].is_null());
+        assert!(request["controls"][0]["observedTick"].is_null());
     }
     assert_eq!(live.window_ticks(run), Some((0, 0)));
     let (published_tick, native) = live.current_native(run).unwrap();
@@ -386,7 +388,7 @@ async fn exercise(guest: &[u8], case: FinalSample) {
     let head = reader
         .reference(&format!("runs/{run}/head").parse().unwrap())
         .unwrap();
-    let event = format!("runs/{run}/delivery/{ROVER}");
+    let event = format!("runs/{run}/observation/{ROVER}");
     let reference = reader.reference(&event.parse().unwrap()).unwrap();
     let fact = reader
         .definition(&format!("{event}/observation").parse().unwrap())
@@ -422,7 +424,7 @@ async fn exercise(guest: &[u8], case: FinalSample) {
                 .collect::<Vec<_>>(),
             (0..=FINAL_TICK).collect::<Vec<_>>()
         );
-        let [delivery] = recording.deliveries.as_slice() else {
+        let [delivery] = recording.observations.as_slice() else {
             panic!("the valid sample must deliver once");
         };
         assert_eq!(delivery.entity, ROVER);
@@ -473,7 +475,7 @@ async fn browser_window_drains_before_a_waiting_caller_command_and_stops_at_the_
     let initial = rover.destination_xz_m;
     let changed = [4.0, 0.0];
     let last_tick = 15;
-    let rule = format!(r#"{RULE} fn on_delivery(t, r) {{ throw "no delivery expected"; }}"#);
+    let rule = format!(r#"{RULE} fn on_observation(t, r) {{ throw "no delivery expected"; }}"#);
     let (loaded, mut sample) = admitted(&guest, vec![rover], &rule, last_tick);
     let dir = tempfile::tempdir().unwrap();
     let Fixture {
@@ -515,7 +517,7 @@ async fn browser_window_drains_before_a_waiting_caller_command_and_stops_at_the_
     let (recording, _) = worker.await.unwrap().unwrap();
     assert_eq!(recording.frames.last().unwrap().tick, last_tick);
     assert_eq!(recording.reroutes, vec![receipt]);
-    assert!(recording.deliveries.is_empty());
+    assert!(recording.observations.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -586,8 +588,8 @@ async fn browser_fork_reconstructs_an_unchanged_prefix_before_issuing_child_cont
     for (batch, delivered) in [(1..=8, Value::Null), (9..=16, json!(8))] {
         for tick in batch.clone() {
             let request = read_step(&mut peer, tick, rover().destination_xz_m).await;
-            assert_eq!(request["controls"][0]["deliveredTick"], delivered);
-            assert!(request["controls"][1]["deliveredTick"].is_null());
+            assert_eq!(request["controls"][0]["observedTick"], delivered);
+            assert!(request["controls"][1]["observedTick"].is_null());
         }
         for tick in batch {
             send_sample(&mut peer, &mut sample, tick).await;
@@ -596,7 +598,7 @@ async fn browser_fork_reconstructs_an_unchanged_prefix_before_issuing_child_cont
     assert_eq!(receive(&mut peer).await["type"], "retaining");
     let (parent, _) = worker.await.unwrap().unwrap();
     let original = std::fs::read(&parent_path).unwrap();
-    let selected = &parent.deliveries[0];
+    let selected = &parent.observations[0];
     assert_eq!(selected.tick, 8);
     let evidence = fork::Evidence {
         binding: fork::Binding {
@@ -607,8 +609,9 @@ async fn browser_fork_reconstructs_an_unchanged_prefix_before_issuing_child_cont
         point: selected.point,
         continuation_id: parent.continuation_id.clone().unwrap(),
         recording: Replay::read(&serde_json::to_vec(&parent).unwrap()).unwrap(),
+        refused: Vec::new(),
         authored: Vec::new(),
-        deliveries: parent.deliveries.clone(),
+        observations: parent.observations.clone(),
         moves: Vec::new(),
         snapshot: original.clone(),
     };
@@ -623,7 +626,7 @@ async fn browser_fork_reconstructs_an_unchanged_prefix_before_issuing_child_cont
     send_sample(&mut peer, &mut sample, 0).await;
     for tick in 1..=8 {
         let request = read_step(&mut peer, tick, rover().destination_xz_m).await;
-        assert!(request["controls"][0]["deliveredTick"].is_null());
+        assert!(request["controls"][0]["observedTick"].is_null());
     }
     // The live child has no accepted frame until the selected native prefix is verified.
     assert_eq!(live.window_ticks(run), None);
@@ -632,7 +635,7 @@ async fn browser_fork_reconstructs_an_unchanged_prefix_before_issuing_child_cont
     }
     for tick in 9..=16 {
         let request = read_step(&mut peer, tick, rover().destination_xz_m).await;
-        assert_eq!(request["controls"][0]["deliveredTick"], 8);
+        assert_eq!(request["controls"][0]["observedTick"], 8);
     }
     assert_eq!(live.window_ticks(run), Some((8, 8)));
     for tick in 9..=16 {
@@ -641,9 +644,9 @@ async fn browser_fork_reconstructs_an_unchanged_prefix_before_issuing_child_cont
     assert_eq!(receive(&mut peer).await["type"], "retaining");
     let (child, _) = worker.await.unwrap().unwrap();
     assert_eq!(child.frames, parent.frames);
-    assert_eq!(child.deliveries[0].point, selected.point);
-    assert_eq!(child.deliveries[1].tick, parent.deliveries[1].tick);
-    assert_ne!(child.deliveries[1].point, parent.deliveries[1].point);
+    assert_eq!(child.observations[0].point, selected.point);
+    assert_eq!(child.observations[1].tick, parent.observations[1].tick);
+    assert_ne!(child.observations[1].point, parent.observations[1].point);
     assert_eq!(std::fs::read(&parent_path).unwrap(), original);
 
     // These are actual accepted Axionomy receipts from the synthetic measurement
@@ -658,7 +661,7 @@ async fn browser_fork_reconstructs_an_unchanged_prefix_before_issuing_child_cont
             "inputDigests":recording.input_digests,"parentReport":parent,"forkOrigin":fork,
             "physical":{"semanticSnapshotSha256":snapshot_sha256,
                 "mission":{"point":recording.native_head,"lastTick":recording.frames.last().unwrap().tick,
-                    "deliveries":recording.deliveries,"nativeMoves":recording.native_moves}},
+                    "observations":recording.observations,"nativeMoves":recording.native_moves}},
             "outputs":{"semanticSnapshot":{"artifact":ArtifactId::new(),"sha256":snapshot_sha256}}
         });
         RunInspection {
@@ -730,14 +733,14 @@ fn dispatch_course(guest: &[u8], hook: &str, second_settle_ticks: u32) -> (Loade
     let rule = format!(
         r#"{RULE}
         fn {hook}(tick, rovers) {{
-            if rovers[1].delivered_this_tick {{
-                if tick == 8 && !rovers[0].delivered_this_tick {{
+            if rovers[1].observed_this_tick {{
+                if tick == 8 && !rovers[0].observed_this_tick {{
                     throw "the simultaneous delivery is missing";
                 }}
                 #{{entity: "second", destination_xz_m: [0.6, 3.0]}}
-            }} else if rovers[0].delivered_this_tick {{
+            }} else if rovers[0].observed_this_tick {{
                 #{{entity: "second", destination_xz_m: [0.5, 3.0]}}
-            }} else if "{hook}" == "on_delivery" {{
+            }} else if "{hook}" == "on_observation" {{
                 throw "unexpected callback without delivery";
             }}
         }}"#
@@ -766,12 +769,12 @@ async fn read_dispatch_step(
     delivery: Value,
 ) {
     let step = read_step(peer, tick, rover().destination_xz_m).await;
-    assert_eq!(step["controls"][0]["deliveredTick"], delivery);
+    assert_eq!(step["controls"][0]["observedTick"], delivery);
     assert_eq!(step["controls"][1]["entity"], "second");
     let destination: [f32; 2] =
         serde_json::from_value(step["controls"][1]["destinationXzM"].clone()).unwrap();
     assert_eq!(destination, target);
-    assert!(step["controls"][1]["deliveredTick"].is_null());
+    assert!(step["controls"][1]["observedTick"].is_null());
 }
 
 async fn complete_dispatch(
@@ -801,7 +804,7 @@ async fn complete_dispatch(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn browser_delivery_callback_reconstructs_its_prefix_and_rekeys_the_pending_route() {
     let guest = neutral_guest();
-    let course = || dispatch_course(&guest, "on_delivery", 16);
+    let course = || dispatch_course(&guest, "on_observation", 16);
     let dir = tempfile::tempdir().unwrap();
     let parent_path = dir.path().join("parent.redb");
     let (loaded, mut sample) = course();
@@ -821,8 +824,8 @@ async fn browser_delivery_callback_reconstructs_its_prefix_and_rekeys_the_pendin
     }
     complete_dispatch(&mut peer, &mut sample, SCRIPT_TARGET).await;
     let (parent, _) = worker.await.unwrap().unwrap();
-    assert_eq!(parent.deliveries.len(), 2);
-    assert_eq!(parent.deliveries[1].tick, SECOND_DELIVERY);
+    assert_eq!(parent.observations.len(), 2);
+    assert_eq!(parent.observations[1].tick, SECOND_DELIVERY);
     let [applied, terminal] = parent.authored_reroutes.as_slice() else {
         panic!("expected one applied action and one terminal action");
     };
@@ -850,8 +853,8 @@ async fn browser_delivery_callback_reconstructs_its_prefix_and_rekeys_the_pendin
     assert_eq!(receive(&mut peer).await["type"], "retaining");
     let (serial, _) = worker.await.unwrap().unwrap();
     assert_eq!(serial.frames, parent.frames);
-    assert_eq!(serial.deliveries[0].tick, FIRST_DELIVERY);
-    assert_eq!(serial.deliveries[1].tick, SECOND_DELIVERY);
+    assert_eq!(serial.observations[0].tick, FIRST_DELIVERY);
+    assert_eq!(serial.observations[1].tick, SECOND_DELIVERY);
     assert_eq!(serial.reroutes.len(), 1);
     assert_eq!(
         serial.reroutes[0].effective_tick,
@@ -860,7 +863,7 @@ async fn browser_delivery_callback_reconstructs_its_prefix_and_rekeys_the_pendin
     assert_eq!(serial.reroutes[0].destination_xz_m, SCRIPT_TARGET);
 
     let original = std::fs::read(&parent_path).unwrap();
-    let selected = &parent.deliveries[0];
+    let selected = &parent.observations[0];
     assert_eq!(selected.tick, FIRST_DELIVERY);
     let evidence = fork::Evidence {
         binding: fork::Binding {
@@ -871,9 +874,10 @@ async fn browser_delivery_callback_reconstructs_its_prefix_and_rekeys_the_pendin
         point: selected.point,
         continuation_id: parent.continuation_id.clone().unwrap(),
         recording: Replay::read(&serde_json::to_vec(&parent).unwrap()).unwrap(),
+        refused: Vec::new(),
         authored: serde_json::from_value(serde_json::to_value(&parent.authored_reroutes).unwrap())
             .unwrap(),
-        deliveries: parent.deliveries.clone(),
+        observations: parent.observations.clone(),
         moves: Vec::new(),
         snapshot: original.clone(),
     };
@@ -903,9 +907,9 @@ async fn browser_delivery_callback_reconstructs_its_prefix_and_rekeys_the_pendin
     complete_dispatch(&mut peer, &mut sample, SCRIPT_TARGET).await;
     let (child, _) = worker.await.unwrap().unwrap();
     assert_eq!(child.frames, parent.frames);
-    assert_eq!(child.deliveries[0].point, selected.point);
-    assert_eq!(child.deliveries[1].tick, parent.deliveries[1].tick);
-    assert_ne!(child.deliveries[1].point, parent.deliveries[1].point);
+    assert_eq!(child.observations[0].point, selected.point);
+    assert_eq!(child.observations[1].tick, parent.observations[1].tick);
+    assert_ne!(child.observations[1].point, parent.observations[1].point);
     assert_eq!(child.reroutes.len(), 1);
     let action = &child.authored_reroutes[0];
     assert_eq!(action.run, run);
@@ -918,7 +922,7 @@ async fn browser_delivery_callback_reconstructs_its_prefix_and_rekeys_the_pendin
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn caller_waiting_at_the_delivery_barrier_supersedes_the_delivery_callback() {
-    let (loaded, mut sample) = dispatch_course(&neutral_guest(), "on_delivery", 16);
+    let (loaded, mut sample) = dispatch_course(&neutral_guest(), "on_observation", 16);
     let dir = tempfile::tempdir().unwrap();
     let Fixture {
         run,
@@ -948,8 +952,8 @@ async fn caller_waiting_at_the_delivery_barrier_supersedes_the_delivery_callback
     let (recording, _) = worker.await.unwrap().unwrap();
     assert_eq!(recording.reroutes, vec![receipt]);
     assert_eq!(recording.reroutes[0].effective_tick, FIRST_DELIVERY + 1);
-    assert_eq!(recording.deliveries[0].tick, FIRST_DELIVERY);
-    assert_eq!(recording.deliveries[1].tick, SECOND_DELIVERY);
+    assert_eq!(recording.observations[0].tick, FIRST_DELIVERY);
+    assert_eq!(recording.observations[1].tick, SECOND_DELIVERY);
     assert_eq!(recording.authored_reroutes[0].source_tick, FIRST_DELIVERY);
     assert_eq!(
         recording.authored_reroutes[0].disposition,
@@ -959,7 +963,7 @@ async fn caller_waiting_at_the_delivery_barrier_supersedes_the_delivery_callback
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn simultaneous_terminal_deliveries_produce_one_callback_action_after_both_receipts() {
-    let (loaded, mut sample) = dispatch_course(&neutral_guest(), "on_delivery", FIRST_DELIVERY);
+    let (loaded, mut sample) = dispatch_course(&neutral_guest(), "on_observation", FIRST_DELIVERY);
     let dir = tempfile::tempdir().unwrap();
     let Fixture {
         mut peer, worker, ..
@@ -974,18 +978,224 @@ async fn simultaneous_terminal_deliveries_produce_one_callback_action_after_both
     assert_eq!(receive(&mut peer).await["type"], "retaining");
     let (recording, _) = worker.await.unwrap().unwrap();
     assert_eq!(recording.mission_outcome, "completed");
-    assert_eq!(recording.deliveries.len(), 2);
+    assert_eq!(recording.observations.len(), 2);
     assert!(
         recording
-            .deliveries
+            .observations
             .iter()
             .all(|delivery| delivery.tick == FIRST_DELIVERY)
     );
     assert!(recording.reroutes.is_empty());
     let [terminal] = recording.authored_reroutes.as_slice() else {
-        panic!("expected one callback action for both deliveries");
+        panic!("expected one callback action for both observations");
     };
     assert_eq!(terminal.disposition, AuthoredDisposition::RunFinished);
     assert_eq!(terminal.source_tick, FIRST_DELIVERY);
     assert_eq!(terminal.destination_xz_m, [0.6, 3.0]);
+}
+
+// Controlled in-process browser measurements, real fixed-step host and
+// native permit law. Both route origins request identical coordinates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn permit_routes_from_caller_and_script_share_one_native_exchange() {
+    use crate::nexus::{economy, world};
+    use axionomy::{Quantity, path};
+
+    for caller_wins in [true, false] {
+        let rule = format!(
+            r#"{RULE}
+            fn on_tick(tick, rovers) {{
+                if tick == 8 || tick == 14 {{
+                    #{{entity:"second", destination_xz_m:[0.5,3.0]}}
+                }} else if tick == 16 {{
+                    #{{entity:"second", destination_xz_m:[0.6,3.0]}}
+                }}
+            }}"#
+        );
+        let (mut loaded, mut sample) = admitted(
+            &neutral_guest(),
+            vec![
+                rover(),
+                Rover {
+                    entity: "second".into(),
+                    start_xz_m: [0.0, 3.0],
+                    destination_xz_m: [0.4, 3.0],
+                    settle_ticks: 16,
+                    ..rover()
+                },
+            ],
+            &rule,
+            30,
+        );
+        let (world, admission, law) = world::fixture::build_with_route(
+            &loaded.scenario.vehicles,
+            Some(economy::RouteEffect {
+                entity: "second".into(),
+                destination_xz_m: SCRIPT_TARGET,
+            }),
+        );
+        loaded.scenario.world = world;
+        loaded.digests.world = admission.meaning().unwrap();
+        loaded.economics = law;
+        let directory = tempfile::tempdir().unwrap();
+        let snapshot = directory.path().join("permit.redb");
+        let Fixture {
+            run,
+            live,
+            mut peer,
+            worker,
+        } = Fixture::start(&snapshot, loaded, None).await;
+        let request = RerouteVehicle {
+            run,
+            command_id: if caller_wins {
+                uuid::Uuid::from_u128(1)
+            } else {
+                authored_reroute_id(run, FIRST_DELIVERY)
+            },
+            entity: "second".into(),
+            destination_xz_m: SCRIPT_TARGET,
+        };
+        send_sample(&mut peer, &mut sample, 0).await;
+        for tick in 1..FIRST_DELIVERY {
+            read_dispatch_step(&mut peer, tick, [0.4, 3.0], Value::Null).await;
+            send_sample(&mut peer, &mut sample, tick).await;
+        }
+        read_dispatch_step(&mut peer, FIRST_DELIVERY, [0.4, 3.0], Value::Null).await;
+        let mut first = caller_wins.then(|| Box::pin(live.enqueue(request.clone())));
+        if let Some(first) = &mut first {
+            assert!(
+                first
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+        }
+        send_sample(&mut peer, &mut sample, FIRST_DELIVERY).await;
+        read_dispatch_step(
+            &mut peer,
+            FIRST_DELIVERY + 1,
+            SCRIPT_TARGET,
+            json!(FIRST_DELIVERY),
+        )
+        .await;
+        send_sample(&mut peer, &mut sample, FIRST_DELIVERY + 1).await;
+        let acknowledged = match first {
+            Some(first) => Some(first.await.unwrap()),
+            None => None,
+        };
+        // The accepted command has already been measured and committed. Queue
+        // each retry during the next in-flight measurement, before its tick
+        // boundary, to exercise the actual idempotency and refusal paths.
+        let requests = [
+            request.clone(),
+            RerouteVehicle {
+                destination_xz_m: [0.6, 3.0],
+                ..request.clone()
+            },
+            RerouteVehicle {
+                command_id: uuid::Uuid::from_u128(2),
+                destination_xz_m: [0.6, 3.0],
+                ..request.clone()
+            },
+            RerouteVehicle {
+                command_id: uuid::Uuid::from_u128(3),
+                ..request.clone()
+            },
+        ];
+        for (index, attempt) in requests.into_iter().enumerate() {
+            let tick = FIRST_DELIVERY + 2 + index as u32;
+            read_dispatch_step(&mut peer, tick, SCRIPT_TARGET, json!(FIRST_DELIVERY)).await;
+            let mut queued = std::pin::pin!(live.enqueue(attempt));
+            assert!(
+                queued
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            send_sample(&mut peer, &mut sample, tick).await;
+            let reply = queued.await;
+            if index == 0 && caller_wins {
+                assert_eq!(reply.unwrap(), *acknowledged.as_ref().unwrap());
+            } else {
+                assert!(reply.is_err(), "route request {index} must be refused");
+            }
+        }
+        for tick in FIRST_DELIVERY + 6..=SECOND_DELIVERY {
+            read_dispatch_step(&mut peer, tick, SCRIPT_TARGET, json!(FIRST_DELIVERY)).await;
+            send_sample(&mut peer, &mut sample, tick).await;
+        }
+        assert_eq!(receive(&mut peer).await["type"], "retaining");
+        let (recording, _) = worker.await.unwrap().unwrap();
+        assert_eq!(recording.mission_outcome, "completed");
+        assert_eq!(recording.observations.len(), 2);
+        assert_eq!(recording.reroutes.len(), 1);
+        assert_eq!(recording.native_moves.len(), 1);
+        let route = &recording.reroutes[0];
+        let movement = &recording.native_moves[0];
+        let origin = if caller_wins {
+            economy::RouteOrigin::Caller
+        } else {
+            economy::RouteOrigin::Script
+        };
+        assert_eq!(route.origin, origin);
+        assert_eq!(movement.origin, origin);
+        assert_eq!(movement.request.command_id, request.command_id);
+        assert_eq!(movement.reroute.as_ref(), Some(route));
+        assert_eq!(movement.effective_tick, FIRST_DELIVERY + 1);
+        assert_eq!(movement.receipt.exchange().rate(), &path!("detour"));
+        let [first, exhausted, unmatched] = recording.authored_reroutes.as_slice() else {
+            panic!("the three script proposals must be retained");
+        };
+        assert_eq!(
+            first.disposition,
+            if caller_wins {
+                AuthoredDisposition::Superseded
+            } else {
+                AuthoredDisposition::Applied
+            }
+        );
+        assert_eq!(exhausted.disposition, AuthoredDisposition::Refused);
+        assert_eq!(unmatched.disposition, AuthoredDisposition::Refused);
+        assert!(exhausted.reason.is_some() && unmatched.reason.is_some());
+        // The changed-payload / cross-origin replay never creates an accepted
+        // command. Only the fresh unmatched and exhausted requests add refusals.
+        assert_eq!(recording.refused_reroutes.len(), 2);
+        assert!(
+            recording
+                .refused_reroutes
+                .iter()
+                .any(|refusal| refusal.request.command_id == uuid::Uuid::from_u128(2))
+        );
+        assert!(
+            recording
+                .refused_reroutes
+                .iter()
+                .any(|refusal| refusal.request.command_id == uuid::Uuid::from_u128(3))
+        );
+        let native = axionomy_engine::Engine::new(Store::open(&snapshot).unwrap()).unwrap();
+        let before = native.reach(movement.request.point.point()).unwrap();
+        let after = native.reach(movement.point.point()).unwrap();
+        let final_state = native.reach(recording.native_head).unwrap();
+        let permit = path!("permit");
+        let account = path!("rover/second");
+        assert_eq!(
+            before.state.economy.balance(&account, &permit),
+            Quantity::new(1)
+        );
+        assert_eq!(
+            after.state.economy.balance(&account, &permit),
+            Quantity::new(0)
+        );
+        assert_eq!(
+            final_state.state.economy.balance(&account, &permit),
+            Quantity::new(0)
+        );
+        assert_eq!(
+            final_state
+                .state
+                .economy
+                .balance(&account, &path!("delivered")),
+            Quantity::new(1)
+        );
+    }
 }

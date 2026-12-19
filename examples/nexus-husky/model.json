@@ -6,7 +6,7 @@
   "controls": [],
   "observations": [],
   "assembly": {
-    "deliveryLink": "base_link",
+    "observationLink": "base_link",
     "motors": [
       {
         "slot": 1,

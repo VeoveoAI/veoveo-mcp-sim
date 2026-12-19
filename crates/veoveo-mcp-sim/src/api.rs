@@ -1,5 +1,7 @@
 //! Hosted run contract. Source and execution identities remain distinct.
+pub mod actions;
 pub mod assembly;
+pub mod evidence;
 pub mod ground;
 pub mod live;
 pub mod metric;
@@ -61,6 +63,18 @@ pub struct SourceIdentity {
     pub path: String,
 }
 
+/// Exact caller-authorized logical input and its actual native contributor.
+/// This receipt appears only in private admission or a fresh authorized projection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeSourceReceipt {
+    pub logical: SourceIdentity,
+    pub contributor: SourceIdentity,
+    #[schemars(with = "String")]
+    pub digest: veoveo_types::Sha384Digest,
+    pub bytes: usize,
+}
+
 /// Pinned project and controller arguments for retained inspection and fixtures.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -92,7 +106,7 @@ pub struct RunRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[veoveo_hub_sdk::tool(provider = SimProvider, output = veoveo_hub_sdk::definition::Product<RunCompleted>, name = "run", task = true)]
 pub struct RunCall {
-    /// An ordinary HTTP(S) URL to the Rhai delivery scenario. Omit only to
+    /// An ordinary HTTP(S) URL to the Rhai scenario and its authored world. Omit only to
     /// recover the scenario from your own retained Nexus Task for parentReport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenario_url: Option<String>,
@@ -254,7 +268,9 @@ pub struct NexusRunSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_tick: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub delivery_count: Option<u8>,
+    pub observation_count: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_failure: Option<live::ForkFailure>,
     /// Digest of the scenario bytes in the admitted retained report.
@@ -323,7 +339,7 @@ pub struct InspectTimelineRequest {
     /// Optional native point within the authorized snapshot's actual Timeline tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<String>,
-    /// Verify the selected Nexus delivery events and their originating Tasks.
+    /// Verify the selected world's Nexus observation events and their originating Tasks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_event_origins: bool,
 }
@@ -348,9 +364,12 @@ pub struct RunTimeline {
     /// Authenticated Hub Runs link to the selected native point and its resolved trial.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline_uri: Option<String>,
-    /// Nexus delivery ticks verified against the native snapshot.
+    /// Native observation meaning, including at the empty opening.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nexus_deliveries: Option<Vec<NexusTimelineDelivery>>,
+    pub nexus_meaning: Option<ObservationMeaning>,
+    /// Observation ticks verified against the native snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nexus_observations: Option<Vec<NexusTimelineObservation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nexus_moves: Option<Vec<NexusTimelineMove>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -366,19 +385,48 @@ pub struct NexusTimelineMove {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct NexusTimelineDelivery {
+pub struct NexusTimelineObservation {
     pub entity: String,
     pub tick: u32,
     pub point: String,
+}
+
+/// Public event meaning checked at world admission, including an empty history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObservationMeaning {
+    pub event_type: veoveo_hub_sdk::ontology::VocabularyIri,
+    pub label: String,
+    #[schemars(with = "String")]
+    pub definition: veoveo_types::Sha384Digest,
+    #[schemars(with = "String")]
+    pub interpretation: veoveo_types::Sha384Digest,
+}
+
+#[cfg(test)]
+impl ObservationMeaning {
+    pub(crate) fn fixture() -> Self {
+        Self {
+            event_type: veoveo_hub_sdk::ontology::VocabularyIri::new(
+                "https://veoveo.ai/vocab/Delivery",
+            )
+            .unwrap(),
+            label: "Delivery".into(),
+            definition: veoveo_types::Sha384Digest::from_bytes([1; 48]),
+            interpretation: veoveo_types::Sha384Digest::from_bytes([2; 48]),
+        }
+    }
 }
 
 /// Verified source identities for a selected native history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EventOrigins {
+    pub meaning: ObservationMeaning,
+    pub definition_source: NativeSourceReceipt,
     pub history_task: veoveo_types::TaskId,
     pub sources: Vec<EventOriginSource>,
-    pub events: Vec<DeliveryEventOrigin>,
+    pub events: Vec<ObservationEventOrigin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -393,7 +441,7 @@ pub struct EventOriginSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DeliveryEventOrigin {
+pub struct ObservationEventOrigin {
     pub origin_task: veoveo_types::TaskId,
     pub event_ref: String,
     pub point: String,

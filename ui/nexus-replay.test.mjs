@@ -105,8 +105,8 @@ function observerPage(t, responses) {
         const lastTick = mode === 'retained' ? 417 : 416;
         status = {tick: lastTick, firstTick: 400, lastTick, playing: mode === 'advancing',
           stopped: mode === 'retained', vehicles: [
-            {entity: 'rover', deliveryTick: lastTick === 417 ? 417 : null},
-            {entity: 'early', deliveryTick: 399},
+            {entity: 'rover', observedTick: lastTick === 417 ? 417 : null},
+            {entity: 'early', observedTick: 399},
           ]};
       }
       return mode;
@@ -136,7 +136,7 @@ test('a retained terminal first read waits for Bevy and shows its final delivery
   assert.match(app.element('load-state').textContent, /Starting the Bevy WebGPU viewer/);
   app.draw();
   assert.equal(app.element('tick').value, 'Tick 417 / 417');
-  assert.equal(app.element('deliveries').children[0].textContent, 'rover · tick 417');
+  assert.equal(app.element('observations').children[0].textContent, 'rover · tick 417');
   assert.equal(app.element('load-state').hidden, true);
 });
 
@@ -146,7 +146,7 @@ test('an empty terminal read stops polling without claiming recorded observation
   assert.equal(app.calls(), 1);
   assert.doesNotMatch(app.element('observer-status').textContent, /Showing recorded/);
   assert.match(app.element('load-state').textContent, /No final observation window/);
-  assert.equal(app.element('deliveries').children.length, 0);
+  assert.equal(app.element('observations').children.length, 0);
 });
 
 const observerReport = '00000000-0000-0000-0000-000000000002';
@@ -164,8 +164,8 @@ test('an admitted stopped observer opens the full recording and the exact expire
   assert.equal(app.element('observer-report').href, 'https://hub.example/apps/sim/runs?view=runs&report=' + observerReport);
   assert.equal(app.element('play').hidden, true);
   assert.match(app.element('playback-help').textContent, /Final observation window/);
-  assert.equal(app.element('delivery-window-note').hidden, true);
-  const [early, recent] = app.element('deliveries').children;
+  assert.equal(app.element('observation-window-note').hidden, true);
+  const [early, recent] = app.element('observations').children;
   assert.equal(early.textContent, 'Replay early · tick 399');
   assert.equal(early.disabled, false);
   assert.equal(recent.textContent, 'rover · tick 417');
@@ -196,13 +196,13 @@ for (const [label, state, link] of [
       assert.equal(app.element(id).hidden, true);
       assert.equal(app.element(id).href, undefined);
     }
-    const early = app.element('deliveries').children.find(button => button.textContent === 'early · tick 399');
+    const early = app.element('observations').children.find(button => button.textContent === 'early · tick 399');
     if (state === 'invalid') {
       assert.equal(app.refused(), true);
       assert.equal(early, undefined);
     } else {
       assert.equal(early.disabled, true);
-      assert.equal(app.element('delivery-window-note').hidden, false);
+      assert.equal(app.element('observation-window-note').hidden, false);
       early.click();
     }
     assert.deepEqual(app.visits, []);
@@ -280,16 +280,16 @@ test('an executor delivery either seeks the exact recent sample or opens its ret
   const panel = page.panel(true, false);
   const status = {
     tick: 480, firstTick: 300, lastTick: 480, playing: true, stopped: false,
-    vehicles: [{entity:'rover-east',deliveryTick:351}, {entity:'rover-west',deliveryTick:420}],
+    vehicles: [{entity:'rover-east',observedTick:351}, {entity:'rover-west',observedTick:420}],
   };
   page.render(status);
-  const [east,west] = page.element('deliveries').children;
+  const [east,west] = page.element('observations').children;
   east.click();
   assert.deepEqual(page.playbackCommands, [['seek-exact',351]]);
   assert.match(page.element('playback-help').textContent, /holds or follows live/);
   page.render({...status, firstTick:361});
   assert.equal(east.disabled, true);
-  assert.equal(page.element('delivery-window-note').hidden, false);
+  assert.equal(page.element('observation-window-note').hidden, false);
   east.click();
   assert.deepEqual(page.playbackCommands, [['seek-exact',351]]);
   assert.deepEqual(page.visits, []);
@@ -301,7 +301,7 @@ test('an executor delivery either seeks the exact recent sample or opens its ret
   page.element('play').click();
   assert.deepEqual(page.playbackCommands, [['seek-exact',351]]);
   panel.finishLive(report);
-  assert.equal(page.element('delivery-window-note').hidden, true);
+  assert.equal(page.element('observation-window-note').hidden, true);
   assert.equal(east.textContent, 'Replay rover-east · tick 351');
   assert.equal(east.disabled, false);
   east.click();
@@ -1124,7 +1124,7 @@ async function advancingExecutor(t) {
 }
 
 const stepMessage = tick => ({type: 'step', tick, controls: [
-  {entity: 'rover-east', destinationXzM: [8.25, -1.5], deliveredTick: null},
+  {entity: 'rover-east', destinationXzM: [8.25, -1.5], observedTick: null},
 ]});
 
 test('the browser drains twelve outstanding WebSocket steps through one Wasm call at a time', async t => {

@@ -25,7 +25,7 @@ const timeline = {
   historyFor: () => ({ status: node('p'), element: node('div') }),
   updateNexusTimeline() {},
 };
-const facts = { status: 'completed', lastTick: 551, deliveries: [
+const facts = { status: 'completed', lastTick: 551, observations: [
   { entity: 'rover', tick: 299 }, { entity: 'cart', tick: 551 },
 ] };
 const run = { report, document: { backend: 'nexus', physical: { mission: facts } } };
@@ -121,8 +121,8 @@ test('report without authorized pose recording still displays measured delivery 
   assert.equal(app.nexusRecordingLink(hidden, 'artifact'), null);
   assert.equal(root.children.flatMap(item => item.children).some(item =>
     ['Replay in 3D', 'Replay in Earth', 'Open pose recording'].includes(item.text)), false);
-  const deliveries = root.children.find(item => item.tag === 'ul');
-  assert.deepEqual(deliveries.children.map(item => item.text), ['rover delivered at tick 299', 'cart delivered at tick 551']);
+  const observations = root.children.find(item => item.tag === 'ul');
+  assert.deepEqual(observations.children.map(item => item.text), ['Observation · rover · tick 299', 'Observation · cart · tick 551']);
 });
 
 test('a local or unknown recording keeps Sim and Artifact actions, without an Earth destination', () => {
@@ -189,7 +189,7 @@ test('primary 3D replay uses the current bound App-origin link and actual native
   const point = `run-${'ab'.repeat(16)}:1`, initial = `run-${'ab'.repeat(16)}:0`;
   const visible = { ...run, poseRecording: recording, reviewUri };
   const history = { report, query: 1, nexusSelectedPoint: initial,
-    data: { ancestors: [initial, point], nexusDeliveries: [{ point, tick: 309 }] } };
+    data: { ancestors: [initial, point], nexusObservations: [{ point, tick: 309 }] } };
   let finish, current = visible;
   const app = vm.createContext({ URL, URLSearchParams, ...timeline, activeHistory: history, fullReview: false,
     $: () => root, human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}`,
@@ -226,7 +226,7 @@ test('replay does not open after its selected point changes while the host is re
   const point = `run-${'ab'.repeat(16)}:1`, initial = `run-${'ab'.repeat(16)}:0`;
   const visible = { ...run, poseRecording: recording, recordingGeographic: true, reviewUri: `https://sim.apps.example/review/${report}/3d` };
   const history = { report, query: 1, nexusSelectedPoint: point,
-    data: { ancestors: [initial, point], nexusDeliveries: [{ point, tick: 309 }] } };
+    data: { ancestors: [initial, point], nexusObservations: [{ point, tick: 309 }] } };
   let finishReplace;
   const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, activeHistory: history,
     hostAppLocation: true, fullReview: false, $: () => root, human: text => text, link: node,

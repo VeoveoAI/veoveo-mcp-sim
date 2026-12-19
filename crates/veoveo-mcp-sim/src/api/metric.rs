@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use veoveo_mcp_artifact::contract::ArtifactId;
 
-pub const DELIVERY_RUNTIME: &str = "veoveo-sim-delivery-v1";
+pub const DELIVERY_RUNTIME: &str = "veoveo-sim-delivery-v2";
 
 /// Resolve an exact caller-readable OKF delivery Metric and its computation.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

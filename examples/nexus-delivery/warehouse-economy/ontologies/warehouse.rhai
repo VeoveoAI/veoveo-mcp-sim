@@ -1,5 +1,5 @@
 let warehouse = ontology();
-for name in ["rover/rover-east", "rover/rover-west"] {
+for name in ["rover/rover-east", "rover/rover-west", "rover/husky", "rover/warehouse-cart"] {
     warehouse.declare(account(name));
 }
 for name in ["cargo", "delivered", "route-permit", "scan", "credit"] {

@@ -308,7 +308,7 @@ mod tests {
         let valid = serde_json::from_str::<serde_json::Value>(&encoded).unwrap();
         for (pointer, field) in [
             ("", "executionFailed"),
-            ("/measure", "deliveries"),
+            ("/measure", "observations"),
             ("/measure/roots/0/pose", "velocityMps"),
             ("/measure/links/1", "grounded"),
         ] {

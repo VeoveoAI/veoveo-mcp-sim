@@ -212,6 +212,7 @@ pub async fn executor_open(run: String, input: String) -> Result<String, JsError
             frame: NEXUS_FRAME.to_owned(),
             state: ObservationState::Advancing,
             ticks_per_second: TICKS_PER_SECOND,
+            meaning: None,
             geographic_anchor: None,
             ground,
             vehicles,
@@ -304,7 +305,7 @@ fn update_controls(view: &mut RunObservations, tick: u32, controls: &[Control]) 
             });
             vehicle.destination_xz_m = control.destination_xz_m;
         }
-        vehicle.delivered_tick = control.delivered_tick;
+        vehicle.observed_tick = control.observed_tick;
     }
 }
 

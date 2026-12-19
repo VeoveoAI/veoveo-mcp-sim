@@ -75,7 +75,7 @@ pub struct ModelDescriptor {
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssemblyBindings {
-    pub delivery_link: String,
+    pub observation_link: String,
     pub motors: Vec<MotorBinding>,
     pub observations: Vec<ObservationBinding>,
 }

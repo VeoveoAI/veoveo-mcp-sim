@@ -4,7 +4,7 @@ use crate::{
         Digest, InspectRunRequest, ListRunsRequest, NexusRunRelation, NexusRunSummary,
         RunCandidate, RunExecution, RunInspection, RunListing,
         live::ForkFailure,
-        replay::{MAX_TICK, ReplayDelivery, valid_entity},
+        replay::{MAX_TICK, ReplayObservation, valid_entity},
     },
     relationships::{NexusForkOrigin, ParentRun},
 };
@@ -449,7 +449,7 @@ fn enrich_candidate(report: &mut RunCandidate, inspection: &RunInspection, retai
         })
     });
     if inspection.document["backend"] == "nexus" {
-        report.scenario = "Nexus delivery".to_owned();
+        report.scenario = "Nexus simulation".to_owned();
     }
     report.nexus_summary = retained_nexus_summary(&inspection.document);
     report.outcome = Some(
@@ -501,7 +501,7 @@ fn retained_nexus_summary(document: &Value) -> Option<NexusRunSummary> {
                 })
         })
         .map(|origin| origin.tick);
-    let delivery_count = last_tick.and_then(|last| measured_delivery_count(mission, last));
+    let observation_count = last_tick.and_then(|last| measured_observation_count(mission, last));
     let fork_failure = ForkFailure::from_report(document);
     let scenario_sha256 = Digest::deserialize(&document["inputDigests"]["scenario"]).ok();
     (execution.is_some()
@@ -513,23 +513,27 @@ fn retained_nexus_summary(document: &Value) -> Option<NexusRunSummary> {
         execution,
         fork_tick,
         last_tick,
-        delivery_count,
+        observation_count,
+        event_label: document["inputDigests"]["world"]["label"]
+            .as_str()
+            .filter(|label| !label.is_empty() && label.len() <= 96)
+            .map(str::to_owned),
         fork_failure,
         scenario_sha256,
     })
 }
 
-fn measured_delivery_count(mission: &Value, last_tick: u32) -> Option<u8> {
-    let deliveries = mission["deliveries"].as_array()?;
-    let count = u8::try_from(deliveries.len())
+fn measured_observation_count(mission: &Value, last_tick: u32) -> Option<u8> {
+    let observations = mission["observations"].as_array()?;
+    let count = u8::try_from(observations.len())
         .ok()
         .filter(|count| *count <= 4)?;
     let mut delivered = BTreeSet::new();
-    for delivery in deliveries {
-        let delivery = ReplayDelivery::deserialize(delivery).ok()?;
+    for delivery in observations {
+        let delivery = ReplayObservation::deserialize(delivery).ok()?;
         if !valid_entity(&delivery.entity)
             || !(1..=last_tick).contains(&delivery.tick)
-            || delivery.event != format!("delivery/{}", delivery.entity)
+            || delivery.event != format!("observation/{}", delivery.entity)
             || !delivered.insert(delivery.entity)
         {
             return None;
@@ -578,7 +582,7 @@ fn parent_point_tick(mission: &Value, point: PointId, canonical: &str) -> Option
         // The report need not repeat that root when its recorded head is later.
         return Some(0);
     }
-    mission["deliveries"]
+    mission["observations"]
         .as_array()?
         .iter()
         .find_map(|fact| {
@@ -831,21 +835,29 @@ pub(crate) async fn inspect_report(
     report: veoveo_mcp_artifact::contract::ArtifactId,
     artifacts: &ArtifactClient,
 ) -> Result<RunInspection, ToolError> {
-    read_report(report, artifacts, |_| false).await
+    read_report(report, artifacts, |_| false)
+        .await
+        .map(|read| read.inspection)
 }
 
 pub(crate) async fn inspect_child_report(
     report: ArtifactId,
     artifacts: &ArtifactClient,
 ) -> Result<RunInspection, ToolError> {
-    read_report(report, artifacts, |_| true).await
+    read_report(report, artifacts, |_| true)
+        .await
+        .map(|read| read.inspection)
 }
 
-/// History provenance needs the native parent metadata only for actual forks.
-pub(crate) async fn inspect_history_report(
+pub(crate) struct ReportRead {
+    pub inspection: RunInspection,
+    pub bytes: u64,
+}
+
+pub(crate) async fn inspect_history_report_receipt(
     report: ArtifactId,
     artifacts: &ArtifactClient,
-) -> Result<RunInspection, ToolError> {
+) -> Result<ReportRead, ToolError> {
     read_report(report, artifacts, |document| {
         !document["forkOrigin"].is_null()
     })
@@ -864,7 +876,7 @@ async fn read_report(
     report: ArtifactId,
     artifacts: &ArtifactClient,
     require_parent: impl FnOnce(&Value) -> bool + Send,
-) -> Result<RunInspection, ToolError> {
+) -> Result<ReportRead, ToolError> {
     tokio::time::timeout(Duration::from_secs(30), async {
         let downloaded = artifacts
             .download(report)
@@ -876,14 +888,18 @@ async fn read_report(
         if identified.report != report {
             return Err(rejected("the retained report identity disagrees"));
         }
-        if downloaded
+        let length = downloaded
             .artifact
             .size
             .as_ref()
-            .is_none_or(|size| size.bytes() > REPORT_LIMIT)
-            || downloaded.length.is_some_and(|size| size > REPORT_LIMIT)
+            .map(|size| size.bytes())
+            .filter(|length| *length > 0 && *length <= REPORT_LIMIT)
+            .ok_or_else(|| rejected("report exceeds the inspection limit"))?;
+        if downloaded.artifact.media_type.as_str() != "application/json"
+            || downloaded.artifact.state != ArtifactState::Available
+            || downloaded.length.is_some_and(|size| size != length)
         {
-            return Err(rejected("report exceeds the inspection limit"));
+            return Err(rejected("report member metadata differs"));
         }
         let mut bytes = Vec::new();
         downloaded
@@ -894,8 +910,8 @@ async fn read_report(
             .await
             .inspect_err(|_| report_read_failed("body", ReportReadFailure::class("body_io")))
             .map_err(|_| rejected("report bytes could not be read"))?;
-        if bytes.len() as u64 > REPORT_LIMIT {
-            return Err(rejected("report exceeds the inspection limit"));
+        if bytes.len() as u64 != length {
+            return Err(rejected("report member length differs"));
         }
         let mut document: Value = serde_json::from_slice(&bytes)
             .inspect_err(|_| {
@@ -918,17 +934,20 @@ async fn read_report(
             replay.parent_report = Some(report);
             (Some(replay), None)
         };
-        Ok(RunInspection {
-            review_uri: None,
-            report,
-            name: identified.name,
-            created_at: identified.created_at,
-            sha256: crate::admission::digest(&bytes),
-            document,
-            replay_arguments,
-            pose_recording,
-            recording_geographic: false,
-            task_input_reuse: None,
+        Ok(ReportRead {
+            bytes: length,
+            inspection: RunInspection {
+                review_uri: None,
+                report,
+                name: identified.name,
+                created_at: identified.created_at,
+                sha256: crate::admission::digest(&bytes),
+                document,
+                replay_arguments,
+                pose_recording,
+                recording_geographic: false,
+                task_input_reuse: None,
+            },
         })
     })
     .await
@@ -1049,11 +1068,28 @@ pub(crate) fn matches_recording_member(
     run: veoveo_types::TaskId,
     length: u64,
 ) -> bool {
+    matches_run_member(
+        record,
+        artifact,
+        run,
+        length,
+        "recording",
+        "application/json",
+    )
+}
+pub(crate) fn matches_run_member(
+    record: &ArtifactRecord,
+    artifact: ArtifactId,
+    run: veoveo_types::TaskId,
+    length: u64,
+    product: &str,
+    mime: &str,
+) -> bool {
     let run = run.to_string();
     let metadata = record.metadata.as_object();
     record.artifact_id == artifact
         && record.state == ArtifactState::Available
-        && record.media_type.as_str() == "application/json"
+        && record.media_type.as_str() == mime
         && record
             .size
             .as_ref()
@@ -1069,7 +1105,7 @@ pub(crate) fn matches_recording_member(
             .as_ref()
             .is_none_or(|task| task.as_str() == run)
         && metadata.get("kind").and_then(Value::as_str) == Some("simulation")
-        && metadata.get("product").and_then(Value::as_str) == Some("recording")
+        && metadata.get("product").and_then(Value::as_str) == Some(product)
         && metadata.get("taskId").and_then(Value::as_str) == Some(run.as_str())
 }
 
@@ -1096,7 +1132,8 @@ pub(crate) fn parse_nexus_recording(
     ensure!(
         replay.invocation == veoveo_types::TaskId::parse(task)?
             && report.document["physical"]["mission"]["lastTick"] == replay.last_tick()
-            && report.document["inputDigests"]["ground"] == serde_json::to_value(ground)?,
+            && report.document["inputDigests"]["ground"] == serde_json::to_value(ground)?
+            && report.document["inputDigests"]["world"] == serde_json::to_value(replay.meaning())?,
         "recording differs from the report"
     );
     Ok(replay)
@@ -1615,16 +1652,16 @@ mod tests {
             "backend":"nexus","execution":"browser","parentReport":parent,
             "forkOrigin":{"parentTask":veoveo_types::TaskId::new(),
                 "point":format!("run-{}:1", "10".repeat(16)),"tick":253},
-            "physical":{"mission":{"status":"completed","lastTick":570,"deliveries":[
-                {"entity":"rover-west","event":"delivery/rover-west","tick":253},
-                {"entity":"rover-east","event":"delivery/rover-east","tick":570}
+            "physical":{"mission":{"status":"completed","lastTick":570,"observations":[
+                {"entity":"rover-west","event":"observation/rover-west","tick":253},
+                {"entity":"rover-east","event":"observation/rover-east","tick":570}
             ]}}
         });
         enrich_candidate(&mut candidate, &inspection, false);
         let enriched = serde_json::to_value(&candidate).unwrap();
         assert_eq!(
             enriched["nexusSummary"],
-            json!({"execution":"browser","forkTick":253,"lastTick":570,"deliveryCount":2})
+            json!({"execution":"browser","forkTick":253,"lastTick":570,"observationCount":2})
         );
         assert_eq!(enriched["outcome"], "completed");
         assert_eq!(enriched["detailsUnavailable"], false);
@@ -1724,13 +1761,13 @@ mod tests {
             "backend":"nexus","execution":"background",
             "forkOrigin":{"parentTask":veoveo_types::TaskId::new(),
                 "point":format!("run-{}:0", "10".repeat(16)),"tick":0},
-            "physical":{"mission":{"lastTick":0,"deliveries":[]}}
+            "physical":{"mission":{"lastTick":0,"observations":[]}}
         });
         let summary =
             |document: &Value| serde_json::to_value(retained_nexus_summary(document)).unwrap();
         assert_eq!(
             summary(&document),
-            json!({"execution":"background","forkTick":0,"lastTick":0,"deliveryCount":0})
+            json!({"execution":"background","forkTick":0,"lastTick":0,"observationCount":0})
         );
         document["physical"] = Value::Null;
         assert_eq!(
@@ -1739,12 +1776,12 @@ mod tests {
         );
         document["execution"] = json!("worker");
         document["forkOrigin"]["tick"] = json!(MAX_TICK + 1);
-        document["physical"]["mission"] = json!({"lastTick":MAX_TICK + 1,"deliveries":[]});
+        document["physical"]["mission"] = json!({"lastTick":MAX_TICK + 1,"observations":[]});
         assert!(summary(&document).is_null());
         document["forkOrigin"]["tick"] = json!(6);
-        document["physical"]["mission"] = json!({"lastTick":5,"deliveries":[
-            {"entity":"rover-east","event":"delivery/rover-east","tick":4},
-            {"entity":"rover-east","event":"delivery/rover-east","tick":5}
+        document["physical"]["mission"] = json!({"lastTick":5,"observations":[
+            {"entity":"rover-east","event":"observation/rover-east","tick":4},
+            {"entity":"rover-east","event":"observation/rover-east","tick":5}
         ]});
         assert_eq!(summary(&document), json!({"lastTick":5}));
         document["backend"] = json!("legacy");
@@ -1766,7 +1803,7 @@ mod tests {
         let mut parent = derived_inspection(parent_id, &binding);
         parent.document = json!({
             "backend":"nexus","taskId":task,"inputDigests":inputs,
-            "physical":{"mission":{"lastTick":348,"deliveries":[{"point":point.point(),"tick":309}]}}
+            "physical":{"mission":{"lastTick":348,"observations":[{"point":point.point(),"tick":309}]}}
         });
         let mut native = record();
         native.provenance.derived_from =
@@ -1816,7 +1853,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(rows.len(), 3);
-        assert!(rows.iter().all(|row| row.scenario == "Nexus delivery"));
+        assert!(rows.iter().all(|row| row.scenario == "Nexus simulation"));
         assert_eq!(rows[0].nexus_relation, Some(NexusRunRelation::Rerun));
         assert_eq!(
             serde_json::to_value(&rows[1]).unwrap()["nexusRelation"],

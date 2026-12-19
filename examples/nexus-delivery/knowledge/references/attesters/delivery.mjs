@@ -1,9 +1,10 @@
-// Reviewed independent consumer for the veoveo-sim-delivery-v1 runtime.
+// Reviewed independent consumer for the veoveo-sim-delivery-v2 runtime.
 // Inputs and fresh read results are ordinary parsed MCP structured content.
 // The caller binds both readers to its same authenticated provider. The
 // implementation digest comes from the trusted package, never the receipt.
 
 const hex = (s, length) => typeof s === "string" && s.length === length && /^[0-9a-f]+$/.test(s);
+const sha384 = s => typeof s === "string" && /^sha384:[0-9a-f]{96}$/.test(s);
 const text = s => typeof s === "string" && s.length > 0;
 const uuid = s => typeof s === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s);
 const path = s => text(s) && !/[%?#:\\\x00-\x1f]/.test(s)
@@ -61,7 +62,7 @@ function bindMeasure(definition) {
 function verifyDefinition(expected, definition, implementationSha256) {
     require(keys(definition, ["definition", "runtime", "dataset", "measure", "expression", "unit", "staleAfter", "sources"])
         && equal(expected, definition.definition)
-        && identity(expected) && definition.runtime === "veoveo-sim-delivery-v1"
+        && identity(expected) && definition.runtime === "veoveo-sim-delivery-v2"
         && definition.dataset === "DELIVERY_HISTORY" && definition.unit === "deliveries",
         "definition-binding");
     require(hex(implementationSha256, 64)
@@ -93,9 +94,22 @@ function verifyHistory(receipt, history, binding) {
         && Array.isArray(history.ancestors) && history.ancestors.at(-1) === history.point
         && equal(history.eventOrigins, receipt.eventOrigins), "history-binding");
     const origins = history.eventOrigins;
-    require(keys(origins, ["historyTask", "sources", "events"])
+    require(keys(origins, ["meaning", "definitionSource", "historyTask", "sources", "events"])
         && uuid(origins.historyTask) && Array.isArray(origins.sources)
         && origins.sources.length > 0 && Array.isArray(origins.events), "history-sources");
+    require(keys(origins.meaning,["eventType","label","definition","interpretation"])
+        && origins.meaning.eventType === "https://veoveo.ai/vocab/Delivery"
+        && text(origins.meaning.label) && sha384(origins.meaning.definition)
+        && sha384(origins.meaning.interpretation) && equal(origins.meaning,history.nexusMeaning),"event-class");
+    require(keys(origins.definitionSource,["logical","contributor","digest","bytes"])
+        && identity(origins.definitionSource.logical) && identity(origins.definitionSource.contributor)
+        && Number.isSafeInteger(origins.definitionSource.bytes) && origins.definitionSource.bytes>0
+        && origins.definitionSource.bytes<=256*1024 && origins.definitionSource.digest===origins.meaning.definition,
+        "event-class");
+    require(Array.isArray(history.nexusObservations),"event-identity");
+    const selectedObservations=history.nexusObservations.filter(event=>history.ancestors.includes(event.point));
+    const observedByPoint=new Map(selectedObservations.map(event=>[event.point,event]));
+    require(selectedObservations.length===origins.events.length&&observedByPoint.size===selectedObservations.length,"event-identity");
     const tasks = new Set();
     for (const source of origins.sources) {
         require(keys(source, ["task", "report", "reportSha256", "snapshot", "snapshotSha256"])
@@ -113,13 +127,17 @@ function verifyHistory(receipt, history, binding) {
     for (const event of origins.events) {
         require(keys(event, ["originTask", "eventRef", "point"])
             && tasks.has(event.originTask) && text(event.eventRef)
-            && event.eventRef.startsWith(`runs/${event.originTask}/delivery/`)
-            && text(event.point) && history.ancestors.includes(event.point), "event-identity");
+            && event.eventRef.startsWith(`runs/${event.originTask}/observation/`)
+            && text(event.point) && history.ancestors.includes(event.point)
+            && event.eventRef===`runs/${event.originTask}/observation/${observedByPoint.get(event.point)?.entity}`
+            && observedByPoint.has(event.point), "event-identity");
+        observedByPoint.delete(event.point);
         const id = JSON.stringify([event.originTask, event.eventRef, event.point]);
         require(!all.has(id), "duplicate-event");
         all.add(id);
         if (binding.include(event, origins.historyTask)) events.add(id);
     }
+    require(observedByPoint.size===0,"event-identity");
     return events.size;
 }
 
@@ -168,7 +186,7 @@ export async function attestDelivery(input) {
         const reasons = ["request-binding", "definition-changed", "definition-binding",
             "definition-sources", "definition-path", "attester-binding", "unsupported-expression",
             "inconsistent-measure", "operation-binding", "history-binding", "history-sources",
-            "history-selection", "event-identity", "duplicate-event", "value-mismatch", "stale-definition"];
+            "history-selection", "event-class", "event-identity", "duplicate-event", "value-mismatch", "stale-definition"];
         return {ok: false, reason: reasons.includes(error?.message) ? error.message : "invalid-evidence"};
     }
 }

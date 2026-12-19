@@ -16,7 +16,7 @@ semantic model and standalone mapping schemas from that Ossie revision together.
 
 The selected report, original Task and verified native point establish which
 history is being interpreted. Sim's ledger binds an event named
-`delivery/{entity}` under `runs/{task}/` to its observation and receipt point.
+`observation/{entity}` under `runs/{task}/` to its observation and receipt point.
 A fork establishes the inherited references under the child's Task but
 preserves the verified native point and observation. See the
 [native history contract](https://github.com/VeoveoAI/veoveo-mcp-sim/blob/3e8b21be77889db92618907eed19679effd23aef/crates/veoveo-mcp-sim/DESIGN.md#native-history-and-outputs)
@@ -61,7 +61,7 @@ invocation evidence.
 ## Reading a history
 
 1. Call `sim__inspect_timeline` with the retained report, the optional native
-   point and `includeEventOrigins` set to `true`. Read the returned
+   point and `includeEventOrigins` set to `true`. Require the checked `eventOrigins.meaning.eventType` to be the Delivery class, even for an empty selected history. Check `definitionSource` and its exact logical and contributing revision, positive length and SHA-384 against the declared meaning. Read the returned
    `eventOrigins` together with the selected Timeline point. Keep the report
    and snapshot identities and digests with the result.
 2. Bind the following values within one installation and provider. Each

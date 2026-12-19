@@ -68,10 +68,11 @@ struct Window {
     compatibility_id: Option<crate::api::Digest>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct NativeObservation {
     pub point: Point,
     pub moves: bool,
+    pub meaning: crate::api::ObservationMeaning,
 }
 
 impl Window {
@@ -83,7 +84,7 @@ impl Window {
     }
 }
 
-pub(super) type Reply = oneshot::Sender<Result<AppliedReroute, &'static str>>;
+pub(super) type Reply = oneshot::Sender<Result<AppliedReroute, String>>;
 pub(super) struct Command {
     pub request: RerouteVehicle,
     pub reply: Reply,
@@ -230,6 +231,7 @@ impl LiveRuns {
                 ObservationState::Waiting
             },
             ticks_per_second: TICKS_PER_SECOND,
+            meaning: None,
             geographic_anchor: None,
             ground: None,
             vehicles: Vec::new(),
@@ -244,6 +246,7 @@ impl LiveRuns {
                 view.state = ObservationState::Advancing;
                 view.first_tick = current.frames.front().map(|frame| frame.tick);
                 view.last_tick = Some(latest.tick);
+                view.meaning = current.native.as_ref().map(|native| native.meaning.clone());
                 view.geographic_anchor = current.anchor.clone();
                 view.ground = current.ground.clone();
                 view.vehicles = current.vehicles.clone();
@@ -272,7 +275,7 @@ impl LiveRuns {
     pub(crate) fn current_native(&self, run: TaskId) -> Option<(u32, NativeObservation)> {
         let active = self.active(run)?;
         let window = active.window.lock().expect("live observation window");
-        Some((window.frames.back()?.tick, window.native?))
+        Some((window.frames.back()?.tick, window.native.clone()?))
     }
 
     pub(crate) fn geographic(&self, run: TaskId) -> bool {
@@ -407,6 +410,12 @@ impl Drop for RunLease {
         self.commands.close();
         self.runs.changed(self.run);
     }
+}
+
+pub(super) struct RetainedRecording {
+    pub report: crate::api::RunInspection,
+    pub admitted: super::AdmittedNexus,
+    verified: VerifiedRecording,
 }
 
 #[derive(Clone)]
@@ -566,27 +575,73 @@ impl LiveRoutes {
         Ok((None, false))
     }
 
+    /// The current retained run binding and recording. All readers share the
+    /// ordinary terminal candidate (including retry) and producer checks.
+    pub(super) async fn retained_recording(
+        &self,
+        task: TaskSnapshot,
+        expected: Option<ArtifactId>,
+        hub: &url::Url,
+        http: reqwest::Client,
+        context: &RequestContext<RoleServer>,
+    ) -> Option<RetainedRecording> {
+        let run = task.task_id;
+        let (candidate, _) = self.terminal_report_candidate(&task, context).await.ok()?;
+        let candidate = candidate?;
+        if expected.is_some_and(|expected| expected != candidate) {
+            return None;
+        }
+        let admitted: super::Admitted = serde_json::from_value(task.request).ok()?;
+        admitted.nexus.check_interpretation().ok()?;
+        let client = context.client().ok()?;
+        let artifacts = ArtifactClient::new(client.clone(), http);
+        let report = readable_report(candidate, run, &artifacts).await?;
+        if !admitted.nexus.matches_report(&report.document).ok()? {
+            return None;
+        }
+        let bytes = crate::runs::read_nexus_recording(&report, &artifacts)
+            .await
+            .ok()?;
+        let continuation: Option<crate::api::Digest> =
+            serde_json::from_value(report.document["executables"]["nexusContinuation"].clone())
+                .ok()?;
+        let (report, verified) = tokio::task::spawn_blocking(move || {
+            let verified = verified_recording(run, &report, &bytes)?;
+            Some((report, verified))
+        })
+        .await
+        .ok()
+        .flatten()?;
+        if !admitted.nexus.matches_models(&verified.replay)
+            || verified.replay.execution != Some(admitted.nexus.request.execution)
+            || verified.replay.continuation_id != continuation
+        {
+            return None;
+        }
+        admitted
+            .nexus
+            .reauthorize_interpretation(hub.clone(), client)
+            .await
+            .ok()?;
+        Some(RetainedRecording {
+            report,
+            verified,
+            admitted: admitted.nexus,
+        })
+    }
+
     pub(crate) async fn read_description(
         &self,
         run: TaskId,
+        hub: &url::Url,
         http: reqwest::Client,
         context: &RequestContext<RoleServer>,
     ) -> Result<OntologyDescription, ErrorData> {
         let task = self.authorize_run(run, context).await?;
-        let (candidate, _) = self.terminal_report_candidate(&task, context).await?;
-        let evidence = async {
-            let candidate = candidate?;
-            let artifacts = ArtifactClient::new(context.client().ok()?, http);
-            let report = readable_report(candidate, run, &artifacts).await?;
-            let bytes = crate::runs::read_nexus_recording(&report, &artifacts)
-                .await
-                .ok()?;
-            tokio::task::spawn_blocking(move || verified_recording(run, &report, &bytes))
-                .await
-                .ok()
-                .flatten()
-        }
-        .await;
+        let evidence = self
+            .retained_recording(task, None, hub, http, context)
+            .await
+            .map(|retained| retained.verified);
         run_description(run, evidence)
     }
 
@@ -641,15 +696,15 @@ impl LiveRoutes {
             );
             current = self.runs.current_native(run);
         }
-        let moves =
-            task.status == TaskStatus::Running && current.is_some_and(|(_, native)| native.moves);
+        let moves = task.status == TaskStatus::Running
+            && current.as_ref().is_some_and(|(_, native)| native.moves);
         let can_apply = moves && hub_identity(context)?.grants(&SimPermission::RunsControl.name());
         Ok(RunStatus {
             run,
             state,
             poll_interval_ms: task.poll_interval_ms,
             observations,
-            last_tick: current.map(|(tick, _)| tick),
+            last_tick: current.as_ref().map(|(tick, _)| *tick),
             point: current
                 .map(|(_, native)| axionomy_studio_api::PointId::from(native.point).to_string()),
             moves,
@@ -914,6 +969,7 @@ impl LiveRoutes {
 struct VerifiedRecording {
     artifact: ArtifactId,
     report: ArtifactId,
+    replay: crate::api::replay::Replay,
 }
 
 fn verified_recording(
@@ -926,6 +982,7 @@ fn verified_recording(
     (replay.invocation == run && artifact != report.report).then_some(VerifiedRecording {
         artifact,
         report: report.report,
+        replay,
     })
 }
 
@@ -991,13 +1048,13 @@ fn terminal_window(
             half_extents_m: vehicle.half_extents_m,
             start_xz_m: vehicle.start_xz_m,
             destination_xz_m: replay.destination(vehicle, last),
-            delivered_tick: replay
-                .deliveries
+            observed_tick: replay
+                .observations
                 .iter()
                 .find(|delivery| delivery.entity == vehicle.entity)
                 .map(|delivery| delivery.tick),
             parts: vehicle.parts.clone(),
-            delivery_link: vehicle.delivery_link.clone(),
+            observation_link: vehicle.observation_link.clone(),
         })
         .collect();
     let routes = replay
@@ -1019,6 +1076,7 @@ fn terminal_window(
         frame: NEXUS_FRAME.to_owned(),
         state: ObservationState::Stopped,
         ticks_per_second: replay.ticks_per_second,
+        meaning: Some(replay.meaning().clone()),
         geographic_anchor: replay.geographic_anchor,
         ground: replay.ground,
         vehicles,
@@ -1089,7 +1147,7 @@ fn retained_report(task: &TaskSnapshot) -> Option<ArtifactId> {
     }
 }
 
-fn refused(reason: &'static str) -> ErrorData {
+fn refused(reason: impl Into<std::borrow::Cow<'static, str>>) -> ErrorData {
     ErrorData::invalid_request(reason, None)
 }
 
@@ -1126,14 +1184,14 @@ mod tests {
         let recording = ArtifactId::parse("019a5b30-0000-7000-8000-000000000002").unwrap();
         let report_id = ArtifactId::parse("019a5b30-0000-7000-8000-000000000003").unwrap();
         let bytes = serde_json::to_vec(&json!({
-            "format":crate::api::replay::RECORDING_FORMAT,
+            "format":crate::api::replay::RECORDING_FORMAT, "inputDigests":{"world":crate::api::ObservationMeaning::fixture()},
             "frame":NEXUS_FRAME,"invocation":run,"ticksPerSecond":60,
             "vehicles":[{"entity":"cart","halfExtentsM":[0.4,0.3,0.2],
                 "startXzM":[0.0,0.0],"destinationXzM":[5.0,0.0]}],
             "frames":[{"tick":0,"poses":[{"entity":"cart",
                 "translationM":[0.0,0.3,0.0],"rotationXyzw":[0.0,0.0,0.0,1.0],
                 "velocityMps":[0.0,0.0,0.0]}]}],
-            "deliveries":[],"reroutes":[]
+            "observations":[],"reroutes":[]
         }))
         .unwrap();
         let mut report = crate::api::RunInspection {
@@ -1142,7 +1200,7 @@ mod tests {
             created_at: String::new(),
             sha256: crate::admission::digest(b"synthetic report"),
             document: json!({"backend":"nexus","taskId":run,
-                "inputDigests":{"ground":null},"physical":{"mission":{"lastTick":0}},
+                "inputDigests":{"ground":null,"world":crate::api::ObservationMeaning::fixture()},"physical":{"mission":{"lastTick":0}},
                 "outputs":{"recording":{"artifact":recording,"size":bytes.len(),
                     "sha256":crate::admission::digest(&bytes)}}}),
             replay_arguments: None,
@@ -1474,7 +1532,11 @@ mod tests {
                 part_poses: Vec::new(),
             },
             &[],
-            Some(NativeObservation { point, moves: true }),
+            Some(NativeObservation {
+                point,
+                moves: true,
+                meaning: crate::api::ObservationMeaning::fixture(),
+            }),
         );
         let (tick, measured) = runs.current_native(first).unwrap();
         assert_eq!((tick, measured.point), (42, point));
@@ -1532,14 +1594,14 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let bytes = serde_json::to_vec(&json!({
-            "format": crate::api::replay::RECORDING_FORMAT,
+            "format": crate::api::replay::RECORDING_FORMAT, "inputDigests":{"world":crate::api::ObservationMeaning::fixture()},
             "frame": NEXUS_FRAME,
             "invocation": run, "ticksPerSecond": TICKS_PER_SECOND,
             "ground":ground,
             "geographicAnchor": {"latitude":59.0, "longitude":18.0, "ellipsoidHeightM":30.0},
             "vehicles": [
                 {"entity":"west","halfExtentsM":[0.4,0.3,0.2],"startXzM":[0.0,1.0],
-                    "destinationXzM":[4.0,1.0],"deliveryLink":"front-wheel","parts":[{
+                    "destinationXzM":[4.0,1.0],"observationLink":"front-wheel","parts":[{
                         "link":"front-wheel",
                         "geometry":{"cylinder":{"radiusM":0.2,"halfLengthM":0.1}},
                         "colliderPose":{"translationM":[0.0,0.0,0.0],"rotationXyzw":[0.0,0.0,0.0,1.0]}
@@ -1548,13 +1610,13 @@ mod tests {
                     "destinationXzM":[4.0,-1.0]}
             ],
             "frames": frames,
-            "deliveries":[{"tick":last,"entity":"west","event":"delivery/west"}],
+            "observations":[{"tick":last,"entity":"west","event":"observation/west"}],
             "routeAncestors":[{"run":parent,"throughTick":325}],
             "reroutes":[
-                {"run":parent,"commandId":uuid::Uuid::new_v4(),"entity":"west",
-                    "destinationXzM":[5.0,1.0],"effectiveTick":313},
-                {"run":run,"commandId":uuid::Uuid::new_v4(),"entity":"west",
-                    "destinationXzM":[6.0,1.0],"effectiveTick":361}
+                {"origin":"caller","run":parent,"commandId":uuid::Uuid::new_v4(),"entity":"west",
+                    "destinationXzM":[5.0,1.0],"effectiveTick":313,"sourcePoint":"run-00000000000000000000000000000001:0","requestedTick":312},
+                {"origin":"caller","run":run,"commandId":uuid::Uuid::new_v4(),"entity":"west",
+                    "destinationXzM":[6.0,1.0],"effectiveTick":361,"sourcePoint":"run-00000000000000000000000000000001:0","requestedTick":360}
             ]
         }))
         .unwrap();
@@ -1564,7 +1626,7 @@ mod tests {
             created_at: String::new(),
             sha256: crate::admission::digest(b"report"),
             document: json!({"backend":"nexus","taskId":run,
-                "inputDigests":{"ground":ground_digest},
+                "inputDigests":{"ground":ground_digest,"world":crate::api::ObservationMeaning::fixture()},
                 "physical":{"mission":{"lastTick":last}},
                 "outputs":{"recording":{"artifact":member}}}),
             replay_arguments: None,
@@ -1594,9 +1656,9 @@ mod tests {
         );
         let west = &final_window.vehicles[0];
         assert_eq!(west.entity, "west");
-        assert_eq!(west.delivered_tick, Some(last));
+        assert_eq!(west.observed_tick, Some(last));
         assert_eq!(final_window.vehicles[1].entity, "east");
-        assert_eq!(final_window.vehicles[1].delivered_tick, None);
+        assert_eq!(final_window.vehicles[1].observed_tick, None);
         assert_eq!(final_window.destination(west, 312), Some([4., 1.]));
         assert_eq!(final_window.destination(west, 313), Some([5., 1.]));
         assert_eq!(final_window.destination(west, 361), Some([6., 1.]));

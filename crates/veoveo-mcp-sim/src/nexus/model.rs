@@ -130,10 +130,11 @@ mod tests {
             ],
             assembly: None,
         };
-        let engine = super::super::setup_engine(|_| Err("unexpected fetch".into()), {
+        let engine = super::super::script::test_setup_engine(|_| Err("unexpected fetch".into()), {
             let model = model.clone();
             move |_| Ok(model.clone())
-        });
+        })
+        .unwrap();
         let rhai = engine.eval::<Dynamic>(r#"
             let model = describe_vehicle("ground_rover.wasm");
             let doc = model.documentation[0];

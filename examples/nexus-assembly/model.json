@@ -6,7 +6,7 @@
   "controls": [],
   "observations": [],
   "assembly": {
-    "deliveryLink": "cargo",
+    "observationLink": "cargo",
     "motors": [
       { "slot": 1, "joint": "left-drive", "maxVelocityRadS": 12.0, "maxEffortNm": 12.0 },
       { "slot": 2, "joint": "right-drive", "maxVelocityRadS": 12.0, "maxEffortNm": 12.0 }

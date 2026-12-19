@@ -50,7 +50,7 @@ function listen(canvas, wasm, seek, play, control) {
   const keys = new Map([
     [' ', 'toggle'], ['ArrowLeft', 'previous'], ['ArrowRight', 'next'],
     ['Home', 'first'], ['End', 'last'], ['PageUp', 'previous-second'],
-    ['PageDown', 'next-second'], ['d', 'next-delivery'],
+    ['PageDown', 'next-second'], ['d', 'next-observation'],
   ]);
   document.addEventListener('keydown', event => {
     if (event.target !== canvas && event.target !== document.body) return;
@@ -198,11 +198,11 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
   const play = document.getElementById('play');
   const seek = document.getElementById('seek');
   const clock = document.getElementById('tick');
-  const deliveries = document.getElementById('deliveries');
+  const observations = document.getElementById('observations');
   const vehicles = document.getElementById('vehicles');
   const appearance = document.getElementById('vehicle-appearance');
   const controls = ['camera', 'camera-help', 'vehicles', 'transport'].map(id => document.getElementById(id));
-  const windowNote = document.getElementById('delivery-window-note');
+  const windowNote = document.getElementById('observation-window-note');
   const help = document.getElementById('playback-help');
   let ready = false;
   let stopped = false;
@@ -225,18 +225,18 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
       ? 'Final observation window. Left and right step a tick within it. Home and End jump to either end.'
       : 'Space holds or follows live. Left and right step within the recent observation window.';
     if (guidance !== help.textContent) help.textContent = guidance;
-    let hiddenDelivery = false;
-    for (const { entity, deliveryTick } of status.vehicles) {
+    let hiddenObservation = false;
+    for (const { entity, observedTick } of status.vehicles) {
       const jump = rows.get(entity).jump;
       if (!jump) continue;
-      const outside = outsideWindow(deliveryTick);
+      const outside = outsideWindow(observedTick);
       const canReplay = outside && retainedReport;
-      const label = `${canReplay ? 'Replay ' : ''}${entity} · tick ${deliveryTick}`;
+      const label = `${canReplay ? 'Replay ' : ''}${entity} · tick ${observedTick}`;
       if (jump.textContent !== label) jump.textContent = label;
       jump.disabled = !canReplay && (outside || stopped);
-      hiddenDelivery ||= outside && !canReplay;
+      hiddenObservation ||= outside && !canReplay;
     }
-    windowNote.hidden = !hiddenDelivery;
+    windowNote.hidden = !hiddenObservation;
   }
   const renderUi = () => {
     if (stopped) return;
@@ -271,7 +271,7 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
           vehicles.append(row);
           rows.set(vehicle.entity, { value, focus });
         }
-        if (!live && !status.vehicles.some(vehicle => vehicle.deliveryTick != null)) deliveries.textContent = 'No deliveries recorded.';
+        if (!live && !status.vehicles.some(vehicle => vehicle.observedTick != null)) observations.textContent = 'No observations recorded.';
       }
       seek.min = status.firstTick;
       seek.max = status.lastTick;
@@ -287,27 +287,27 @@ export function replayPanel(wasm, live = false, observer = false, renderFailed) 
       appearance.hidden = !visualMessage;
       for (const vehicle of status.vehicles) {
         const row = rows.get(vehicle.entity);
-        if (!row.jump && vehicle.deliveryTick != null) {
+        if (!row.jump && vehicle.observedTick != null) {
           row.jump = document.createElement('button');
           row.jump.type = 'button';
-          row.jump.textContent = `${vehicle.entity} · tick ${vehicle.deliveryTick}`;
+          row.jump.textContent = `${vehicle.entity} · tick ${vehicle.observedTick}`;
           row.jump.addEventListener('click', () => {
             if (stopped) return;
             if (!live) {
-              control('seek', vehicle.deliveryTick);
-            } else if (outsideWindow(vehicle.deliveryTick)) {
-              if (retainedReport) location.assign(retainedReplayUrl(retainedReport, vehicle.deliveryTick));
+              control('seek', vehicle.observedTick);
+            } else if (outsideWindow(vehicle.observedTick)) {
+              if (retainedReport) location.assign(retainedReplayUrl(retainedReport, vehicle.observedTick));
             } else {
-              control('seek-exact', vehicle.deliveryTick);
+              control('seek-exact', vehicle.observedTick);
             }
           });
-          deliveries.append(row.jump);
+          observations.append(row.jump);
         }
         const { value, jump, focus } = row;
-        const delivered = vehicle.deliveryTick != null && vehicle.deliveryTick <= status.tick;
-        value.textContent = delivered ? `Delivered at ${vehicle.deliveryTick}`
-          : status.stopped && status.tick === status.lastTick ? (observer ? 'No delivery observed' : 'No delivery') : 'En route';
-        if (jump) jump.setAttribute('aria-current', String(vehicle.deliveryTick === status.tick));
+        const delivered = vehicle.observedTick != null && vehicle.observedTick <= status.tick;
+        value.textContent = delivered ? `${status.meaning?.label||"Observation"} at ${vehicle.observedTick}`
+          : status.stopped && status.tick === status.lastTick ? 'No observation' : 'En route';
+        if (jump) jump.setAttribute('aria-current', String(vehicle.observedTick === status.tick));
         const pressed = String(status.focusedVehicle === vehicle.entity);
         if (focus.getAttribute('aria-pressed') !== pressed) focus.setAttribute('aria-pressed', pressed);
       }
@@ -521,7 +521,7 @@ export async function openObserver(loadViewer = viewer) {
       document.getElementById(id).hidden = true;
     }
     document.getElementById('vehicles').replaceChildren();
-    document.getElementById('deliveries').replaceChildren();
+    document.getElementById('observations').replaceChildren();
     document.getElementById('tick').value = '';
     status.textContent = '';
     message.hidden = false;

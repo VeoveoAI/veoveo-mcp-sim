@@ -9,7 +9,7 @@ use crate::{
         admit,
         fork::{Binding, Evidence},
         live::LiveRuns,
-        verify,
+        test_world, verify,
     },
 };
 use axionomy_engine::Engine;
@@ -79,7 +79,7 @@ fn boundary_readback(world: &Simulation) -> [u8; 32] {
     }
     for vehicle in &world.vehicles {
         hash.update(vehicle.settled.to_be_bytes());
-        hash.update(vehicle.layout.delivered_tick.unwrap_or(0).to_be_bytes());
+        hash.update(vehicle.layout.observed_tick.unwrap_or(0).to_be_bytes());
         for value in vehicle.layout.destination_xz_m {
             hash.update(value.to_bits().to_be_bytes());
         }
@@ -118,9 +118,17 @@ async fn reconstructs_a_real_delivery_boundary_before_the_child_diverges() {
                     async move { ([("content-type", "application/wasm")], guest).into_response() }
                 }),
             );
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(
+            listener,
+            test_world::publisher(
+                app,
+                Some(test_world::package("nexus-delivery/warehouse-economy")),
+            ),
+        )
+        .await
+        .unwrap();
     });
-    let hub = url::Url::parse("http://unused.invalid/").unwrap();
+    let hub = url::Url::parse(&origin).unwrap();
     let caller = HubClient::new(
         hub.join("mcp/testing").unwrap(),
         reqwest::Client::new(),
@@ -128,7 +136,7 @@ async fn reconstructs_a_real_delivery_boundary_before_the_child_diverges() {
     );
     let request = RunCall {
         execution: crate::api::RunExecution::Background,
-        scenario_url: Some(format!("{origin}/delivery.rhai")),
+        scenario_url: Some(test_world::source(&origin, "delivery.rhai")),
         parent_report: None,
         fork_point: None,
         fork_move: None,
@@ -170,7 +178,7 @@ fn check_continuation(first: super::Loaded, fresh: super::Loaded) {
                 destination_xz_m: [8.75, -1.5],
             });
             step_at(&mut original, &live, command);
-            if !original.recording.deliveries.is_empty()
+            if !original.recording.observations.is_empty()
                 && readbacks.len() <= UNCHANGED_TICKS as usize
             {
                 readbacks.push(boundary_readback(&original));
@@ -180,9 +188,9 @@ fn check_continuation(first: super::Loaded, fresh: super::Loaded) {
         original.recording.mission_outcome = "completed";
         (original.recording, readbacks)
     };
-    let events = &recording.deliveries;
+    let events = &recording.observations;
     let [selected, parent_later] = events.as_slice() else {
-        panic!("parent must record both native deliveries")
+        panic!("parent must record both native observations")
     };
     assert_eq!(selected.entity, "rover-west");
     assert!(selected.tick + UNCHANGED_TICKS + 1 < parent_later.tick);
@@ -219,11 +227,12 @@ fn check_continuation(first: super::Loaded, fresh: super::Loaded) {
             .clone()
             .expect("exact executable and backend"),
         recording: Replay::read(&replay).unwrap(),
+        refused: Vec::new(),
         authored: serde_json::from_value(
             serde_json::to_value(&recording.authored_reroutes).unwrap(),
         )
         .unwrap(),
-        deliveries: recording.deliveries.clone(),
+        observations: recording.observations.clone(),
         moves: Vec::new(),
         snapshot: retained.clone(),
     };
@@ -261,7 +270,7 @@ fn check_continuation(first: super::Loaded, fresh: super::Loaded) {
     while !reconstructed.finished() {
         step_at(&mut reconstructed, &live, None);
     }
-    let child_events = &reconstructed.recording.deliveries;
+    let child_events = &reconstructed.recording.observations;
     let [child_first, child_later] = child_events.as_slice() else {
         panic!("continued world must measure the second delivery")
     };
@@ -276,9 +285,9 @@ fn check_continuation(first: super::Loaded, fresh: super::Loaded) {
     let child_point = child_later.point;
     let child_tick = child_later.tick;
     let child_report = json!({
-        "taskId": child,
+        "taskId": child,"inputDigests":reconstructed.recording.input_digests,
         "physical": {"mission": {"point": child_point, "lastTick": reconstructed.tick,
-            "deliveries": reconstructed.recording.deliveries}}
+            "observations": reconstructed.recording.observations}}
     });
     let child_recording = serde_json::to_vec(&reconstructed.recording).unwrap();
     let child_replay = Replay::read(&child_recording).unwrap();

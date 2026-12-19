@@ -156,14 +156,14 @@ mod tests {
         let run = TaskId::new();
         let artifact = ArtifactId::new();
         let digest = crate::admission::digest(b"scenario");
-        let input = json!({"scenario":digest,"vehicles":[],"setupData":[]});
+        let input = json!({"scenario":digest,"script":super::super::fetch::sha384(b"script fixture"),"world":super::super::world::fixture::meaning(),"vehicles":[],"setupData":[]});
         // Empty vehicle and measurement arrays are invalid in a complete Replay.
         let bytes = format!(
             concat!(
                 "{{\"format\":\"{}\",\"frame\":\"{}\",\"invocation\":\"{}\",",
                 "\"ticksPerSecond\":60,\"inputDigests\":{},",
                 "\"geographicAnchor\":{{\"latitude\":0,\"longitude\":0,\"ellipsoidHeightM\":0}},",
-                "\"vehicles\":[],\"frames\":[],\"deliveries\":[],\"reroutes\":[]}}"
+                "\"vehicles\":[],\"frames\":[],\"observations\":[],\"reroutes\":[]}}"
             ),
             RECORDING_FORMAT, NEXUS_FRAME, run, input
         )

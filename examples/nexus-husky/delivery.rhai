@@ -1,3 +1,5 @@
+import "warehouse-world.rhai" as world;
+
 fn scenario() {
     let model_url = "husky_drive.wasm";
     let vehicle = describe_vehicle(model_url);
@@ -16,10 +18,11 @@ fn scenario() {
                 settleTicks: 12
             }
         ],
-        maxTicks: 1200
+        maxTicks: 1200,
+        world: world::configure(["husky"], false)
     }
 }
 
-fn delivered(distance_m, speed_mps, settled_ticks) {
+fn qualifies(distance_m, speed_mps, settled_ticks) {
     distance_m <= 0.55 && speed_mps <= 0.18 && settled_ticks >= 12
 }

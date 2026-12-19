@@ -1,11 +1,12 @@
 # Simulation server design
 
-Sim runs finite, caller-authorized Bevy and Nexus delivery simulations. It admits
-the scenario and vehicle packages, owns the Task, coordinates each step, checks
+Sim runs finite, caller-authorized Bevy and Nexus simulations. It admits
+an authored world, scenario and vehicle packages, owns the Task, coordinates each step, checks
 physical measurements and applies the authored decisions. Bevy provides the fixed
 60 Hz simulation clock and Nexus computes the motion. Axionomy owns the economic
-history. A delivery at a measured tick produces a native exchange and receipt,
-and a later viewer can open the same rover at that tick without running physics.
+history. A qualifying observation commits its bound exchange and produces
+a receipt. A viewer can open the same vehicle at that tick without running
+physics. Warehouse delivery and station inspection share the same host.
 
 This file owns the Sim component design. The
 [platform architecture](https://github.com/VeoveoAI/veoveo-docs/blob/main/ARCHITECTURE.md)
@@ -18,7 +19,8 @@ track qualification.
 - [Hosted tools, resources and Tasks](#hosted-tools-resources-and-tasks)
 - [Admission, sources and execution](#admission-and-execution-wiring)
 - [Rhai, physics and vehicle packages](#scenario-input-and-rhai)
-- [Deliveries, native history and outputs](#native-history-and-outputs)
+- [World definitions, native bindings and command policy](#world-admission)
+- [Observations, native history and outputs](#native-history-and-outputs)
 - [Resolving and checking delivery measures](#delivery-metrics)
 - [Live control and replay](#live-observations-and-control)
 - [Runs App and exact source discovery](#simulation-runs-app)
@@ -34,7 +36,7 @@ flowchart LR
     Sim -->|"resolve authorized inputs"| Inputs["Hub/Lore or public HTTP(S)<br/>Rhai, Wasm, data and meshes"]
     Sim -->|"coordinate steps and controls"| Device["Bevy fixed 60 Hz clock<br/>Nexus physics on Background GPU or Browser WebGPU"]
     Device -->|"tick, vehicle and link samples"| Sim
-    Sim -->|"accepted delivery or move"| Economy["Axionomy<br/>native refs and receipts"]
+    Sim -->|"accepted observation or move"| Economy["Axionomy<br/>native refs and receipts"]
     Economy -->|"verified point and effects"| Sim
     Sim -->|"publish as caller"| Artifact["Artifact<br/>report, snapshot and recording"]
     Sim -->|"authorized live window"| Views["Sim Bevy and Earth<br/>watch or replay"]
@@ -44,7 +46,7 @@ flowchart LR
 | Owner | Responsibility |
 | --- | --- |
 | [Hub](https://github.com/VeoveoAI/veoveo-hub/blob/main/crates/veoveo-hub/DESIGN.md) and its SDK | Authenticate the caller, authorize the selected deployment and route, mediate source reads and expose native Tasks. Hub hosts the Runs App and authenticates App-origin navigation. |
-| [Sim](src/server/mod.rs) | Bind exact caller-authorized inputs and a device to a finite run. Schedule fixed steps, validate evidence, derive delivery facts and route decisions, and publish verified outputs. |
+| [Sim](src/server/mod.rs) | Bind exact caller-authorized inputs and a device to a finite run. Schedule fixed steps, validate evidence, evaluate the admitted event and route rules, and publish verified outputs. |
 | [Bevy and Nexus](src/physics_kernel.rs) | Bevy supplies the fixed schedule and viewer runtime. Nexus solves the shared physical world. The same kernel drives the native and browser solvers. Package controllers command one vehicle through a bounded Wasm ABI. |
 | [Axionomy](src/nexus/ledger.rs) | Apply exchanges, produce receipts and advance the native live ref. Sim uses native source, candidate assessment, compare-and-set (CAS), export and Studio projections. The pose recording links to this history. |
 | [Artifact](https://github.com/VeoveoAI/veoveo-mcp-artifact/blob/main/crates/veoveo-mcp-artifact/DESIGN.md) | Store the caller's report and its separately authorized members, including the native snapshot and the pose recording. |
@@ -122,7 +124,11 @@ resource, caller or Task checks.
 | `sim__list_runs` | `cursor?`, `parentReport?`, `model?` | Read. Returns one Artifact-backed page of readable retained reports and `nextCursor`. The optional exact model selector contains `repository`, `revision`, `path` and `sha256`. Each page reauthorizes the selected parent or model. An empty page with a cursor can continue. |
 | `sim__inspect_run` | `report` | Read and current report access. Returns the verified document, digest, output availability and optional review URI. `poseRecording` and the geographic flag also need recording access. `taskInputReuse` is present only when the caller can run and owns the matching terminal Task at this deployment. |
 | `sim__inspect_assets` | `report`, `trial?` | Read. Reopens the report and verifies the exact selected model and scene sources when present. Returns source links and independently readable previews where available. |
-| `sim__inspect_timeline` | `report`, `trial?`, `point?` | Read and separate report and snapshot access. Returns native package, tree, document and ancestors with recorded and selected points, source proofs and applicable Nexus deliveries and moves. Optional `timelineUri` links to the inspected point in Hub. |
+| `sim__inspect_timeline` | `report`, `trial?`, `point?` | Read and separate report and snapshot access. Returns native package, tree, document and ancestors with recorded and selected points, source proofs and applicable native observations and moves. Optional `timelineUri` links to the inspected point in Hub. |
+| `sim__run_actions` | Exact SDK action selection | Current eligible replay, comparison and continuation choices. |
+| `sim__run_relationships` | SDK relationship selection and page | Current verified evidence relationships. |
+| `sim://runs/{run}/evidence` and paired description | Native Task | Authorized retained run evidence and checked products. |
+| `sim://runs/{run}/events/{point}` and paired description | Originating native Task and point | The verified native observation receipt. |
 | `sim__list_active_children` | `parentReport`, `cursor?` | Read and readable Nexus parent. Returns a caller-scoped page of their active rerun and fork Tasks with a continuation cursor. The Task requests and other callers' children stay private. |
 | `sim__retry_run_retention` | `run` | Run and read. Only the owner of an eligible stopped Task can retry publication of its already sealed evidence. Returns the authorized report Artifact product and mission outcome. |
 | `sim__reroute_vehicle` | `run`, `commandId`, `entity`, `destinationXzM` | Control and current ownership of an active run. Returns the accepted command and measured `effectiveTick`. |
@@ -190,6 +196,17 @@ source locators in Task admission data. Reports and browser payloads expose
 only permitted evidence and pins. A portal, model descriptor, data label or
 Artifact relationship does not confer another permission.
 
+Keep the full typed interpretation and script receipts in the existing
+private Task admission. Include their digests in the common `InputDigests`
+checked across the Task, report, recording and continuation. Use ordered,
+deterministic serialization of the typed values and bind each actual
+contributor and content digest. Recompute and compare these fingerprints
+at admission and reopening. This keeps the geography reader's 16 KiB
+recording header bounded. A separate recording grant cannot disclose
+private source locations or the list of contributors. Reopen sources
+under current authority before exposing their identities in a history,
+comparison, action or portable export.
+
 ### Execution location
 
 | Placement | Lifecycle | Refusal and recovery |
@@ -227,7 +244,7 @@ vehicle and link identities, finite values, normalized rotations, root-link
 consistency, admitted joint anchors, launch pose at tick zero, displacement
 (up to 2 m in one tick) and sampled ground penetration (up to 0.25 m). It
 computes speeds and qualifying arrival from the accepted measurements.
-The browser supplies evidence and cannot send a receipt, point, delivery
+The browser supplies evidence and cannot send a receipt, point, observation
 status or new source identity. An unexpected field, old tick, invalid link
 table, malformed or overflowing message closes the run. Sim stops accepting
 late measurements on termination. `browserFailure` records a closed code and
@@ -236,9 +253,9 @@ details.
 
 The Browser command window can hold up to 12 already determined steps. It
 stops at the earliest tick that could complete any rover's settling or at the
-scenario limit. The first possible delivery step uses the old controls.
+scenario limit. The first possible observation step uses the old controls.
 `on_tick`, a pending callback or live move, and reconstruction with retained
-caller changes use one outstanding step. `on_delivery` can use the unchanged
+caller changes use one outstanding step. `on_observation` can use the unchanged
 window until a qualifying measurement. The inbox drains issued ticks before
 issuing new controls. A fork's window also stops at its exact reconstruction
 boundary. These rules preserve command and transaction order across different
@@ -270,11 +287,173 @@ a recording or new delivery receipt through the publication path. A lost
 nonresumable live world remains indeterminate after interruption. Retry of
 an existing sealed report is a [separate user action](#retention-and-retry).
 
+## World admission
+
+A world gives an authored meaning to a measured event and binds it to a
+native effect. The physical host supplies capabilities such as position,
+speed, settling and rerouting a vehicle. Its measurements use the units,
+axes, frames and ordering below. A name in a vocabulary cannot add a sensor,
+make a model move or post an economic event.
+
+The scenario supplies a `world` and its bindings as part of bounded setup.
+It selects the source of the world definitions, identifies the entities
+controlled by the scenario, and supplies the event term, measurement
+criterion, native opening, exchange bindings, route policy and display
+labels. Resolve source paths relative to the admitted scenario with the
+same reader and authority as other setup inputs. A relative reference
+inside one immutable Lore tree inherits that tree's revision. Record the
+actual immutable contributor when a path traverses a link. An import of
+an independent revision must specify the immutable source and digest.
+Never ask the author to predict a revision identifier of a tree that
+contains the reference itself.
+
+The world names a `rootScope` and a bounded `sources` array. Each
+entry binds its qualified scope to a relative path in the scenario's
+immutable Lore tree or to an exact Lore source and expected digest.
+For relative paths, pin the logical root revision on the first read.
+Keep that root distinct from the contributing file's immutable
+`Content-Location`. A standalone HTTP(S) scenario can use the second
+form. Its own content digest cannot stand in for a Lore revision.
+Use the same source rules for imported Rhai modules. Ordinary models,
+visual assets and other setup reads retain their own fetch policy.
+
+Use Core's [definition graph reader](https://github.com/VeoveoAI/veoveo-core/blob/main/platform/ontology/DESIGN.md#reading-a-definition-graph)
+for the expanded JSON-LD scopes named by the scenario. Bind its selected
+root and each imported scope to exactly one authorized source. The
+scenario supplies locations for these sources. Core owns the meaning of
+class, relationship, entity, instance and import declarations. The
+scenario supplies only the bindings to physical capabilities, script
+phases, native exchanges and display. The OKF bundle and Apache Ossie
+model describe concepts and measures of the resulting histories.
+Check the pins against the actual bytes before decoding. Resolve roles,
+subtypes and cardinalities in the declaring scope and its explicit imports.
+Distinguish the type, specific entity, instance in the run and version of
+its model. An experiment may narrow a type and use that subtype for several
+local entities. A matching local label in another experiment confers no
+identity. Bindings use resolved identifiers. Keep a vocabulary term's
+absolute IRI distinct from the native path of an account, rate or event.
+
+Select `vehicleType` and `eventType` as visible classes. An
+`eventLabel` is for display. The `measurement` binding selects
+`settledArrival` in the solver's declared frame, with distance in
+metres, speed in metres per second and settling in physics ticks.
+Each entry in `bindings` connects exactly one physical `entity` to a
+distinct qualified `participant` and typed native `exchange`. Resolve
+that participant as an entity or instance of the vehicle class or a
+permitted subtype. Do not infer a relationship from similar names.
+Require coverage of all vehicles and no additional bindings.
+
+The authoring package defines the native opening economy, its accounts,
+assets, roles, laws and initial quantities. Check each required event
+exchange against that opening using Axionomy's typed application rules.
+Check the exchanges together on a private copy of the opening, so two
+individually affordable observations cannot spend the same last unit.
+Check that the mapped entity is a vehicle of the required class, that its
+account exists, and that the requested measurements, units, phase, effect
+and cardinality agree with the native capabilities. Reserve an observation's
+law and protected balances for measured events so a free command cannot
+manufacture a result. Reject a missing or conflicting binding before
+starting physics. Keep the selected package and exact compiled inputs
+with their digests. A native law is authored and checked at its owner.
+
+An admitted run retains the ordered source closure, exact contributing
+revisions, resolved meanings, model and package digests, execution profile,
+compiled bindings, entry points and parameters. Recheck the entire input
+closure when admitting a rerun or fork. Apply the parent's interpretation
+to an inherited event. A change to that interpretation requires a new
+admission. Reopening the retained interpretation uses exact authorized
+inputs. A temporary type goes out of scope with its world. No admission
+publishes a definition to other worlds.
+
+### A native experiment in the warehouse
+
+The warehouse package also lets a person ask how much a detour costs
+before a label scan. Give Axionomy an experiment with the same native
+opening, label goal, objectives and trial seeds for every strategy.
+Compare scanning now with spending a permit first. Include a strategy
+that requests another detour after spending the last permit. Record its
+refusal and remaining balances alongside successful endpoints. This
+experiment operates on the package's own exchanges and objectives.
+A label scan and a permit debit prove neither movement nor delivery.
+
+Use the ordinary Axionomy experiment and package interfaces. Match the
+materialized package, its opening and its source to the selected world.
+Keep the exact points, seeds and outcomes in the native experiment
+results. A physical comparison separately needs two Sim histories from
+the same admitted world and an exact fork point. Never apply an economic
+trial directly to a running vehicle or count a trial result as a measured
+event.
+
+### Command policy
+
+The world's `routePolicy` names each permitted origin with `caller`,
+`script` and `native`. Its mode is `direct` or `permitRequired`.
+Every route change, including a direct request, a script result and a
+native move, passes the same typed capability. The world's policy states
+which origins may propose a route and whether an exact native exchange is
+required. Apply limits, access, identity, arena and vehicle-state checks
+before preparing any exchange. Resolve conflicts for the effective tick
+before committing. A permitted caller request takes precedence over a
+conflicting script request. A finished run has no next tick.
+
+This stepper can prepare one exchange-backed route for a measured step.
+Its candidate refers to the exact native point before the step. Consider
+the admitted caller or native choice first. An ineligible request reserves
+nothing. When one choice is prepared, a script on the same vehicle is
+superseded. A second exchange-backed request for a different vehicle is
+refused, with no movement, debit or implied retry for that request.
+Reassess a new request at the next point. Independent direct routes can
+still share a step. The limit applies to route commands. Each qualifying
+measurement on the step retains its own observation exchange.
+
+An exchange-backed reroute binds one approved native candidate, account,
+destination and point. A direct or scripted request under that policy must
+satisfy the same binding. A mismatch, stale point or exhausted permit
+refuses the request. An independent economic move cannot be used to inject
+a physical command. Replaying an acknowledged command requires the same
+run, origin, command ID and inputs. Return its recorded disposition.
+A caller, script or native operation cannot claim another origin's
+acknowledgement even if it asks for the same route. Conflicting inputs
+fail. A rejected or
+superseded request cannot spend a permit. Record the origin, command ID,
+source point, requested and effective tick, admitted route, disposition,
+native receipt and resulting measurement when present. A failure after
+native commit remains visible and cannot be retried as a new exchange.
+
+### Event projections
+
+A qualifying observation commits a native exchange only after physics
+accepts the measurement and the authored predicate accepts the event.
+Run identity, event identity, entity, measurement, effective tick,
+native law, point and receipt bind one event. Keep a single native
+history. World-specific questions select the qualified event type.
+For instance, a warehouse delivery and a station inspection can use the
+same arrival measurements, yet have distinct predicates, native effects,
+vocabulary and evidence. A delivery measure must refuse a history with an
+incompatible binding. A display label cannot turn an inspection into a
+delivery. The viewer renders the applicable event terms and receipts.
+
+Keep one observation contract from the solver to the retained recording
+and Earth. Use an observation link and observed tick in vehicle and pose
+data. A name such as `cargo` in a vehicle package identifies a physical
+part. The host cannot infer a delivery from that name. The solver reports
+ground contact, distance, velocity and consecutive settled ticks for the
+selected part. It has no knowledge of a delivery, inspection, account or
+law. Keep the physical admission gate for every world. The authored
+predicate can narrow that gate. The event's qualified type, entity and
+label come from the admitted binding. Capture them once for live and
+retained views. An ordinary tick with no new event remains observable.
+
+Give a viewer the measured tick and event label for navigation. Use
+generic navigation when labels are mixed or absent. A playback cue can
+point to an event. Only a fresh authorized native history read establishes
+its receipt, origin, account effect or eligibility as a fork boundary.
+
 ## Scenario input and Rhai
 
 The [scenario contract](src/nexus/mod.rs) admits one to four distinct vehicles,
-1–3,600 physics ticks, and optional `geographicAnchor`, `ground` and
-`nativeEconomy`. Each vehicle supplies `entity`, `vehicleUrl`, `startXzM`,
+1–3,600 physics ticks, a required `world`, and optional `geographicAnchor` and
+`ground`. Each vehicle supplies `entity`, `vehicleUrl`, `startXzM`,
 `destinationXzM`, `cruiseMps`, `arrivalRadiusM`, `settleTicks` and optional
 `properties`. Distances are local metres, Y is up and north is −Z. WGS84
 anchor coordinates place that local frame. The anchor does not change the
@@ -283,23 +462,23 @@ solver ground.
 | Entry point | When and what it does |
 | --- | --- |
 | `scenario()` | Returns the bounded setup map. Only setup may use caller-authorized `fetch(url)` and `describe_vehicle(url)`. |
-| `delivered(distance_m, speed_mps, settled_ticks)` | Applies the authored predicate to accepted measured distance, speed and settling count. Sim's physical delivery checks also apply. |
-| `on_tick(tick, rovers)` | Optional. Runs after each completed step from tick one. |
-| `on_delivery(tick, rovers)` | Optional alternative to `on_tick`. Runs once after all newly delivered rovers on a step have committed their exchanges, including simultaneous delivery and a terminal step. |
+| `qualifies(distance_m, speed_mps, settled_ticks)` | Returns a boolean for the world's arrival criterion. Only an eligible physical measurement can qualify. |
+| `on_tick(tick, vehicles)` | Optional. Runs after each completed step from tick one. |
+| `on_observation(tick, vehicles)` | Optional alternative to `on_tick`. Runs once after all newly qualifying entities on a step have committed their exchanges, including simultaneous observations and a terminal step. |
 
 Only one hook name is allowed, with a callable two-argument entry. A tick
-callback sees ordered rover records with `entity`, `distance_m`,
-`speed_mps` and `delivered_this_tick`. It returns `()` or one reroute map
+callback sees ordered vehicle records with `entity`, `distance_m`,
+`speed_mps` and `observed_this_tick`. It returns `()` or one reroute map
 with `entity` and `destination_xz_m`. This return field uses snake case.
 The setup map instead uses `destinationXzM`. Callbacks have no setup effects
 or I/O. They cannot mutate solver or Axionomy state directly.
 
-The stepper considers a caller action first. It may apply independent new
-routes at the next step in caller then script order. A caller action on the
-same rover supersedes the scripted action. Caller and script each have a
+The stepper considers an admitted caller action first. It may apply independent
+direct routes at the next step in caller then script order. A permitted caller action
+on the same vehicle supersedes the scripted action. Caller and script each have a
 128-action budget. The recording retains applied changes and separately
 records script decisions at their source tick with their stable command ID
-and `applied`, `superseded`, `runFinished` or `limitReached` disposition.
+and `applied`, `superseded`, `refused`, `runFinished` or `limitReached` disposition.
 A terminal callback request cannot produce another physics step.
 
 ### Rhai context discovery
@@ -308,18 +487,45 @@ The run Task, its fixed context and the synchronous validator register together
 through the [SDK Rhai contract](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#rhai).
 The run descriptor carries the context URI and validator tool name in
 `_meta["ai.veoveo/rhai"]` when all three routes are visible to the caller.
-Clients follow the names as listed. Setup and delivery are required entry
+Clients follow the names as listed. Setup and the observation predicate are required entry
 points. The two optional callback entry points are mutually exclusive. The
 validator reports compilation and entry-point diagnostics through the SDK.
 
 The [Rhai context endpoint](src/nexus/script.rs) describes signatures, phase
 effects, setup functions and validation. The compiler checks a bounded 128 KiB
 UTF-8 script and its entry points without running it. Admission evaluates
-setup under explicit operation, depth and size bounds with imports disabled.
+setup under explicit operation, depth and size bounds. Only admitted static
+modules can supply imports. Free filesystem or network resolution is disabled.
 `fetch` reads up to four 64 KiB UTF-8 setup bodies. Model discovery may read
 descriptors as the caller and does not instantiate a guest or GPU world.
 Every admitted setup read contributes to the input digest binding. Tick and
-delivery hooks use restricted engines with their own quotas.
+observation hooks use restricted engines with their own quotas.
+
+Use the [embedded Rhai runtime](https://github.com/VeoveoAI/veoveo-core/blob/main/platform/rhai/DESIGN.md)
+for the same limits, binding inspection, diagnostics and compilation
+policy across setup and callbacks. Supply setup reads only to setup.
+Check local helpers transitively, validate the entry arities and reject
+incompatible alternatives without evaluating the program. During admission,
+resolve approved module sources to pinned bytes under the caller. Initialize
+modules without host effects. Physics and after-step callbacks receive
+their own limited engines, without access to a clock, setup bindings or
+any external module source. The runtime supplies the execution evidence.
+The native host verifies the type and range of each returned result before
+applying it to an admitted capability. Setup has 300,000 operations.
+The predicate and each after-step invocation have 10,000. Static entry
+analysis checks local helpers and imports. A scenario file's top level may
+contain only literal imports and function declarations. Resolve module
+paths in the scenario's own logical pinned folder, or at an explicit
+immutable Lore file path. Disallow impure module initialization and
+implicit resolution. Bound the closure to eight modules, eight levels
+and 512 KiB. The import resolver receives only the checked source bytes.
+Native setup is the only engine with the setup functions.
+
+Give setup 300,000 operations. The observation predicate and after-step
+phases each have 10,000 operations per invocation. Bound the imported
+closure to eight modules, eight levels and 512 KiB in total. Retain
+the common script receipt with the native module source receipts and
+input digests. Reuse only the pinned, admitted module set for the tick.
 
 ### Scenario ground
 
@@ -383,8 +589,8 @@ URDF forward +X, left +Y and up +Z map to Sim local −Z, −X and +Y.
 Same-assembly primitive contact is suppressed. Ground and inter-assembly
 contacts remain enabled.
 
-ABI 2 route distance and delivery speed use its declared measured delivery
-link. Steering uses the driven chassis heading and measured motion. Named
+ABI 2 route distance and speed use its declared `observationLink`.
+Steering uses the driven chassis heading and measured motion. Named
 joint angles and velocities come from the previous completed step. Live and
 retained observations preserve a shared layout and a complete measured
 link transform table per tick in addition to chassis poses. The host reserves
@@ -439,30 +645,196 @@ to say that the recording [was generated by](https://www.w3.org/TR/prov-o/#wasGe
 this run. The recording's `dcterms:isReferencedBy` points to the report that
 identifies it. Both use the ordinary Artifact resource URI.
 
+Register the SDK SHACL shape with target class `SimulationRun` and an
+optional inverse `prov:wasGeneratedBy` path to `PoseRecording`. Use
+the expanded terms from the same projection. A class diagram can show
+this relationship before the person chooses a run. Only the record
+read can establish which recording belongs to a particular execution.
+
 No visible recording, an unavailable report or an inconsistent binding leaves
 only the independently authorized run node. Omission makes no statement about
 existence or a count. Denied runs yield no node. A person with only a recording
 grant can still read that artifact and its own description without any Sim call.
+
+### Eligible operations
+
+Use `sim__run_actions` through the [action reader](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#native-actions)
+to describe what the caller may do with the selected run. Check the current
+Task owner, report and candidate point before preparing any arguments.
+Each action identifies an existing, currently discoverable native operation.
+Keep a choice only when the reader can establish its eligibility. The
+reader uses separate bounded checks for optional comparison and native
+continuation. The default Background continuation must pass actual
+native admission. A stepped Browser parent cannot be continued with that
+default, while its initial point can qualify. An absent review destination,
+failed optional check or missing target permission withholds that choice.
+The reader never opens a solver or creates a Task.
+
+The subject is the admitted run status URI. Its retained revision is
+the report Artifact ID from that status. Require the exact revision for
+these choices, and the exact native point for a fork. Reopen the report
+and verify the Task binding before offering a choice. Map the revision
+directly to `report`, `childReport` or `parentReport` as appropriate.
+For a continuation also map the point to `forkPoint`. Use the registered
+SDK argument bindings. A caller can inspect or edit any additional native
+arguments before sending the operation.
+
+| Purpose | Existing operation | Evidence required now |
+|---|---|---|
+| Review a replay | `inspect_run` at the report and the Runs review link it supplies | A bound, readable recording with the correct producer, digest and replay input. |
+| Compare a child with its parent | `compare_nexus_fork` at the child report | A verified fork and current access to both reports and recordings. |
+| Continue at a boundary | `run` with the parent report and the chosen fork point | Permission to run, the native point, verified prefix, compatible inputs and current rights to use them. |
+
+Reading choices creates no Task. A client may inspect the target's schema
+and explicitly request one operation. The owner repeats admission from the
+actual arguments and the current grants. A stale or guessed point cannot
+be substituted for a verified boundary. A reader of the recording alone
+has no access to the run or its operations.
+
+### Evidence relationships
+
+Use the selected, authorized history to project typed links to input
+revisions, prior activities, measured events and their native receipts.
+Page larger sets using the SDK's relationship contract. A fork is informed
+by the parent execution at a particular point. A rerun may use the same
+inputs while producing entirely new events. A parent report alone proves
+neither physical continuation nor equivalence of event identities.
+The same event can occur in several selected histories. The original run,
+event reference and native receipt point determine its single origin.
+Recheck each source of the edge before revealing its endpoints, counts or
+citation. Keep the simpler run description available independently.
+
+#### Inspecting the evidence
+
+Keep inspection of a run's evidence separate from provider discovery and
+the lightweight run status. Use one caller-bound native projection for
+the history reader, its relationships and the portable export. Derive
+it on demand from the admitted Task, the selected terminal report, its
+recording, the history store and the actual source receipts. Do not
+maintain an additional graph, registry of experiments or export store.
+
+The resource `sim://runs/{run}/evidence` is the verified evidence for
+a retained Nexus execution. Obtain its Task with the same admission as
+status. Follow normal retry selection for the terminal report. Reopen
+the actual report and members and verify the producing Task, IDs, byte
+lengths, content digests and physical interpretation. Reuse the
+current Timeline's checked ancestry and native origins, including the
+point and measured tick of the fork. Keep an immediate rerun predecessor
+separate from a physical fork. A link to a report does not give a
+caller the right to read the producing Task. Check each required
+ancestor as that caller and decline a partial proof.
+
+Include the admitted logical and immutable contributing source receipts,
+their roles, the bound model for each participant, observation meaning,
+actual execution and instrument identities, exact member references and
+the verified native event origins. Use the inputs for this execution.
+Record the building Sim package version alongside the native Axionomy
+revision in the report. Retain the actual continuation fingerprint
+where the executor supplies it. A package version, binary fingerprint
+and repository revision identify different things. Never fill in a
+missing server source revision from what happens to be serving today.
+Check the selected recording here. An export reopens each ancestor's
+own evidence, including its required recording.
+
+Qualify the two authored worlds in one executable. Record the adapter
+selected by the actual physical host, the immutable rover module and each
+native opening. When saving local fixture products for another reader,
+use the same exact bytes for each receipt and file. Serialize a report
+once. A different indentation or field order changes its digest. Keep
+test identities and outputs separate from installed Task results.
+
+Capture a model source slot for each physical participant in admission
+order, including an explicit missing slot for inputs without a native
+source. Preserve separate visual slots in participant and link order.
+Repeated links may reuse the same checked bytes. Keep the source of each
+use, including missing native inputs and distinct contributors of identical
+content. Bind each slot to the matching
+vehicle, model content digest and recorded layout. Check the same order
+and cardinality against the admitted scenario and recording. Two identical
+models can have different sources or grants. Neither digest equality nor
+a later path lookup can recreate this association. Reopen the exact source
+for each occupied slot and recheck the digest of its bytes under each
+applicable scheme. Include these ordered bindings in the private admission
+fingerprint. A digest without a checked source is insufficient for a reproducible
+export. Do not supply a private fetch URL, command environment, signed
+locator or unfiltered Task request. Preserve a missing source as a
+limit on the evidence. Never invent a missing revision. The basic run,
+report and recording retain their own access rules.
+
+Each accepted event has a single native address
+`sim://runs/{run}/events/{point}`. The run here is the originating Task.
+The point is the canonical Axionomy point of the actual observation.
+Check that the origin, native reference, measured entity, tick and
+point agree with that Task's own retained event. A child cannot
+relabel an inherited observation. Reopen the native receipt and its
+support in the origin's history when the event is selected. An event
+read can establish an authorized receipt independently of access to the
+pose recording. Do not infer an event from a pose, label, action request or account balance.
+
+Pair the evidence and event resources with read-only JSON-LD
+descriptions through the SDK. Describe the evidence as a PROV Entity
+with `dcterms:subject` pointing to the run and
+`dcterms:references` to its checked products and events. Describe
+the event as an observation of the actual qualified class. Use the
+same `https://veoveo.ai/vocab/originatedIn` and
+`https://veoveo.ai/vocab/appearsIn` terms as the delivery mapping.
+An event in its own run's graph has both links to that run. Do not
+scan every descendant to answer an event read. The selected child's
+history establishes its own membership. Keep the native evidence
+and receipt citations available independently of the picture.
+
+For a run subject, the [relationship reader](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#concept-resolution-and-relationship-traversal)
+can show incoming `appearsIn` for every event in that history and
+`originatedIn` for those that originated there. Preserve the direction
+on incoming reads. A verified physical child is `prov:wasInformedBy`
+its actual parent. Its source revisions are `prov:used` only when
+admitted and confirmed at the corresponding owner. An accessible
+repository alone cannot identify a model. Check the actual revision
+under Repo's contract before linking to an ordinary revision URI.
+A missing optional peer or unrelated grant may omit that edge. Bound
+optional owner calls across the request, deduplicate identical
+revisions and keep independent local evidence usable. Report,
+recording and snapshot are distinct products. Use `prov:generated`
+from the activity to each checked product. Keep the lightweight run
+pair's existing recording projection separate. Bind paging to the
+selected subject and current authorized evidence. Reopen before
+paging and reject a cursor after any change.
 
 ## Native history and outputs
 
 The [Nexus stepper](src/nexus/physics.rs) issues one fixed-step command set
 and consumes the actual measurement. After applying authorized moves and
 updating measured positions, it checks upright support, route distance,
-speed and settling, then the authored delivery predicate. A qualifying
-arrival consumes one cargo asset and credits one delivered asset in the
-rover's native account. A rover that reaches its tick budget without a
-qualifying observation receives no delivery receipt. The callback runs after
-the deliveries for that tick have committed. Observation publication includes
-only the accepted effects.
+speed and settling, then the authored observation predicate. The first
+qualifying arrival for an entity commits its bound native exchange. In
+the delivery example this consumes one cargo asset and credits one
+delivered asset. The station example has its own law and balances.
+An entity that reaches the tick budget without a qualifying observation
+receives no event receipt. The callback runs after the observations for
+that tick have committed. Publish only the accepted effects.
 
 The [ledger](src/nexus/ledger.rs) uses the native Axionomy ref
-`runs/{task}/head`, event refs and observation facts. A delivery transaction
+`runs/{task}/head`, event refs and observation facts. An observation transaction
 binds the event's run, entity and exact measured tick to the observation,
 exchange, point and receipt. Native CAS advances only the expected live ref.
-An identical retry of a committed delivery recovers the same point and
+An identical retry of a committed observation recovers the same point and
 receipt. Reusing its identity with changed facts fails. Sim does not advance
 a second semantic counter as another source of truth.
+
+Use the same native transaction for an observation or an accepted
+economic move. For a selected move, let Studio resolve the candidate and
+assess its exact exchange at the chosen point. Carry that typed exchange
+to the ledger once. Apply it with Axionomy, then publish its step, live
+head, event reference and facts together. A stale head invalidates the
+assessment. Never evaluate the program a second time to reconstruct what
+was admitted. An identical command retry can recover the original receipt
+from the committed reference and facts even if an acknowledgement was lost.
+
+An economic commit and a measured physical outcome are distinct facts.
+A route acknowledgement requires the solver's measurement on the recorded
+effective tick. A failure in between leaves the commit identifiable with
+no asserted physical completion. A retry cannot spend the same permit
+again. No external service participates in this step.
 
 The [delivery knowledge example](../../examples/nexus-delivery/knowledge/index.md)
 uses OKF for definitions and Apache Ossie for relationships, measures and their
@@ -471,7 +843,8 @@ that includes it. The model owns the two counting expressions. Sim supplies the
 verified events that those expressions count.
 
 For a Nexus report, `inspect_timeline` accepts `includeEventOrigins` to resolve
-the accepted delivery events through the selected point. This is an explicit
+the accepted observation events through the selected point, including their
+qualified event types and the source of the event binding. This is an explicit
 request because it reads the evidence of earlier runs. Ordinary inspection
 needs only its own sources. The optional `eventOrigins` projection identifies
 the selected Task, the admitted report and snapshot digests for each run in
@@ -484,7 +857,7 @@ Start with the selected run's verified native history. Follow only an explicit
 fork boundary, never a rerun's parent reference alone. For each run, recheck
 Task ownership and its retained report, the caller's report and snapshot
 access and the native point and receipt bindings. Verify the parent's digest,
-Task, compatible inputs and shared boundary. The deliveries through that
+Task, compatible inputs and shared boundary. The observations through that
 boundary must agree on both sides. Resolve inherited events back to their
 original Task. Filter membership by the selected point's native ancestors,
 including itself. Equal ticks, entity names and segment numbers cannot prove
@@ -493,22 +866,22 @@ Missing, denied or inconsistent evidence fails the requested projection without
 returning a partial count or disclosing a denied source. The ordinary Timeline
 remains independently readable under its existing permissions.
 
-A scenario's optional `nativeEconomy` names a bounded native redb export or
+The required `world.economy` names a bounded native redb export or
 standard single-file Studio ZIP, `initialRef`, `candidateSets` and optional
 `effects`. The [package adapter](src/nexus/economy.rs) opens the verified
 bytes in memory and installs the native opening point, declared candidates
 and dependencies. It does not install unrelated history. The opening point
-must be a step-zero economy with the delivery rate and accounts the run needs.
-The built-in delivery economy is used when no package is declared. An
-authored effect binds one exact native exchange to one typed vehicle reroute.
-Native moves can also be purely economic. Move assessment and apply cannot
-call the delivery rate or change reserved delivery balances.
+must be a step-zero economy with the rates and accounts the bindings need.
+An omitted opening fails admission. An authored effect binds one exact
+native exchange to one typed vehicle reroute. Native moves can also be
+purely economic. Move assessment and apply cannot call a rate reserved
+for an observation or change its protected balances.
 
 ### Delivery metrics
 
 The SDK's [metric role](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#metric-role)
 links `compute_metric` to `resolve_metric` and `inspect_timeline` under runtime
-`veoveo-sim-delivery-v1`. Follow the tool names in the caller's listing. The
+`veoveo-sim-delivery-v2`. Follow the tool names in the caller's listing. The
 link appears only for a caller admitted to all three read tools. Each file
 and report still needs its owner's current permission.
 
@@ -548,6 +921,25 @@ or code supplied by a bundle. It uses the same verified event origins as
 and caller checks on every ancestor. Only a complete empty selection yields
 an empty event set. A zero for new events can also mean every event was inherited.
 
+The delivery profile is the only consumer here that requires the
+`https://veoveo.ai/vocab/Delivery` event class in the Ossie definition.
+The solver, command path, ledger and Timeline take their class from the
+world. Carry the selected qualified event class and the immutable source
+of its binding in the history projection, including at step zero. A
+delivery measure cannot return zero for an empty inspection history.
+After checking the retained Task and reading the defining source under
+current access, bind `eventOrigins.definitionSource` to its logical pin,
+actual immutable contributor, byte length and digest. The digest must
+equal the selected event definition fingerprint. A new reader reopens
+the same evidence and compares this complete binding, even for a
+selection with no observations. Keep the source addresses out of the
+shared recording and ordinary report.
+Check the history's admitted class, binding and each selected origin
+before counting. Recheck them in the independent consumer using the
+freshly opened definition and history. The new evidence shape has its
+own runtime identifier. Use a single runtime, source bundle and consumer
+contract for this release.
+
 The receipt binds the resolved definition and sources to the actual operation,
 report, requested and resolved point, history Task, native sources and event
 identities, unit and value. A trusted consumer reopens the definition with
@@ -561,6 +953,100 @@ reproducibility. It does not establish that a particular past invocation ran.
 Use fixed diagnostics for a stale definition, an incompatible profile,
 unreadable definition sources and incomplete native evidence. Diagnostics
 omit the location and identity of a refused input.
+
+### Portable evidence
+
+An export is a local, private copy made by the reader. Assemble an attached
+[RO-Crate 1.3](https://www.researchobject.org/ro-crate/specification/1.3/root-data-entity.html)
+under a new directory. Keep ordinary files beside `ro-crate-metadata.json`.
+The metadata descriptor names the root dataset `./`. Supply the dataset's
+name, description, export date, applicable terms of use and a
+`conformsTo` reference to the
+[Process Run Crate 0.6 profile](https://w3id.org/ro/wfrun/process/0.6).
+Give that profile its own `CreativeWork` entry. Identify the selected
+installation and provider so that local resource addresses have a scope.
+Export confers no permission to distribute the contents.
+
+Use the `https://w3id.org/ro/crate/1.3/context` context and an `@graph`.
+The metadata document describes itself as a `CreativeWork` with
+`about` pointing to the root and `conformsTo` pointing to
+`https://w3id.org/ro/crate/1.3`. Put the process profile on the root
+`Dataset`. Use a single ISO 8601 export date for `datePublished`.
+If the owners supply no reusable license, state in `license` that the
+export grants no additional rights. Do not invent a license or copy
+the license of the simulation software onto data supplied by a user.
+Link the root to the files with `hasPart` and to each execution with
+`mentions`. Each execution has its own `CreateAction`, an `instrument`
+identifying the actual software and its version, `object` references
+to its inputs and `result` references to its products. Include an
+agent or a time only when the native evidence and access allow it.
+The action describes execution. Use the native Task state to identify
+completion or failure. Keep a cancellation explicit without inferring
+failure. Report the physical mission outcome separately. A successful
+simulation can demonstrate that the vehicle missed its objective.
+
+Use the reader's ordinary profile to open the selected run and its exact
+ancestor chain. Require the permitted report, matching Task and native
+snapshot for each retained execution. Reopen the referenced definitions,
+programs, modules and observations as that reader. Fetch only the allowed
+products and pinned inputs from their owners. Verify each content digest,
+source pin, Task binding and fork boundary before committing the output.
+Recheck source grants before making the final directory visible. A moving
+head, unreadable required input, contradictory digest or incomplete chain
+prevents a complete export. Return a bounded explanation without naming
+a withheld participant. Omit inaccessible optional material and avoid
+leaking a reference to it in copied metadata or native files. If a required
+file embeds such a reference, withhold the export.
+
+Use one `CreateAction` per execution, including the parent and its fork.
+Each action identifies its instrument and version, permitted input
+objects, results and recorded completion status. Use measured start and
+end times only where the owner supplies them. Keep the native fork point,
+branch ownership, accepted observations, inherited origins and computation
+receipts with their actual inputs. Represent each included file once with
+its crate-relative path, media type, byte length, original identity and
+[SHA-256](https://schema.org/sha256) of the bytes written. Use a fixed
+collection of generated safe names, trusted typed identifiers and bounded
+lengths. Reject duplicate or escaping paths. Exclude credentials, access
+headers, transient URLs and private session data from the crate and logs.
+
+The local exporter is part of the reviewed Sim source. Run it on a
+Computer with the ordinary installed CLI and a private output directory.
+Select the installation, Task and matching report explicitly. Derive
+the ancestry and inputs through the evidence resources. Verify any
+requested measures with the local, reviewed consumer and current
+definition and Timeline reads. Never load that consumer, a script or an
+executable from a selected input. If the export contains program bytes,
+copy them as inert data.
+
+Use the native CLI for the caller's resource reads, tool calls and
+immutable Lore sources. Confirm the expected repository and revision
+on each fresh checkout. Select only the admitted files. Check logical
+and contributing source identities and bytes even when the checkout
+already contains the same content. Use Artifact's current download
+contract and the Computer's standard transfer policy. Keep temporary
+credentials in private transfer configuration only for that individual
+operation. Do not follow a redirect or put a transfer address on the
+command line. Delete temporary material on failure and success. Bound
+the total number and length of files, working time and output bytes.
+Reopen the evidence for each execution before publishing the local
+directory. An exact identifier never means that the caller still has
+access. Build in a new private workspace and publish to a fresh
+destination without replacing unrelated files.
+
+For each imported module identify the checked logical and contributing
+files by native receipt. The private interpreter checks the original
+locator against the selected contributor. Keep that locator out of the
+crate. The digest of the full private script admission is an attestation
+by the owner. A reader can check it against a fresh authorized admission.
+An offline reader can independently recompute the included file digests
+and compare the public module pins, but lacks the private locator needed
+to reconstruct that internal digest.
+
+An independent reader can open the crate without Veoveo, follow the root
+to the executions, match inputs and products, and recompute the file
+digests. A replay recording by itself cannot prove a measured exchange or
+reconstruct the inputs necessary for a new execution.
 
 ### Retention and retry
 
@@ -615,8 +1101,8 @@ subscription or control.
 
 A reroute needs a bounded destination, an active owned Task and a fresh UUID
 command ID. It enters a run-owned bounded inbox. The stepper resets the
-affected rover's settling counter and replies after the measured step uses
-the new route. A delivered rover stays delivered. An identical command ID and
+affected vehicle's settling counter and replies after the measured step uses
+the new route. A completed observation remains committed. An identical command ID and
 arguments can recover its applied result while active. Changing a request
 under an existing ID, an invalid route or a stopped run is refused. Ending the
 run resolves pending commands. The recording preserves the acknowledged
@@ -677,8 +1163,10 @@ inherit earlier controls.
 
 For a selected native run the **View ontology** action opens the
 [Hub catalog](https://github.com/VeoveoAI/veoveo-hub/blob/main/crates/veoveo-hub/DESIGN.md#live-catalog)
-at the current run's status resource URI. A retained report can also
-open its report and recording as separate Artifact records. Each link
+at the current run's status resource URI. For a retained Nexus report,
+**Evidence graph** opens that run's evidence resource so a person can
+follow the measured events to their originating runs. The same report
+can open its report and recording as separate Artifact records. Each link
 names only its own record. A report is not authority to read a Task or a
 recording. The catalog resolves each description again as the current
 reader. The action uses top-level navigation through the existing App
@@ -742,8 +1230,8 @@ strategy or physics executes during inspection.
 ### Nexus delivery Timeline
 
 A retained Nexus report's producer and recorded head must agree with the
-exported Task ref where present. Each delivery or move link checks the actual
-event ref, native ancestry and observed tick. A delivery also checks the
+exported Task ref where present. Each observation or move link checks the actual
+event ref, native ancestry and observed tick. An observation also checks the
 replayed native receipt. A run with no qualifying arrival has its valid
 native initial state and any other accepted economic history. Tick zero is
 the only initial physical sample. A native point without a proved measured
@@ -799,20 +1287,20 @@ verified input and initial measured frame agree.
 
 Consumed prefix commands and inherited receipts keep their ancestor
 identities. An authored reroute pending on the boundary belongs to the child
-once its solver applies it. The child has its own accepted moves, delivery
+once its solver applies it. The child has its own accepted moves, observation
 events, snapshots and recording. It cannot rewrite the parent's report, native
 refs or evidence.
 
 Studio **Moves** reads an offered set and exact native point. **Apply** sends
 the same program and a command UUID through `sim__apply_move`. The runtime
-assesses the offered single exchange, checks the current point, and applies
-it through native Studio. A physical effect must receive solver
+assesses the offered single exchange through Studio, checks the current
+point and commits it through Axionomy. A physical effect must receive solver
 acknowledgement and the native receipt binds the effective tick. A purely
 economic move has no route effect. Identical retries return the original
 result. A stale point or mismatched command ID is refused and the UI requires a
 new deliberate choice. The fork form uses the same offer contract before any
-world starts and rechecks it in the child. This command cannot bypass
-measured delivery.
+world starts and rechecks it in the child. This command cannot manufacture
+a measured event.
 
 ### Browsing explicit derived simulation runs
 

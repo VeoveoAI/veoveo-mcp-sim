@@ -36,12 +36,166 @@ pub(crate) struct Admitted {
 pub(crate) struct AdmittedNexus {
     pub request: RunCall,
     pub input: InputDigests,
+    pub(super) script: super::script::Admission,
+    pub(super) world: super::world::Admission,
     #[serde(default, skip_serializing_if = "super::visuals::Sources::is_empty")]
     pub(super) visual_sources: super::visuals::Sources,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_report: Option<ParentRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<fork::Binding>,
+}
+
+impl AdmittedNexus {
+    pub(crate) fn check_interpretation(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.script.digest()? == self.input.script
+                && self.world.meaning()? == self.input.world
+                && self.script.models.len() == self.input.vehicles.len()
+                && self.script.visuals.len() == self.input.visuals.len()
+                && self.script.setup.len().checked_add(1) == Some(self.input.setup_data.len()),
+            "the retained interpretation differs from its admission token"
+        );
+        Ok(())
+    }
+    pub(super) fn matches_models(&self, replay: &crate::api::replay::Replay) -> bool {
+        let observed = replay.vehicles.iter().flat_map(|vehicle| {
+            vehicle.parts.iter().filter_map(move |part| {
+                part.visual
+                    .as_ref()
+                    .map(|visual| (&vehicle.entity, &part.link, &visual.sha256))
+            })
+        });
+        serde_json::to_value(&self.input).is_ok_and(|input| replay.matches_input(&input))
+            && self.script.models.len() == replay.vehicles.len()
+            && self
+                .script
+                .models
+                .iter()
+                .zip(&replay.vehicles)
+                .all(|(model, vehicle)| model.entity == vehicle.entity)
+            && self
+                .script
+                .visuals
+                .iter()
+                .zip(&self.input.visuals)
+                .map(|(slot, digest)| (&slot.entity, &slot.link, digest))
+                .eq(observed)
+    }
+    pub(crate) fn matches_report(&self, document: &serde_json::Value) -> Result<bool> {
+        Ok(
+            document["inputDigests"] == serde_json::to_value(&self.input)?
+                && document["parentReport"] == serde_json::to_value(&self.parent_report)?
+                && document["forkOrigin"] == serde_json::to_value(&self.fork)?
+                && execution(document)? == self.request.execution,
+        )
+    }
+    pub(crate) fn definition_source(&self) -> Result<crate::api::NativeSourceReceipt> {
+        self.world.definition_source()
+    }
+    pub(crate) async fn reauthorize_interpretation(
+        &self,
+        hub: url::Url,
+        caller: veoveo_hub_sdk::client::HubClient,
+    ) -> Result<()> {
+        self.check_interpretation()?;
+        let reader = super::fetch::Reader::new(hub, caller)?;
+        anyhow::ensure!(
+            self.script.script.modules.len() == self.script.modules.len(),
+            "retained module count differs"
+        );
+        for pin in &self.script.script.modules {
+            let source = self
+                .script
+                .modules
+                .get(&pin.import_path)
+                .context("retained module source unavailable")?;
+            anyhow::ensure!(
+                pin.identity == reader.lore_url(&source.contributor)?.as_str()
+                    && pin.revision == source.contributor.revision.as_str()
+                    && pin.digest == source.digest,
+                "retained module pin differs"
+            );
+        }
+        // Reopen each exact native source once. A model's slot also binds the
+        // public SHA-256 of the actual compiled bytes, independent of the
+        // SHA-384 receipt for its logical/contributing source.
+        let mut receipts: Vec<(
+            &crate::api::NativeSourceReceipt,
+            Option<&crate::api::Digest>,
+        )> = Vec::new();
+        receipts.extend(
+            self.script
+                .scenario
+                .iter()
+                .map(|source| (source, Some(&self.input.scenario))),
+        );
+        receipts.extend(self.script.modules.values().map(|source| (source, None)));
+        receipts.extend(
+            self.script
+                .setup
+                .iter()
+                .zip(&self.input.setup_data)
+                .filter_map(|(source, digest)| {
+                    source.as_ref().map(|source| (source, Some(digest)))
+                }),
+        );
+        receipts.extend(
+            self.script
+                .models
+                .iter()
+                .zip(&self.input.vehicles)
+                .filter_map(|(model, digest)| {
+                    model.source.as_ref().map(|source| (source, Some(digest)))
+                }),
+        );
+        receipts.extend(
+            self.script
+                .visuals
+                .iter()
+                .zip(&self.input.visuals)
+                .filter_map(|(visual, digest)| {
+                    visual.source.as_ref().map(|source| (source, Some(digest)))
+                }),
+        );
+        receipts.extend(self.world.receipts().map(|source| (source, None)));
+        receipts.push((
+            &self.world.economy,
+            Some(
+                self.input
+                    .setup_data
+                    .last()
+                    .context("missing native economy digest")?,
+            ),
+        ));
+        let mut seen: Vec<(&crate::api::NativeSourceReceipt, crate::api::Digest)> = Vec::new();
+        for (receipt, expected) in receipts {
+            let digest = if let Some((_, digest)) = seen.iter().find(|(prior, _)| *prior == receipt)
+            {
+                digest.clone()
+            } else {
+                anyhow::ensure!(
+                    receipt.bytes <= super::economy::MAX_PACKAGE_BYTES,
+                    "retained source size exceeds its bound"
+                );
+                let source = reader
+                    .get_lore(&receipt.logical, &receipt.logical.path, receipt.bytes)
+                    .await?;
+                anyhow::ensure!(
+                    source.receipt(receipt.logical.clone())? == *receipt,
+                    "retained interpretation source changed"
+                );
+                let digest = source.digest();
+                seen.push((receipt, digest.clone()));
+                digest
+            };
+            anyhow::ensure!(
+                expected.is_none_or(|expected| expected == &digest),
+                "retained source bytes differ from the bound input"
+            );
+        }
+        Ok(())
+    }
 }
 
 pub(super) const RETENTION_PENDING: &str = "simulation_retention_pending";
@@ -72,10 +226,7 @@ fn stopped_report_matches(
     Ok(report["backend"] == "nexus"
         && retention::stopped(report)
         && report["invocationId"] == json!(task.as_uuid())
-        && report["inputDigests"] == serde_json::to_value(&nexus.input)?
-        && execution(report)? == nexus.request.execution
-        && report["parentReport"] == serde_json::to_value(&nexus.parent_report)?
-        && report["forkOrigin"] == serde_json::to_value(&nexus.fork)?)
+        && nexus.matches_report(report)?)
 }
 
 pub(super) fn execution(report: &serde_json::Value) -> Result<RunExecution> {
@@ -281,6 +432,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
             let caller = ctx.client()?;
             let client = ArtifactClient::new(caller.clone(), work.http.clone());
             let parent = verify_parent(&nexus, &ctx, &client).await?;
+            nexus.check_interpretation()?;
             let verified = verify(work.hub.clone(), caller, &nexus.request, &nexus.input).await?;
             Ok((client, verified, parent))
         },
@@ -371,18 +523,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
             if outcome == "cancelled" && !ctx.cancellation_token().is_cancelled() {
                 outcome = "interrupted";
             }
-            physical = Some(json!({
-                "mission":{"status":outcome,"lastTick":recording.frames.last().map(|frame| frame.tick),
-                    "deliveries":recording.deliveries,"point":recording.native_head},
-                "semanticSnapshotSha256":digest(&native)
-            }));
-            if let (Some(physical), Some(economy)) = (&mut physical, &recording.native_economy) {
-                physical["mission"]["nativeEconomy"] = serde_json::to_value(economy)?;
-                if !recording.native_moves.is_empty() {
-                    physical["mission"]["nativeMoves"] =
-                        serde_json::to_value(&recording.native_moves)?;
-                }
-            }
+            physical = Some(physical_report(&recording, &digest(&native), outcome)?);
         }
         Err(error) => {
             fork_failure = error.downcast_ref::<ForkFailure>().copied();
@@ -414,7 +555,7 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         "invocationId":task.as_uuid(),
         "backend":"nexus",
         "execution":execution,
-        "executables":{"axionomyRevision":crate::facts::AXIONOMY_REVISION},
+        "executables":{"axionomyRevision":crate::facts::AXIONOMY_REVISION,"simPackageVersion":env!("CARGO_PKG_VERSION")},
         "nexusStopped":true,
         "executionGateClosed":false,
         "inputDigests":nexus.input,
@@ -495,6 +636,26 @@ pub(crate) async fn run(work: &Work, ctx: TaskContext) -> Result<TaskTransition>
         task_result::<RunCall>(&product)
             .map_err(|error| anyhow::anyhow!(error.message.to_string()))?,
     )?)
+}
+
+// Share the physical report serialization between the Task and native qualification.
+pub(super) fn physical_report(
+    recording: &physics::Recording,
+    snapshot: &crate::api::Digest,
+    outcome: &str,
+) -> Result<serde_json::Value> {
+    let mut physical = json!({
+        "mission":{"status":outcome,"lastTick":recording.frames.last().map(|frame| frame.tick),
+            "observations":recording.observations,"point":recording.native_head},
+        "semanticSnapshotSha256":snapshot
+    });
+    if let Some(economy) = &recording.native_economy {
+        physical["mission"]["nativeEconomy"] = serde_json::to_value(economy)?;
+        if !recording.native_moves.is_empty() {
+            physical["mission"]["nativeMoves"] = serde_json::to_value(&recording.native_moves)?;
+        }
+    }
+    Ok(physical)
 }
 
 #[cfg(test)]
@@ -649,6 +810,8 @@ mod tests {
         };
         let digests = InputDigests {
             scenario: input.digest(),
+            script: super::super::fetch::sha384(b"script fixture"),
+            world: super::super::world::fixture::meaning(),
             vehicles: Vec::new(),
             setup_data: Vec::new(),
             visuals: Vec::new(),
@@ -825,11 +988,14 @@ mod tests {
     #[test]
     fn stopped_report_must_match_the_original_admitted_evidence() {
         let task = TaskId::new();
-        let input =
-            json!({"scenario": digest(b"scenario"), "vehicles":[digest(b"model")], "setupData":[]});
+        let (_, script) =
+            super::super::script::fixture("fn scenario(){#{} } fn qualifies(d,s,n){false}");
+        let (_, world, _) =
+            super::super::world::fixture::build(&[super::super::world::fixture::rover("fixture")]);
+        let input = json!({"scenario":digest(b"scenario"),"script":script.digest().unwrap(),"world":world.meaning().unwrap(),"vehicles":[digest(b"model")],"setupData":[]});
         let nexus = serde_json::from_value(json!({
             "request":{"scenarioUrl":"https://scenario.example/delivery.rhai"},
-            "input":input,
+            "input":input,"script":script,"world":world,
         }))
         .unwrap();
         let report = json!({

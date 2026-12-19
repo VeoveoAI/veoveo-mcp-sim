@@ -4,7 +4,7 @@
 lanes at a WGS84 street anchor. The same native warehouse economy as the
 [delivery example](../nexus-delivery/README.md) records each rover's
 delivery and offers an east-rover detour. `delivery.rhai` runs one Husky
-locally without a map or authored economy.
+locally without a geographic anchor, using the same authored warehouse opening and direct route policy. The model declares `base_link` as its observation link.
 
 `delivery-on-elevation.rhai` uses the same two lanes and warehouse on an
 independently authored elevation grid. Both lanes cross a 60 mm rise sampled
@@ -27,11 +27,10 @@ From this directory, build the controller and the existing warehouse package.
 rustc --edition 2024 --crate-type cdylib --target wasm32-unknown-unknown \
   -C opt-level=2 -C panic=abort -C strip=debuginfo husky_drive.rs -o husky_drive.wasm
 axionomy package build ../nexus-delivery/warehouse-economy warehouse.zip
+cp ../nexus-delivery/{warehouse-world.rhai,warehouse-world.jsonld,physical-world.jsonld} .
 ```
 
-Publish the scenarios, controller, warehouse package, and `visual/` directory
-together at ordinary caller-readable URLs. Enter the URL of one scenario in
-Sim. The chassis and all four continuous wheels have measured poses. The
+Publish the scenarios, shared world module and definitions, controller, warehouse package and `visual/` directory together in an immutable caller-readable Lore revision. Enter the exact URL of one scenario in Sim. The chassis and all four continuous wheels have measured poses. The
 local and geographic viewers may use their separate chassis and wheel
 visuals when the caller can read the package.
 

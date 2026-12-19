@@ -1,11 +1,13 @@
 //! Caller-authorized Nexus scenarios and per-vehicle WebAssembly.
+pub(crate) mod actions;
 pub(crate) mod browser;
 pub(crate) mod compare;
 pub(crate) mod economy;
+pub(crate) mod evidence;
 pub(crate) mod family;
 mod fetch;
 mod fork;
-mod ledger;
+pub(crate) mod ledger;
 pub(crate) mod live;
 pub(crate) mod metric;
 mod model;
@@ -13,7 +15,10 @@ mod physics;
 pub(crate) mod recording_geography;
 pub(crate) mod script;
 mod task;
+#[cfg(test)]
+mod test_world;
 mod visuals;
+pub(crate) mod world;
 pub(crate) use task::{Admitted, AdmittedNexus, run};
 
 use crate::api::{
@@ -25,9 +30,7 @@ use crate::api::{
 use crate::physics_kernel::vehicle;
 use crate::relationships::{ParentRun, ParentUnavailable};
 use anyhow::{Context as _, Result, ensure};
-use rhai::{
-    AST, Engine, EvalAltResult, ImmutableString, Scope, module_resolvers::StaticModuleResolver,
-};
+use rhai::{AST, Engine, EvalAltResult, Scope};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use veoveo_hub_sdk::client::HubClient;
@@ -47,6 +50,8 @@ pub(crate) struct InvalidScenario(String);
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InputDigests {
     scenario: Digest,
+    script: veoveo_types::Sha384Digest,
+    pub(crate) world: crate::api::ObservationMeaning,
     vehicles: Vec<Digest>,
     setup_data: Vec<Digest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -62,8 +67,7 @@ struct Scenario {
     max_ticks: u32,
     geographic_anchor: Option<GeographicAnchor>,
     ground: Option<GroundGrid>,
-    #[serde(default)]
-    native_economy: Option<economy::Specification>,
+    world: world::Specification,
 }
 
 pub(crate) fn ground_digest(ground: &GroundGrid) -> Result<Digest> {
@@ -146,37 +150,22 @@ struct Rules {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StepHook {
     Tick,
-    Delivery,
+    Observation,
 }
 
 impl StepHook {
     fn name(self) -> &'static str {
         match self {
             Self::Tick => "on_tick",
-            Self::Delivery => "on_delivery",
+            Self::Observation => "on_observation",
         }
     }
 
-    fn from_ast(ast: &AST) -> Result<Option<Self>> {
-        let defined = |hook: Self| {
+    fn from_ast(ast: &AST) -> Option<Self> {
+        [Self::Tick, Self::Observation].into_iter().find(|hook| {
             ast.iter_functions()
-                .any(|function| function.name == hook.name())
-        };
-        let hook = match (defined(Self::Tick), defined(Self::Delivery)) {
-            (false, false) => None,
-            (true, false) => Some(Self::Tick),
-            (false, true) => Some(Self::Delivery),
-            (true, true) => anyhow::bail!("define only one of on_tick and on_delivery"),
-        };
-        if let Some(hook) = hook {
-            ensure!(
-                ast.iter_functions()
-                    .any(|function| function.name == hook.name() && function.params.len() == 2),
-                "expected {} with 2 parameters",
-                hook.name()
-            );
-        }
-        Ok(hook)
+                .any(|function| function.name == hook.name() && function.params.len() == 2)
+        })
     }
 }
 
@@ -185,7 +174,7 @@ struct TickRover {
     entity: String,
     distance_m: f64,
     speed_mps: f64,
-    delivered_this_tick: bool,
+    observed_this_tick: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -196,18 +185,13 @@ struct AuthoredRoute {
 }
 
 impl Rules {
-    fn new(ast: &AST) -> Result<Self> {
-        let step_hook = StepHook::from_ast(ast)?.map(|hook| {
-            let mut engine = rhai_engine();
-            engine.set_max_operations(10_000);
-            register_tick_rover(&mut engine);
-            (hook, engine)
-        });
-        Ok(Self {
-            engine: rhai_engine(),
-            ast: ast.clone_functions_only(),
+    fn new(ast: AST, observation: Engine, after_step: Engine) -> Self {
+        let step_hook = StepHook::from_ast(&ast).map(|hook| (hook, after_step));
+        Self {
+            engine: observation,
+            ast,
             step_hook,
-        })
+        }
     }
 
     fn after_step(
@@ -219,7 +203,7 @@ impl Rules {
         let Some((hook, engine)) = &self.step_hook else {
             return Ok(None);
         };
-        if *hook == StepHook::Delivery && !delivered {
+        if *hook == StepHook::Observation && !delivered {
             return Ok(None);
         }
         let name = hook.name();
@@ -248,19 +232,19 @@ impl Rules {
         Ok(Some(route))
     }
 
-    fn delivery(&self, distance_m: f32, speed_mps: f32, settled_ticks: u32) -> Result<bool> {
+    fn qualifies(&self, distance_m: f32, speed_mps: f32, settled_ticks: u32) -> Result<bool> {
         self.engine
             .call_fn(
                 &mut Scope::new(),
                 &self.ast,
-                "delivered",
+                "qualifies",
                 (
                     f64::from(distance_m),
                     f64::from(speed_mps),
                     i64::from(settled_ticks),
                 ),
             )
-            .map_err(|error| script_error("delivery condition", error.position()))
+            .map_err(|error| script_error("observation predicate", error.position()))
     }
 }
 
@@ -270,8 +254,8 @@ fn register_tick_rover(engine: &mut Engine) {
         .register_get("entity", |rover: &mut TickRover| rover.entity.clone())
         .register_get("distance_m", |rover: &mut TickRover| rover.distance_m)
         .register_get("speed_mps", |rover: &mut TickRover| rover.speed_mps)
-        .register_get("delivered_this_tick", |rover: &mut TickRover| {
-            rover.delivered_this_tick
+        .register_get("observed_this_tick", |rover: &mut TickRover| {
+            rover.observed_this_tick
         });
 }
 
@@ -284,7 +268,7 @@ struct Loaded {
     rules: Rules,
     rovers: Vec<vehicle::Vehicle>,
     digests: InputDigests,
-    economics: Option<economy::Authored>,
+    economics: economy::Authored,
     browser_inputs: Vec<browser::VehicleModule>,
 }
 
@@ -293,17 +277,22 @@ struct Prepared {
     rules: Rules,
     models: Vec<model::Compiled>,
     digests: InputDigests,
-    economics: Option<economy::Authored>,
+    economics: economy::Authored,
     browser_inputs: Vec<browser::VehicleModule>,
     visual_sources: visuals::Sources,
+    script: script::Admission,
+    world: world::Admission,
+    scenario_url: String,
 }
+
+type SetupDigest = (Digest, Option<crate::api::NativeSourceReceipt>);
 
 #[derive(Clone)]
 struct SetupUrls {
     reader: fetch::Reader,
     base: url::Url,
     handle: tokio::runtime::Handle,
-    digest_log: Arc<Mutex<Vec<Option<Digest>>>>,
+    digest_log: Arc<Mutex<Vec<Option<SetupDigest>>>>,
 }
 
 impl SetupUrls {
@@ -325,46 +314,22 @@ impl SetupUrls {
             .block_on(self.reader.get(url, limit))
             .map_err(|_| "scenario setup input is unavailable")?;
         let digest = source.digest();
+        let receipt = self
+            .reader
+            .logical_scenario(&source)
+            .and_then(|logical| logical.map(|pin| source.receipt(pin)).transpose())
+            .map_err(|_| "scenario setup source identity is unavailable")?;
         let output = project(source).map_err(|_| "scenario setup input has invalid content")?;
-        *log.last_mut().expect("reserved fetch") = Some(digest);
+        *log.last_mut().expect("reserved fetch") = Some((digest, receipt));
         Ok(output)
     }
-}
-
-fn rhai_engine() -> Engine {
-    let mut engine = Engine::new();
-    engine
-        .set_module_resolver(StaticModuleResolver::new())
-        .set_max_operations(300_000)
-        .set_max_expr_depths(64, 32)
-        .set_max_call_levels(32)
-        .set_max_array_size(4096)
-        .set_max_map_size(256)
-        .set_max_string_size(MAX_SCENARIO_BYTES)
-        .on_print(|_| {})
-        .on_debug(|_, _, _| {});
-    engine
-}
-
-fn setup_engine(
-    fetch: impl Fn(ImmutableString) -> Result<String, Box<EvalAltResult>> + Send + Sync + 'static,
-    describe_vehicle: impl Fn(ImmutableString) -> Result<VehicleModel, Box<EvalAltResult>>
-    + Send
-    + Sync
-    + 'static,
-) -> Engine {
-    let mut engine = rhai_engine();
-    model::register(&mut engine);
-    register_tick_rover(&mut engine);
-    engine.register_fn("fetch", fetch);
-    engine.register_fn("describe_vehicle", describe_vehicle);
-    engine
 }
 
 struct Setup {
     scenario: Scenario,
     rules: Rules,
     scenario_sha256: Digest,
+    script: script::Admission,
     setup_data: Vec<Digest>,
     urls: SetupUrls,
 }
@@ -384,9 +349,16 @@ async fn setup(
         expected.is_none_or(|digest| *digest == scenario_sha256),
         "scenario bytes do not match the expected input"
     );
+    let logical = reader.logical_scenario(&source)?;
+    let admitted = logical.clone().map(|pin| source.receipt(pin)).transpose()?;
+    let base = logical
+        .as_ref()
+        .map(|source| reader.lore_url(source))
+        .transpose()?
+        .unwrap_or(source.url.clone());
     let urls = SetupUrls {
         reader,
-        base: source.url,
+        base,
         handle: tokio::runtime::Handle::current(),
         digest_log: Arc::new(Mutex::new(Vec::new())),
     };
@@ -394,7 +366,11 @@ async fn setup(
         let source = std::str::from_utf8(&source.bytes)?;
         let fetch = urls.clone();
         let models = urls.clone();
-        let engine = setup_engine(
+        let (engine, rules, mut script) = script::admit(
+            source,
+            admitted,
+            &urls.reader,
+            &urls.handle,
             move |relative| {
                 fetch.read(relative.as_str(), MAX_FETCH_BYTES, |source| {
                     Ok(String::from_utf8(source.bytes)?)
@@ -405,13 +381,9 @@ async fn setup(
                     Ok(model::compile(&source)?.info)
                 })
             },
-        );
-        let ast = engine
-            .compile(source)
-            .map_err(|error| script_error("compilation", error.position()))?;
-        let rules = Rules::new(&ast)?;
+        )?;
         let value = engine
-            .call_fn::<rhai::Map>(&mut Scope::new(), &ast, "scenario", ())
+            .call_fn::<rhai::Map>(&mut Scope::new(), &rules.ast, "scenario", ())
             .map_err(|error| script_error("scenario setup", error.position()))?;
         // Rhai floats are f64. Decode the normal numeric representation before
         // narrowing the physical fields to the solver's f32 contract.
@@ -422,8 +394,8 @@ async fn setup(
             .map_err(|_| anyhow::anyhow!("scenario() returned an invalid configuration"))?;
         scenario.validate()?;
         // Require the callback shape and return type before admitting the run.
-        rules.delivery(0.0, 0.0, 0)?;
-        let setup_data = urls
+        rules.qualifies(0.0, 0.0, 0)?;
+        let setup_inputs = urls
             .digest_log
             .lock()
             .expect("setup fetches are serial")
@@ -431,10 +403,13 @@ async fn setup(
             .cloned()
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| anyhow::anyhow!("a scenario setup fetch did not return usable bytes"))?;
+        let (setup_data, native_setup) = setup_inputs.into_iter().unzip();
+        script.setup = native_setup;
         Ok(Setup {
             scenario,
             rules,
             scenario_sha256,
+            script,
             setup_data,
             urls,
         })
@@ -462,6 +437,7 @@ async fn load(
         scenario,
         rules,
         scenario_sha256,
+        mut script,
         mut setup_data,
         urls,
     } = setup(
@@ -474,21 +450,14 @@ async fn load(
         expected.map(|input| &input.scenario),
     )
     .await?;
-    let economics = if let Some(specification) = &scenario.native_economy {
-        let url = urls
-            .base
-            .join(&specification.url)
-            .map_err(|_| anyhow::anyhow!("invalid native economy package URL"))?;
-        let package = urls.reader.get(url, economy::MAX_PACKAGE_BYTES).await?;
-        setup_data.push(package.digest());
-        Some(economy::Authored::admit(
-            specification,
-            &package.bytes,
-            &scenario.vehicles,
-        )?)
-    } else {
-        None
-    };
+    let (world, economics, package_digest) = world::admit(
+        &urls.reader,
+        script.scenario.as_ref().map(|receipt| &receipt.logical),
+        &scenario.world,
+        &scenario.vehicles,
+    )
+    .await?;
+    setup_data.push(package_digest);
     let mut models = Vec::with_capacity(scenario.vehicles.len());
     let mut browser_inputs = Vec::new();
     let mut vehicle_digests = Vec::with_capacity(scenario.vehicles.len());
@@ -500,8 +469,21 @@ async fn load(
             .join(&input.vehicle_url)
             .map_err(|_| anyhow::anyhow!("invalid vehicle URL"))?;
         let (mut model, module) = compiled(&urls.reader, url).await?;
+        let source = urls
+            .reader
+            .logical_scenario(&module)?
+            .map(|logical| module.receipt(logical))
+            .transpose()?;
+        script.models.push(script::ModelAdmission {
+            entity: input.entity.clone(),
+            source,
+        });
         let visuals = match &mut model.ground {
-            Some(ground) => visual_admission.bind(&urls.reader, &module, ground).await?,
+            Some(ground) => {
+                visual_admission
+                    .bind(&urls.reader, &module, &input.entity, ground)
+                    .await?
+            }
             None => Default::default(),
         };
         visual_digests.extend(visuals.values().cloned());
@@ -535,8 +517,11 @@ async fn load(
             .filter_map(|(input, model)| Some((input.physical_config(), model.ground.as_ref()?)));
         crate::physics_kernel::validate_assembly_terrain(ground, assemblies)?;
     }
+    script.visuals.extend_from_slice(visual_admission.slots());
     let digests = InputDigests {
         scenario: scenario_sha256,
+        script: script.digest()?,
+        world: world.meaning()?,
         vehicles: vehicle_digests,
         setup_data,
         visuals: visual_digests,
@@ -554,6 +539,9 @@ async fn load(
         economics,
         browser_inputs,
         visual_sources: visual_admission.sources(),
+        script,
+        world,
+        scenario_url: urls.base.to_string(),
     })
 }
 
@@ -596,6 +584,14 @@ pub(crate) async fn list_models(
         scenario_sha256,
         vehicles,
     })
+}
+
+fn compatible_fork_placement(
+    tick: u32,
+    parent: crate::api::RunExecution,
+    child: crate::api::RunExecution,
+) -> bool {
+    tick == 0 || parent == child
 }
 
 pub(crate) async fn admit<F, Fut>(
@@ -652,8 +648,11 @@ where
                 Some(point) => {
                     let evidence = fork::read(&report, run, point, &artifacts).await?;
                     ensure!(
-                        evidence.binding.tick == 0
-                            || task::execution(&report.document)? == request.execution,
+                        compatible_fork_placement(
+                            evidence.binding.tick,
+                            task::execution(&report.document)?,
+                            request.execution
+                        ),
                         "a stepped fork needs the parent's execution location; use Run again to choose another location"
                     );
                     Some(evidence)
@@ -697,10 +696,7 @@ where
                 .as_ref()
                 .and_then(|(_, _, fork)| fork.as_ref())
                 .context("missing native fork evidence")?;
-            let economy = prepared
-                .economics
-                .as_ref()
-                .context("this scenario has no authored native moves")?;
+            let economy = &prepared.economics;
             let engine = axionomy_engine::Engine::new(axionomy_store::Store::from_bytes(
                 &evidence.snapshot,
             )?)?;
@@ -709,15 +705,22 @@ where
                 .scenario
                 .vehicles
                 .iter()
-                .map(|vehicle| ledger::account(&vehicle.entity))
-                .collect::<Result<Vec<_>>>()?;
-            economy
+                .map(|vehicle| vehicle.entity.clone())
+                .collect::<Vec<_>>();
+            let checked = economy
                 .check(&engine, &command, &rovers)
                 .map_err(|error| anyhow::anyhow!("{}", error.message()))?;
+            ensure!(
+                checked.reroute.is_none() || economy.route_policy.native,
+                "native route proposals are not admitted by this world"
+            );
         }
+        request.scenario_url = Some(prepared.scenario_url.clone());
         Ok::<_, anyhow::Error>(AdmittedNexus {
             request,
             input: prepared.digests,
+            script: prepared.script,
+            world: prepared.world,
             visual_sources: prepared.visual_sources,
             fork: parent
                 .as_ref()
@@ -770,20 +773,17 @@ where
             Some(&required),
         )
         .await?;
-        let economy = prepared
-            .economics
-            .as_ref()
-            .context("this scenario has no authored native moves")?;
+        let economy = &prepared.economics;
         let engine =
             axionomy_engine::Engine::new(axionomy_store::Store::from_bytes(&evidence.snapshot)?)?;
         let rovers = prepared
             .scenario
             .vehicles
             .iter()
-            .map(|vehicle| ledger::account(&vehicle.entity))
-            .collect::<Result<Vec<_>>>()?;
+            .map(|vehicle| vehicle.entity.clone())
+            .collect::<Vec<_>>();
         economy
-            .offers(&engine, evidence.point, input.set, &rovers)
+            .offers_native(&engine, evidence.point, input.set, &rovers)
             .map_err(|error| anyhow::anyhow!("{}", error.message()))
     };
     inspect
@@ -800,7 +800,10 @@ fn retained_scenario(task: TaskSnapshot, expected: &InputDigests) -> Option<Stri
 
 fn saved_scenario(request: serde_json::Value, expected: &InputDigests) -> Option<String> {
     let saved: Admitted = serde_json::from_value(request).ok()?;
-    if saved.nexus.input != *expected {
+    if saved.nexus.input != *expected
+        || saved.nexus.script.digest().ok()? != expected.script
+        || saved.nexus.world.meaning().ok()? != expected.world
+    {
         return None;
     }
     saved.nexus.request.scenario_url
@@ -870,12 +873,15 @@ mod rerun_tests {
         let artifact = veoveo_mcp_artifact::contract::ArtifactId::new();
         let task = TaskId::new();
         let command = uuid::Uuid::new_v4();
+        let (_, script) = script::fixture("fn scenario(){#{} } fn qualifies(d,s,n){false}");
+        let (_, world, _) = world::fixture::build(&[world::fixture::rover("fixture")]);
         let admitted = serde_json::json!({
             "nexus": {
                 "request":{"scenarioUrl":"https://fixture.example/a.rhai",
                     "parentReport":artifact,"forkPoint":point,
                     "forkMove":{"set":"warehouse/dispatch","program":"chosen program","commandId":command}},
-                "input":{"scenario":"aa".repeat(32),"vehicles":["bb".repeat(32)],"setupData":["cc".repeat(32)]},
+                "input":{"scenario":"aa".repeat(32),"script":script.digest().unwrap(),"world":world.meaning().unwrap(),"vehicles":["bb".repeat(32)],"setupData":["cc".repeat(32)]},
+                "script":script,"world":world,
                 "parent_report":{"artifact":artifact,"sha256":"ff".repeat(32)},
                 "fork":{"parentTask":task,"point":point,"tick":0}
             }
@@ -953,8 +959,12 @@ mod rerun_tests {
 
     #[test]
     fn owner_task_source_is_usably_bound_only_to_the_exact_report_inputs() {
+        let (_, script) = script::fixture("fn scenario(){#{} } fn qualifies(d,s,n){false}");
+        let (_, world, _) = world::fixture::build(&[world::fixture::rover("fixture")]);
         let expected = InputDigests {
             scenario: crate::admission::digest(b"scenario"),
+            script: script.digest().unwrap(),
+            world: world.meaning().unwrap(),
             vehicles: vec![
                 crate::admission::digest(b"first"),
                 crate::admission::digest(b"second"),
@@ -973,6 +983,8 @@ mod rerun_tests {
                     fork_move: None,
                 },
                 input: expected.clone(),
+                script,
+                world,
                 visual_sources: Default::default(),
                 parent_report: None,
                 fork: None,
@@ -1143,9 +1155,11 @@ mod gpu_integration {
                             .as_slice()
                     }),
                 );
-            axum::serve(listener, app).await.unwrap();
+            axum::serve(listener, test_world::publisher(app, None))
+                .await
+                .unwrap();
         });
-        let hub = url::Url::parse("http://unused.invalid/").unwrap();
+        let hub = url::Url::parse(&origin).unwrap();
         let caller = HubClient::new(
             hub.join("mcp/testing").unwrap(),
             reqwest::Client::new(),
@@ -1153,7 +1167,7 @@ mod gpu_integration {
         );
         let request = RunCall {
             execution: crate::api::RunExecution::Background,
-            scenario_url: Some(format!("{origin}/delivery-with-moves.rhai")),
+            scenario_url: Some(test_world::source(&origin, "delivery-with-moves.rhai")),
             parent_report: None,
             fork_point: None,
             fork_move: None,
@@ -1273,8 +1287,8 @@ mod gpu_integration {
             );
         }
         assert_eq!(result.mission_outcome, "completed");
-        assert_eq!(replay.deliveries.len(), 2);
-        assert_ne!(replay.deliveries[0].tick, replay.deliveries[1].tick);
+        assert_eq!(replay.observations.len(), 2);
+        assert_ne!(replay.observations[0].tick, replay.observations[1].tick);
         assert_husky_native_deliveries(&store, &result, &replay);
         if let Some(verifier) = graded_verifier {
             check_graded_browser_verifier(verifier, &replay);
@@ -1283,7 +1297,7 @@ mod gpu_integration {
             "recorded_bytes={} delivery_ticks={:?}",
             bytes.len(),
             replay
-                .deliveries
+                .observations
                 .iter()
                 .map(|delivery| delivery.tick)
                 .collect::<Vec<_>>()
@@ -1327,7 +1341,7 @@ mod gpu_integration {
                     0
                 };
                 if replay
-                    .deliveries
+                    .observations
                     .iter()
                     .any(|delivery| delivery.entity == vehicle.entity && delivery.tick == tick)
                 {
@@ -1358,8 +1372,8 @@ mod gpu_integration {
         assert_eq!(previous.step, 0);
         let reader = store.read().unwrap();
         let root = format!("runs/{}", result.invocation);
-        assert_eq!(result.deliveries.len(), replay.deliveries.len());
-        for (delivery, recorded) in result.deliveries.iter().zip(&replay.deliveries) {
+        assert_eq!(result.observations.len(), replay.observations.len());
+        for (delivery, recorded) in result.observations.iter().zip(&replay.observations) {
             let point = delivery.point;
             let segment = reader.run(point.run).unwrap().unwrap();
             assert_eq!(segment.from, Some(previous));
@@ -1383,7 +1397,7 @@ mod gpu_integration {
 
             assert_eq!(recorded.entity, delivery.entity);
             assert_eq!(recorded.tick, delivery.tick);
-            assert_eq!(recorded.event, format!("delivery/{}", delivery.entity));
+            assert_eq!(recorded.event, format!("observation/{}", delivery.entity));
             let event = format!("{root}/{}", recorded.event);
             assert_eq!(
                 reader.reference(&event.parse().unwrap()).unwrap(),
@@ -1406,7 +1420,7 @@ mod gpu_integration {
             let link = vehicle
                 .parts
                 .iter()
-                .position(|part| Some(part.link.as_str()) == vehicle.delivery_link.as_deref())
+                .position(|part| Some(part.link.as_str()) == vehicle.observation_link.as_deref())
                 .unwrap();
             let offset = predecessors
                 .iter()
@@ -1496,9 +1510,17 @@ mod gpu_integration {
                             }
                         }),
                     );
-            axum::serve(listener, app).await.unwrap();
+            axum::serve(
+                listener,
+                test_world::publisher(
+                    app,
+                    Some(test_world::package("nexus-delivery/warehouse-economy")),
+                ),
+            )
+            .await
+            .unwrap();
         });
-        let hub = url::Url::parse("http://unused.invalid/").unwrap();
+        let hub = url::Url::parse(&origin).unwrap();
         let caller = HubClient::new(
             hub.join("mcp/testing").unwrap(),
             reqwest::Client::new(),
@@ -1506,7 +1528,7 @@ mod gpu_integration {
         );
         let request = RunCall {
             execution: crate::api::RunExecution::Background,
-            scenario_url: Some(format!("{origin}/delivery.rhai")),
+            scenario_url: Some(test_world::source(&origin, "delivery.rhai")),
             parent_report: None,
             fork_point: None,
             fork_move: None,
@@ -1532,7 +1554,7 @@ mod gpu_integration {
         let run = async |name: &str| {
             let request = RunCall {
                 execution: crate::api::RunExecution::Background,
-                scenario_url: Some(format!("{origin}/{name}.rhai")),
+                scenario_url: Some(test_world::source(&origin, &format!("{name}.rhai"))),
                 parent_report: None,
                 fork_point: None,
                 fork_move: None,
@@ -1600,7 +1622,7 @@ mod gpu_integration {
                 );
             }
             assert_eq!(replay.last_tick(), 120);
-            assert!(replay.deliveries.is_empty());
+            assert!(replay.observations.is_empty());
             endpoint.abort();
             return;
         }
@@ -1613,8 +1635,8 @@ mod gpu_integration {
             moving.part_poses[wheel].rotation_xyzw,
             first.part_poses[wheel].rotation_xyzw
         );
-        assert_eq!(vehicle.delivery_link.as_deref(), Some("cargo"));
-        let [delivery] = replay.deliveries.as_slice() else {
+        assert_eq!(vehicle.observation_link.as_deref(), Some("cargo"));
+        let [delivery] = replay.observations.as_slice() else {
             let end = replay.frame(replay.last_tick());
             panic!(
                 "expected a cargo receipt after {} ticks; final root {:?}, cargo {:?}",
@@ -1647,7 +1669,7 @@ mod gpu_integration {
             powered_distance > idle_distance + 0.10,
             "{powered_distance} versus idle {idle_distance} m"
         );
-        assert!(idle.deliveries.is_empty());
+        assert!(idle.observations.is_empty());
 
         let turn = run("turned").await;
         let turn_bytes = serde_json::to_vec(&turn).unwrap();
@@ -1688,7 +1710,7 @@ mod gpu_integration {
             crossed_with_cargo_behind,
             "the off-axis run did not exercise the chassis passing the cargo target"
         );
-        let [delivered] = turn_replay.deliveries.as_slice() else {
+        let [delivered] = turn_replay.observations.as_slice() else {
             panic!("turned cargo did not deliver at its own measured pose");
         };
         let cargo = turn_replay.frame(delivered.tick).part_poses[cargo].translation_m;
@@ -1761,10 +1783,18 @@ mod gpu_integration {
                             }
                         }),
                     );
-            axum::serve(listener, app).await.unwrap();
+            axum::serve(
+                listener,
+                test_world::publisher(
+                    app,
+                    Some(test_world::package("nexus-delivery/warehouse-economy")),
+                ),
+            )
+            .await
+            .unwrap();
         });
         let http = reqwest::Client::new();
-        let hub = url::Url::parse("http://unused.invalid/").unwrap();
+        let hub = url::Url::parse(&origin).unwrap();
         let caller = HubClient::new(
             hub.join("mcp/testing").unwrap(),
             http,
@@ -1774,7 +1804,7 @@ mod gpu_integration {
         let run = async |name: &str| {
             let request = RunCall {
                 execution: crate::api::RunExecution::Background,
-                scenario_url: Some(format!("{origin}/{name}.rhai")),
+                scenario_url: Some(test_world::source(&origin, &format!("{name}.rhai"))),
                 parent_report: None,
                 fork_point: None,
                 fork_move: None,
@@ -1821,11 +1851,11 @@ mod gpu_integration {
             west > east + 0.1,
             "gain alters the measured trajectory, {east} vs {west}"
         );
-        let deliveries = completed["deliveries"].as_array().unwrap();
-        assert_eq!(deliveries.len(), 2);
-        assert_eq!(deliveries[0]["entity"], "rover-west");
-        assert_eq!(deliveries[1]["entity"], "rover-east");
-        for (index, delivery) in deliveries.iter().enumerate() {
+        let observations = completed["observations"].as_array().unwrap();
+        assert_eq!(observations.len(), 2);
+        assert_eq!(observations[0]["entity"], "rover-west");
+        assert_eq!(observations[1]["entity"], "rover-east");
+        for (index, delivery) in observations.iter().enumerate() {
             assert_eq!(delivery["point"]["step"].as_u64(), Some(index as u64 + 1));
             assert_eq!(delivery["receipt"]["exchange"]["rate"], "deliver");
         }
@@ -1833,7 +1863,7 @@ mod gpu_integration {
         let miss: Value = run("short").await;
         assert_eq!(miss["missionOutcome"], "failed");
         assert_eq!(miss["frames"].as_array().unwrap().len(), 2);
-        assert!(miss["deliveries"].as_array().unwrap().is_empty());
+        assert!(miss["observations"].as_array().unwrap().is_empty());
         assert!(miss["reroutes"].as_array().unwrap().is_empty());
         assert_eq!(miss["authoredReroutes"][0]["sourceTick"], 1);
         assert_eq!(miss["authoredReroutes"][0]["disposition"], "runFinished");
@@ -1841,8 +1871,8 @@ mod gpu_integration {
             "delivery run {} measured {} frames; x positions at tick 60 are {east:.6} m and {west:.6} m; delivery ticks {} and {}",
             completed["invocation"],
             frames.len(),
-            deliveries[0]["tick"],
-            deliveries[1]["tick"]
+            observations[0]["tick"],
+            observations[1]["tick"]
         );
         tokio::time::timeout(
             Duration::from_secs(180),
@@ -1861,14 +1891,14 @@ mod gpu_integration {
     ) {
         let request = RunCall {
             execution: crate::api::RunExecution::Background,
-            scenario_url: Some(format!("{origin}/long.rhai")),
+            scenario_url: Some(test_world::source(origin, "long.rhai")),
             parent_report: None,
             fork_point: None,
             fork_move: None,
         };
         let scripted = RunCall {
             execution: crate::api::RunExecution::Background,
-            scenario_url: Some(format!("{origin}/scripted.rhai")),
+            scenario_url: Some(test_world::source(origin, "scripted.rhai")),
             parent_report: None,
             fork_point: None,
             fork_move: None,

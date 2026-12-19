@@ -25,11 +25,11 @@ wasmi = { version = "=2.0.5", default-features = false, features = ["std", "stab
 zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 axum = "=0.8.9"
 base64 = "0.22.1"
-axionomy = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
-axionomy-authoring = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
-axionomy-engine = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
-axionomy-studio-api = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
-axionomy-store = { git = "https://github.com/BiomaAI/axionomy", rev = "e61a44ea776f6a9cb5f8341895ce541a69623141" }
+axionomy = { git = "https://github.com/BiomaAI/axionomy", rev = "1468c9378416841c94f907f023ef788d00dc3189" }
+axionomy-authoring = { git = "https://github.com/BiomaAI/axionomy", rev = "1468c9378416841c94f907f023ef788d00dc3189" }
+axionomy-engine = { git = "https://github.com/BiomaAI/axionomy", rev = "1468c9378416841c94f907f023ef788d00dc3189" }
+axionomy-studio-api = { git = "https://github.com/BiomaAI/axionomy", rev = "1468c9378416841c94f907f023ef788d00dc3189" }
+axionomy-store = { git = "https://github.com/BiomaAI/axionomy", rev = "1468c9378416841c94f907f023ef788d00dc3189" }
 rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "no_time", "serde", "internals", "metadata"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.157"
@@ -48,16 +48,18 @@ tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = "0.7.20"
 tracing = "0.1.44"
 url = "=2.5.9"
-veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "92a2990d5036cc25e4f6a392a3d58b7762c27494", default-features = false }
-veoveo-hub-sdk-cli = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "92a2990d5036cc25e4f6a392a3d58b7762c27494", default-features = false }
+veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "ce8f8273772eaa6e5ca386065d6e68afb207952e", default-features = false }
+veoveo-hub-sdk-cli = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "ce8f8273772eaa6e5ca386065d6e68afb207952e", default-features = false }
 futures = "0.3.34"
-veoveo-task = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "559157ce1223890edf94b581446b611431d9b0a1" }
-veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "559157ce1223890edf94b581446b611431d9b0a1" }
-veoveo-skills = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "559157ce1223890edf94b581446b611431d9b0a1" }
-veoveo-mcp-repo = { git = "https://github.com/VeoveoAI/veoveo-mcp-repo", rev = "78aa54e2f576c357ae1e3c79eea342f92279f00b", default-features = false }
-veoveo-mcp-thumb = { git = "https://github.com/VeoveoAI/veoveo-mcp-thumb", rev = "ab48158bd622ba3d54c313c8f126f3c2c7e3d2c3", default-features = false }
-veoveo-mcp-usd = { git = "https://github.com/VeoveoAI/veoveo-mcp-usd", rev = "e7081d953174746bc820bef16a24c736138ed0f4", default-features = false }
-veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "5cd04d50b582bd4b361612b4e3c40ac18d16ddbf", default-features = false }
+veoveo-rhai = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "4e281388302855aad16ea8115b103f14dea69d46", features = ["receipts"] }
+veoveo-ontology = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "4e281388302855aad16ea8115b103f14dea69d46", features = ["jsonld"] }
+veoveo-task = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "4e281388302855aad16ea8115b103f14dea69d46" }
+veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "4e281388302855aad16ea8115b103f14dea69d46" }
+veoveo-skills = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "4e281388302855aad16ea8115b103f14dea69d46" }
+veoveo-mcp-repo = { git = "https://github.com/VeoveoAI/veoveo-mcp-repo", rev = "c69cdbfff41fac89820efb1e9a263d70ba8ca110", default-features = false }
+veoveo-mcp-thumb = { git = "https://github.com/VeoveoAI/veoveo-mcp-thumb", rev = "f9171738b0702bc6aefe114556eff5058ddd9469", default-features = false }
+veoveo-mcp-usd = { git = "https://github.com/VeoveoAI/veoveo-mcp-usd", rev = "8d86d2a0df0944bea4403cb77470a5f662e67841", default-features = false }
+veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "4ae8577b28883374ed1ca5b600e9f69af217cbc6", default-features = false }
 rmcp = { version = "=3.12.1", git = "https://github.com/VeoveoAI/rust-sdk", rev = "8aef998adaaad529fe6445df22e2a7bb141fd5a9", features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
 
 [profile.wasm-release]

@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
-pub const AXIONOMY_REVISION: &str = "e61a44ea776f6a9cb5f8341895ce541a69623141";
+pub const AXIONOMY_REVISION: &str = "1468c9378416841c94f907f023ef788d00dc3189";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(

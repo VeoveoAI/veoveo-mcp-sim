@@ -7,7 +7,7 @@ use crate::{
     nexus::{
         admit,
         fork::{Binding, Evidence},
-        verify,
+        test_world, verify,
     },
 };
 use axionomy::path;
@@ -103,9 +103,11 @@ async fn the_selected_warehouse_move_controls_the_first_child_step_and_records_i
                     async move { ([("content-type", "application/wasm")], guest).into_response() }
                 }),
             );
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(listener, test_world::publisher(app, None))
+            .await
+            .unwrap();
     });
-    let hub = url::Url::parse("http://unused.invalid/").unwrap();
+    let hub = url::Url::parse(&origin).unwrap();
     let caller = HubClient::new(
         hub.join("mcp/testing").unwrap(),
         reqwest::Client::new(),
@@ -113,7 +115,7 @@ async fn the_selected_warehouse_move_controls_the_first_child_step_and_records_i
     );
     let request = RunCall {
         execution: crate::api::RunExecution::Background,
-        scenario_url: Some(format!("{origin}/delivery.rhai")),
+        scenario_url: Some(test_world::source(&origin, "delivery.rhai")),
         parent_report: None,
         fork_point: None,
         fork_move: None,
@@ -142,8 +144,8 @@ fn check(first: Loaded, fresh: Loaded, directory: &Path) {
     let child_store = directory.join("child.redb");
     let stop = CancellationToken::new();
     let parent_run = run(first, parent, &parent_store, &stop, None).unwrap();
-    let [selected, parent_delivery] = parent_run.deliveries.as_slice() else {
-        panic!("the parent must finish its deliveries")
+    let [selected, parent_delivery] = parent_run.observations.as_slice() else {
+        panic!("the parent must finish its observations")
     };
     assert_eq!(selected.entity, "rover-west");
     let fork_tick = selected.tick;
@@ -173,8 +175,9 @@ fn check(first: Loaded, fresh: Loaded, directory: &Path) {
         point,
         continuation_id: parent_run.continuation_id.unwrap(),
         recording: Replay::read(&parent_pose).unwrap(),
+        refused: parent_run.refused_reroutes,
         authored: parent_run.authored_reroutes,
-        deliveries: parent_run.deliveries,
+        observations: parent_run.observations,
         moves: Vec::new(),
         snapshot: parent_native.clone(),
     };
@@ -198,8 +201,8 @@ fn check(first: Loaded, fresh: Loaded, directory: &Path) {
     let route = movement.reroute.as_ref().unwrap();
     assert_eq!(route.effective_tick, movement.effective_tick);
     assert_eq!(route.destination_xz_m, [10.25, -1.5]);
-    let [inherited, delivery] = child_run.deliveries.as_slice() else {
-        panic!("the child must also finish its deliveries")
+    let [inherited, delivery] = child_run.observations.as_slice() else {
+        panic!("the child must also finish its observations")
     };
     assert_eq!(inherited.point, point);
     assert!(delivery.tick > parent_tick);
@@ -224,8 +227,8 @@ fn check(first: Loaded, fresh: Loaded, directory: &Path) {
         [10.25, -1.5]
     );
     let native = std::fs::read(child_store).unwrap();
-    let report = json!({"taskId":child,"physical":{"mission":{
-        "lastTick":replay.last_tick(), "point":child_run.native_head, "deliveries":child_run.deliveries,
+    let report = json!({"taskId":child,"inputDigests":child_run.input_digests,"physical":{"mission":{
+        "lastTick":replay.last_tick(), "point":child_run.native_head, "observations":child_run.observations,
         "nativeMoves":child_run.native_moves,"nativeEconomy":child_run.native_economy
     }}});
     let timeline = project_nexus(

@@ -54,15 +54,15 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
   const history = { point:'native:0',package:{name:family},document:{source:{key:family},frames:[]} };
   if(nexusTimeline){
    if(nexusTaskInputReuse!==null)report.taskInputReuse=nexusTaskInputReuse;
-   const {nexusDeliveries,recordedPoint}=nexusTimeline;
-   report.document={backend:'nexus',physical:{mission:{status:nexusDeliveries.length?'completed':'failed',
-    lastTick:551,deliveries:nexusDeliveries,point:recordedPoint}},outputs:{semanticSnapshot:{artifact:'fixture-snapshot'}}};
+   const {nexusObservations,recordedPoint}=nexusTimeline;
+   report.document={backend:'nexus',inputDigests:{world:{label:'Delivery'}},physical:{mission:{status:nexusObservations.length?'completed':'failed',
+    lastTick:551,observations:nexusObservations,point:recordedPoint}},outputs:{semanticSnapshot:{artifact:'fixture-snapshot'}}};
    if(nexusTimeline.taskId)report.document.taskId=nexusTimeline.taskId;
    if(nexusTimeline.execution)report.document.execution=nexusTimeline.execution;
    if(nexusTimeline.continuationId)report.document.executables={nexusContinuation:nexusTimeline.continuationId};
    if(nexusTimeline.moveOffers)report.document.physical.mission.nativeEconomy={name:'warehouse'};
    if(nexusTimeline.forkOrigin)Object.assign(report.document,{forkOrigin:nexusTimeline.forkOrigin,parentReport:{artifact:nexusTimeline.parentReport}});
-   Object.assign(history,nexusTimeline,{report:report.report});
+   Object.assign(history,{nexusMeaning:{label:"Delivery"}},nexusTimeline,{report:report.report});
   }
   assets.report=report.report;assets.unavailable=null;assets.trial=null;
   assets.relatedRuns=relatedRuns;
@@ -1972,34 +1972,38 @@ test('Recent runs keeps comparison controls and exposes a deliberate watch actio
  watch.onclick();await settle();
  assert.equal(app.nativeCalls.filter(call=>call.method==='ui/open-link').length,1);
 });
+const observationMeaning = (kind,label)=>({eventType:`https://veoveo.ai/vocab/${kind}`,label,definition:'sha384:'+'a'.repeat(96),interpretation:'sha384:'+'b'.repeat(96)});
+const observationWorlds=[null,observationMeaning('Delivery','Delivery'),observationMeaning('StationInspection','Station inspection')];
 test('Recent Nexus runs distinguish recorded forks, execution, outcomes and known zero values',async()=>{
  const first={report:'fixture-report',scenario:'Nexus delivery',outcome:'completed',
   createdAt:'2026-11-24T06:02:00Z',recordingAvailable:true,
-  nexusSummary:{execution:'browser',forkTick:253,lastTick:570,deliveryCount:2}};
+  nexusSummary:{execution:'browser',forkTick:253,lastTick:570,observationCount:2,eventLabel:'Delivery'}};
  const app=fixture('motion',{ownOrigin:false,listing:[first,
   {...first,report:'background',recordingAvailable:false,outcome:'failed',
-   nexusSummary:{execution:'background',forkTick:0,lastTick:0,deliveryCount:0}},
+   nexusSummary:{execution:'background',forkTick:0,lastTick:0,observationCount:0,eventLabel:'Station inspection'}},
   {...first,report:'failed-before-measuring',recordingAvailable:false,outcome:'infrastructure_failed',
    nexusSummary:{execution:'browser'}},
   {...first,report:'one-delivery',recordingAvailable:false,
-   nexusSummary:{execution:'background',lastTick:351,deliveryCount:1}},
+   nexusSummary:{execution:'background',lastTick:351,observationCount:1}},
+  {...first,report:'station',recordingAvailable:false,nexusSummary:{execution:'background',lastTick:310,observationCount:1,eventLabel:'Station inspection'}},
   {...first,report:'unknown',recordingAvailable:false,nexusSummary:{execution:'other'}},
   {...first,report:'denied',recordingAvailable:false,detailsUnavailable:true}
  ]});
  await settle();
  const rows=app.ids.get('reports').querySelectorAll('.run-item');
  assert.deepEqual(rows.map(row=>row.querySelector('strong').textContent),[
-  'Fork at tick 253','Fork at tick 0','Browser run','1 delivery','Nexus Delivery','Nexus Delivery'
+  'Fork at tick 253','Fork at tick 0','Browser run','1 observation','1 observation · Station inspection','Nexus Delivery','Nexus Delivery'
  ]);
- assert.equal(rows[0].querySelector('small').textContent,'Browser · 2 deliveries · Ended at tick 570');
- assert.equal(rows[1].querySelector('small').textContent,'Background · 0 deliveries · Ended at tick 0');
- assert.match(rows[0].attributes['aria-label'],/^Fork at tick 253 · Browser · 2 deliveries · Ended at tick 570 · Completed · .+$/);
+ assert.equal(rows[0].querySelector('small').textContent,'Browser · 2 observations · Delivery · Ended at tick 570');
+ assert.equal(rows[1].querySelector('small').textContent,'Background · 0 observations · Station inspection · Ended at tick 0');
+ assert.match(rows[0].attributes['aria-label'],/^Fork at tick 253 · Browser · 2 observations · Delivery · Ended at tick 570 · Completed · .+$/);
  assert.match(rows[1].attributes['aria-label'],/Ended at tick 0 · Failed · .+$/);
  assert.match(rows[2].attributes['aria-label'],/^Browser run · Infrastructure Failed · .+$/);
- assert.match(rows[3].attributes['aria-label'],/^1 delivery · Background · Ended at tick 351/);
- assert.doesNotMatch(rows[2].textContent,/0 deliveries|Ended at tick/);
+ assert.match(rows[3].attributes['aria-label'],/^1 observation · Background · Ended at tick 351/);
+ assert.doesNotMatch(rows[2].textContent,/0 observations|Ended at tick/);
  assert.doesNotMatch(rows[3].textContent,/Original|Rerun/);
- assert.doesNotMatch(rows[5].textContent,/Browser|Fork at|deliveries|Ended at/);
+ assert.match(rows[4].attributes['aria-label'],/^1 observation · Station inspection · Background · Ended at tick 310/);
+ assert.doesNotMatch(rows[6].textContent,/Browser|Fork at|observations|Ended at/);
  assert.equal(rows[0].attributes['aria-pressed'],'true');
  assert.equal(rows[0].parentElement.querySelector('input').attributes['aria-label'],`Select ${rows[0].attributes['aria-label']} for comparison`);
  const watch=rows[0].parentElement.querySelector('.run-watch');
@@ -2022,7 +2026,7 @@ test('a typed Nexus refusal labels Recent runs and derived children without chan
  ];
  const report={report:parent,scenario:'Nexus delivery',outcome:'completed',createdAt:item.createdAt};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:parent,
-  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}},
+  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}},
   listing:[report,...rows],derivedPages:{initial:{reports:rows,nextCursor:null}}});
  await settle();
  const recent=app.ids.get('reports').querySelectorAll('.run-item');
@@ -2248,7 +2252,7 @@ test('read-only Nexus review still opens the native Timeline without rerun or fo
  const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
  const root='run-'+'a'.repeat(32)+':0',point='run-'+'a'.repeat(32)+':1';
  const nexusTimeline={point,recordedPoint:point,ancestors:[root,point],continuationId:'ab'.repeat(32),
-  nexusDeliveries:[{entity:'first',tick:20,point}],document:{frames:[{}]}};
+  nexusObservations:[{entity:'first',tick:20,point}],document:{frames:[{}]}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusRecording:recording,
    nexusOrigin:'https://hub.example',nexusCanRun:false});
  await settle();
@@ -2316,7 +2320,7 @@ const vehicleButton=app=>app.ids.get('inspection').querySelectorAll('button').fi
 
 const scriptReport=(id,execution,lastTick,scenarioSha256=checkedProjectVehicles.scenarioSha256)=>({
  report:'019a5b30-0000-7000-8000-0000000000'+id,detailsUnavailable:false,scenario:'Nexus delivery',
- outcome:'completed',createdAt:'2026-11-24T06:02:00Z',nexusSummary:{scenarioSha256,execution,lastTick,deliveryCount:2},
+ outcome:'completed',createdAt:'2026-11-24T06:02:00Z',nexusSummary:{scenarioSha256,execution,lastTick,observationCount:2},
 });
 const scriptSection=app=>app.ids.get('project-inspection').querySelector('.script-runs')||
  app.ids.get('inspection').querySelector('.script-runs');
@@ -2342,8 +2346,8 @@ test('explicit read-only Projects inspection matches authorized script bytes and
  assert.equal(actionNamed(panel,'Use this pinned scenario with Nexus'),undefined);
  const links=script.querySelectorAll('.run-item');
  assert.equal(links.length,2);
- assert.match(links[0].textContent,/2 deliveries · Browser · Ended at tick 421 · Completed · .+/);
- assert.match(links[1].textContent,/2 deliveries · Background · Ended at tick 420 · Completed · .+/);
+ assert.match(links[0].textContent,/2 observations · Browser · Ended at tick 421 · Completed · .+/);
+ assert.match(links[1].textContent,/2 observations · Background · Ended at tick 420 · Completed · .+/);
  assert.equal(app.calls.filter(name=>name==='list_runs').length,1);
  await links[0].onclick();await settle();
  assert.deepEqual(app.openedReports,[browser.report]);
@@ -2641,10 +2645,10 @@ test('another scenario bookmark leaves a pending launch and its acknowledged Tas
  assert.equal(bookmarkRun(app).length,1);
 });
 
-test('the Nexus App selects a verified delivery point without assuming pose recording access',async()=>{
+for(const meaning of observationWorlds) test(`the Nexus App selects a verified ${meaning?.label??'generic observation'} point without pose access`,async()=>{
  const ancestors=['run-'+'a'.repeat(32)+':0','run-'+'b'.repeat(32)+':1','run-'+'c'.repeat(32)+':2'];
  const delivery={entity:'rover-east',tick:299,point:ancestors[1]};
- const history={nexusDeliveries:[delivery,{entity:'warehouse-cart',tick:551,point:ancestors[2]}],
+ const history={nexusMeaning:meaning,nexusObservations:[delivery,{entity:'warehouse-cart',tick:551,point:ancestors[2]}],
   point:ancestors[2],recordedPoint:ancestors[2],ancestors,document:{frames:[{exchange:{}},{exchange:{}}]}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline:history});
  await settle();
@@ -2652,26 +2656,26 @@ test('the Nexus App selects a verified delivery point without assuming pose reco
  assert.match(panel.textContent,/Timeline/);
  assert.match(panel.textContent,/A pose recording is not available/);
  assert.equal(app.selectedHistories[0].recordedPoint,ancestors[2]);
- const button=panel.querySelectorAll('button').find(item=>item.textContent==='Inspect rover-east delivery · tick 299');
+ const button=panel.querySelectorAll('button').find(item=>item.textContent===`Inspect ${meaning?.label??'observation'} · rover-east · tick 299`);
  assert.ok(button);
  await button.onclick();await settle();
  const read=app.readRequests.filter(request=>request.name==='inspect_timeline').at(-1);
  assert.deepEqual(JSON.parse(JSON.stringify(read.args)),{report:app.report.report});
  assert.equal(app.selectedHistories.at(-1).point,ancestors[2]);
  assert.equal(app.selectedHistories.at(-1).focusStep,1);
- assert.match(panel.querySelectorAll('p').find(item=>item.attributes['aria-live']==='polite').textContent,/rover-east delivered at tick 299/);
+ assert.match(panel.querySelectorAll('p').find(item=>item.attributes['aria-live']==='polite').textContent,new RegExp(`${meaning?.label??'Observation'} · rover-east · tick 299`));
  assert.equal(app.calls.includes('run'),false);
  assert.equal(app.calls.includes('inspect_assets'),false);
 });
 
 test('the Nexus App shows a genuine step-zero miss and preserves the physical report when history is denied',async()=>{
  const point='run-'+'a'.repeat(32)+':0';
- const nexusTimeline={nexusDeliveries:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
+ const nexusTimeline={nexusObservations:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
  for(const denied of [false,true]){
   const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,historyFailures:Number(denied)});
   await settle();
   const panel=app.ids.get('inspection');
-  assert.match(panel.textContent,/No deliveries were recorded/);
+  assert.match(panel.textContent,/No observations were recorded/);
   assert.equal(app.selectedHistories.length,denied?0:1);
   assert.match(panel.textContent,denied?/Timeline did not load/:/Initial semantic state/);
   assert.doesNotMatch(panel.textContent,/temporary provider-specific failure/);
@@ -2691,18 +2695,18 @@ test('retained ontology controls independently read the selected run, report and
  const point='run-'+'a'.repeat(32)+':0';
  const liveFamily={manualPoll:true,statuses:{[run]:{run,state:'completed',report,observations:null,execution:'background'}}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,appLocation:true,nexusReportId:report,nexusRecording:recording,liveFamily,
-  nexusTimeline:{taskId:run,point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}}});
+  nexusTimeline:{taskId:run,point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}}});
  await settle();
  const actions=app.ids.get('inspection').querySelectorAll('div').find(item=>item.attributes['aria-label']==='Ontology records');
  assert.ok(actions);
- for(const [label,uri] of [['View ontology','sim://runs/'+run],['Report ontology','artifact://artifacts/'+report],['Recording ontology','artifact://artifacts/'+recording]]){
+ for(const [label,uri] of [['View ontology','sim://runs/'+run],['Evidence graph','sim://runs/'+run+'/evidence'],['Report ontology','artifact://artifacts/'+report],['Recording ontology','artifact://artifacts/'+recording]]){
   const button=actions.querySelectorAll('button').find(item=>item.textContent===label);
   assert.ok(button);
   const native=app.nativeCalls.length,reads=app.readRequests.filter(call=>call.name==='inspect_run').length;
   await button.onclick();
   assert.equal(app.readRequests.filter(call=>call.name==='inspect_run').length,reads+1);
   const navigation=app.nativeCalls.slice(native);
-  if(label==='View ontology')assert.equal(navigation[0].params.uri,'sim://runs/'+run);
+  if(label==='View ontology'||label==='Evidence graph')assert.equal(navigation[0].params.uri,'sim://runs/'+run);
   else assert.equal(navigation.some(call=>call.method==='resources/read'),false);
   assert.equal(navigation.at(-2).method,'ai.veoveo/app-location');
   assert.equal(navigation.at(-2).params.arguments.report,report);
@@ -2721,7 +2725,7 @@ test('recording actions stay directly below the selected tick across a native Ti
  const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
  const ancestors=['run-'+'a'.repeat(32)+':0','run-'+'b'.repeat(32)+':1','run-'+'c'.repeat(32)+':2'];
  const nexusTimeline={point:ancestors[2],recordedPoint:ancestors[2],ancestors,document:{frames:[{},{}]},
-  nexusDeliveries:[{entity:'rover-east',tick:299,point:ancestors[1]},{entity:'warehouse-cart',tick:551,point:ancestors[2]}]};
+  nexusObservations:[{entity:'rover-east',tick:299,point:ancestors[1]},{entity:'warehouse-cart',tick:551,point:ancestors[2]}]};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusRecording:recording});
  await settle();
  const panel=app.ids.get('inspection');
@@ -2737,10 +2741,10 @@ test('recording actions stay directly below the selected tick across a native Ti
   assert.equal(actions.querySelectorAll('button')[0],button);
  };
  verifyOrder();
- assert.match(tick.textContent,/warehouse-cart delivered at tick 551/);
- await panel.querySelectorAll('button').find(control=>control.textContent==='Inspect rover-east delivery · tick 299').onclick();
+ assert.match(tick.textContent,/Delivery · warehouse-cart · tick 551/);
+ await panel.querySelectorAll('button').find(control=>control.textContent==='Inspect Delivery · rover-east · tick 299').onclick();
  assert.equal(app.selectedHistories.length,2);
- assert.match(tick.textContent,/rover-east delivered at tick 299/);
+ assert.match(tick.textContent,/Delivery · rover-east · tick 299/);
  verifyOrder();
  await button.onclick();
  assert.equal(app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url,
@@ -2751,7 +2755,7 @@ test('a native selection reopens in Sim and seeks Earth only at its matching rec
  const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
  const root='run-'+'a'.repeat(32)+':0',delivery='run-'+'a'.repeat(32)+':1',other='run-'+'a'.repeat(32)+':2';
  const nexusTimeline={point:other,recordedPoint:other,ancestors:[root,delivery,other],
-  nexusDeliveries:[{entity:'rover-east',tick:299,point:delivery}],document:{frames:[{},{}]}};
+  nexusObservations:[{entity:'rover-east',tick:299,point:delivery}],document:{frames:[{},{}]}};
  const options={ownOrigin:false,nexusTimeline,nexusReportId:report,nexusRecording:recording,nexusGeographic:true};
  const app=fixture('motion',{...options,explicitReport:true});
  await settle();
@@ -2791,7 +2795,7 @@ test('Hub replay replaces the current Runs entry and Back restores its cursor in
  const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
  const root='run-'+'a'.repeat(32)+':0',first='run-'+'b'.repeat(32)+':1',last='run-'+'b'.repeat(32)+':2';
  const nexusTimeline={point:last,recordedPoint:last,ancestors:[root,first,last],document:{frames:[{},{}]},
-  nexusDeliveries:[{entity:'rover-west',tick:414,point:first},{entity:'rover-east',tick:471,point:last}]};
+  nexusObservations:[{entity:'rover-west',tick:414,point:first},{entity:'rover-east',tick:471,point:last}]};
  const options={ownOrigin:false,nexusTimeline,nexusReportId:report,nexusRecording:recording,nexusGeographic:true,appLocation:true};
  const app=fixture('motion',{...options,explicitReport:true});
  await settle();
@@ -2821,19 +2825,19 @@ test('Hub replay replaces the current Runs entry and Back restores its cursor in
  assert.equal(reopened.selectedHistories[0].focusStep,1);
  assert.equal(reopened.selectedHistories[0].point,last);
  assert.equal(reopened.selectedHistories[0].document.frames.length,2);
- assert.match(reopened.ids.get('inspection').textContent,/rover-west delivered at tick 414/);
+ assert.match(reopened.ids.get('inspection').textContent,/Delivery · rover-west · tick 414/);
  assert.equal(reopened.readRequests.some(call=>call.name==='list_runs'&&call.args.parentReport),false);
  assert.deepEqual(reopened.nativeCalls,[]);
 
- await action(reopened,'Inspect rover-east delivery · tick 471').onclick();
+ await action(reopened,'Inspect Delivery · rover-east · tick 471').onclick();
  assert.equal(reopened.selectedHistories.at(-1).focusStep,2);
- assert.match(reopened.ids.get('inspection').textContent,/rover-east delivered at tick 471/);
+ assert.match(reopened.ids.get('inspection').textContent,/Delivery · rover-east · tick 471/);
 });
 
 test('Run again uses only the current report and accepts a fresh explicit URL after refusal',async()=>{
  const point='run-'+'a'.repeat(32)+':0';
  const report='019a5b30-0000-7000-8000-000000000001';
- const nexusTimeline={nexusDeliveries:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
+ const nexusTimeline={nexusObservations:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
    nexusOrigin:'https://hub.example',refuseFirstRerun:true});
  await settle();
@@ -2859,7 +2863,7 @@ test('Timeline actions follow the inspected Task reuse and control grant',async(
  const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
  const root='run-'+'a'.repeat(32)+':0',head='run-'+'b'.repeat(32)+':1';
  const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],
-  continuationId:'ab'.repeat(32),nexusDeliveries:[{entity:'cart',tick:551,point:head}],
+  continuationId:'ab'.repeat(32),nexusObservations:[{entity:'cart',tick:551,point:head}],
   document:{frames:[{}]},moveOffers:{}};
  for(const [hint,canRun,expected] of [
   [null,true,['Run again with URL']],
@@ -2886,7 +2890,7 @@ test('Timeline actions follow the inspected Task reuse and control grant',async(
 test('Run again with URL binds only the current report and never submits until the URL is entered',async()=>{
  const report='019a5b30-0000-7000-8000-000000000001',other='019a5b30-0000-7000-8000-000000000002';
  const point='run-'+'a'.repeat(32)+':0',url='https://scenarios.example/expected.rhai';
- const nexusTimeline={nexusDeliveries:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
+ const nexusTimeline={nexusObservations:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
  const options={ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusTaskInputReuse:null,
   nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
  for(const placement of ['background','browser']){
@@ -2928,7 +2932,7 @@ test('Fork starts the ordinary Task at a checked native boundary and preserves i
  const root='run-'+'a'.repeat(32)+':0',interior='run-'+'a'.repeat(32)+':1';
  const boundary='run-'+'b'.repeat(32)+':2',head='run-'+'c'.repeat(32)+':3';
  const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,interior,boundary,head],
-  continuationId:'ab'.repeat(32),nexusDeliveries:[
+  continuationId:'ab'.repeat(32),nexusObservations:[
    {entity:'first',tick:299,point:interior},{entity:'second',tick:299,point:boundary},{entity:'last',tick:551,point:head},
   ],document:{frames:[{},{},{}]}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
@@ -2967,7 +2971,7 @@ test('a person can deliberate at a retained point before starting its child with
   moves:[{candidate:{program,proposal:{assessment:{status:'applicable'}}}},
    {candidate:{program:'declined',proposal:{assessment:{status:'infeasible'}}}}]};
  const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],
-  continuationId:'ab'.repeat(32),nexusDeliveries:[{entity:'cart',tick:551,point:head}],
+  continuationId:'ab'.repeat(32),nexusObservations:[{entity:'cart',tick:551,point:head}],
   document:{frames:[{}]},moveOffers};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
   nexusRecording:recording,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',refuseFirstRerun:true});
@@ -2991,25 +2995,26 @@ test('a person can deliberate at a retained point before starting its child with
   forkMove:{set:moveOffers.set,program,commandId:'4fde0aa1-a93c-4e30-8143-73da433ba923'}});
 });
 
-test('Nexus comparison opens each admitted recording at the same tick and clears a revoked pair',async()=>{
+for(const meaning of observationWorlds) test(`Nexus comparison ${meaning?.label??'generic observation'} opens each admitted recording and clears a revoked pair`,async()=>{
+ const eventLabel=`${meaning?.label??'Observation'} · cart · tick 24`;
  const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
  const childRecording='019a5b30-0000-7000-8000-000000000003',parentRecording='019a5b30-0000-7000-8000-000000000004';
  const root='run-'+'a'.repeat(32)+':0',childPoint='run-'+'b'.repeat(32)+':1';
  const nexusTimeline={point:childPoint,recordedPoint:childPoint,ancestors:[root,childPoint],
-  forkOrigin:{point:root,tick:0},parentReport:parent,nexusDeliveries:[],document:{frames:[{}]},
+  forkOrigin:{point:root,tick:0},parentReport:parent,nexusObservations:[],document:{frames:[{}]},
   comparisonReports:{[parent]:{poseRecording:parentRecording,recordingGeographic:true}},
-  comparison:{firstRouteDifferenceTick:2,forkTick:0,tick:18,commonLastTick:18,tracks:[{entity:'cart',deliveryLink:'cargo',
+  comparison:{firstRouteDifferenceTick:2,forkTick:0,tick:18,commonLastTick:18,tracks:[{entity:'cart',observationLink:'cargo',
    initialDestinationXzM:[8,-1.5],parentXzM:[1,0],childXzM:[2,0],separationM:1,peakSeparationM:1,firstDivergingTick:18},
    {entity:'small',parentXzM:[0,0],childXzM:[.00025,0],separationM:.00025,peakSeparationM:.0008,firstDivergingTick:17},
    {entity:'edge',parentXzM:[0,0],childXzM:[.001,0],separationM:.001,peakSeparationM:.001,firstDivergingTick:18},
    {entity:'same',parentXzM:[0,0],childXzM:[0,0],separationM:0,peakSeparationM:0,firstDivergingTick:null}],
-   parent:{report:parent,recording:parentRecording,execution:'background',lastTick:18,geographic:true,deliveries:[],routeDecisions:{omittedBefore:1,omittedAfter:0,decisions:[
+   parent:{report:parent,recording:parentRecording,execution:'background',lastTick:18,geographic:true,meaning,observations:[],routeDecisions:{omittedBefore:1,omittedAfter:0,decisions:[
     {tick:2,entity:'cart',source:'rhai',sourceTick:1,effectiveTick:2,destinationXzM:[8,-1.5],outcome:'applied'}]}},
-   child:{report,recording:childRecording,execution:'browser',lastTick:24,geographic:true,deliveries:[{entity:'cart',tick:24}],
+   child:{report,recording:childRecording,execution:'browser',lastTick:24,geographic:true,meaning,observations:[{entity:'cart',tick:24}],
     routeDecisions:{omittedBefore:0,omittedAfter:2,decisions:[
      {tick:2,entity:'cart',source:'rhai',sourceTick:1,destinationXzM:[8,-1.5],outcome:'superseded'},
      {tick:2,entity:'cart',source:'nativeMove',effectiveTick:2,destinationXzM:[10.25,-1.5],outcome:'applied'}]},
-    native:{point:childPoint,deliveries:[{entity:'cart',tick:24,point:childPoint}],moves:[{point:childPoint,tick:2}]}}}};
+    native:{point:childPoint,observations:[{entity:'cart',tick:24,point:childPoint}],moves:[{point:childPoint,tick:2}]}}}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
   nexusRecording:childRecording,nexusGeographic:true,nexusOrigin:'https://hub.example',appLocation:true});
  await settle();
@@ -3033,9 +3038,9 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
   ['Replay child in 3D','Replay child in Earth']);
  const childTimeline=childCard.querySelector('.nexus-comparison-timeline');
  assert.deepEqual(childTimeline.querySelectorAll('button').map(button=>button.textContent),
-  ['Open native Timeline ↗','cart delivered at tick 24','Native move at tick 2']);
+  ['Open native Timeline ↗',eventLabel,'Native move at tick 2']);
  assert.deepEqual(childTimeline.querySelectorAll('li').map(event=>event.textContent),
-  ['cart delivered at tick 24','Native move at tick 2']);
+  [eventLabel,'Native move at tick 2']);
  assert.match(parentCard.querySelector('.nexus-comparison-timeline').textContent,/Native Timeline unavailable/);
  assert.match(parentCard.textContent,/Rhai requested at tick 1 · X 8, Z -1.5 m · Applied at tick 2/);
  assert.match(childCard.textContent,/Native move · X 10.25, Z -1.5 m · Applied at tick 2/);
@@ -3065,7 +3070,7 @@ test('Nexus comparison opens each admitted recording at the same tick and clears
  assert.match(panel.textContent,/Timeline/);
  nexusTimeline.comparisonReports[parent].poseRecording=parentRecording;
  await find('Compare with parent').onclick();
- for(const label of ['Open native Timeline ↗','cart delivered at tick 24','Native move at tick 2']){
+ for(const label of ['Open native Timeline ↗',eventLabel,'Native move at tick 2']){
   find(label).onclick();
   const clicked=app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url;
   const target=new URL(clicked,'https://hub.example');
@@ -3107,10 +3112,10 @@ test('Nexus comparison labels each verified executor after seeking and refuses u
  for(const [parentExecution,childExecution] of [['background','browser'],['browser','background'],
   ['background','background'],['browser','browser']]){
   const comparison={forkTick:0,tick:18,commonLastTick:18,tracks:[],
-   parent:{report:parent,recording:parentRecording,execution:parentExecution,lastTick:18,geographic:true,deliveries:[],routeDecisions:empty},
-   child:{report,recording:childRecording,execution:childExecution,lastTick:24,geographic:true,deliveries:[],routeDecisions:empty}};
+   parent:{report:parent,recording:parentRecording,execution:parentExecution,lastTick:18,geographic:true,observations:[],routeDecisions:empty},
+   child:{report,recording:childRecording,execution:childExecution,lastTick:24,geographic:true,observations:[],routeDecisions:empty}};
   const nexusTimeline={point:childPoint,recordedPoint:childPoint,ancestors:[root,childPoint],
-   forkOrigin:{point:root,tick:0},parentReport:parent,nexusDeliveries:[],document:{frames:[{}]},comparison};
+   forkOrigin:{point:root,tick:0},parentReport:parent,nexusObservations:[],document:{frames:[{}]},comparison};
   const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
    nexusRecording:childRecording});
   await settle();
@@ -3150,11 +3155,11 @@ test('a saved Nexus comparison restores its shared tick and independent child po
  const input=args=>({method:'ui/notifications/tool-input',params:{arguments:args}});
  const options=tick=>({ownOrigin:false,appLocation:true,nexusReportId:report,nexusRecording:childRecording,
   nexusGeographic:true,nexusTimeline:{point:east,recordedPoint:east,ancestors:[root,west,east],
-   document:{frames:[{},{}]},nexusDeliveries:[{entity:'west',tick:5,point:west},{entity:'east',tick:18,point:east}],
+   document:{frames:[{},{}]},nexusObservations:[{entity:'west',tick:5,point:west},{entity:'east',tick:18,point:east}],
    forkOrigin:{point:west,tick:5},parentReport:parent,
    comparison:{forkTick:5,tick,commonLastTick:18,tracks:[],parent:{report:parent,recording:parentRecording,
-    execution:'browser',lastTick:18,geographic:true,deliveries:[],routeDecisions:empty},
-   child:{report,recording:childRecording,execution:'browser',lastTick:18,geographic:true,deliveries:[],routeDecisions:empty}}}});
+    execution:'browser',lastTick:18,geographic:true,observations:[],routeDecisions:empty},
+   child:{report,recording:childRecording,execution:'browser',lastTick:18,geographic:true,observations:[],routeDecisions:empty}}}});
  const reads=app=>app.readRequests.filter(call=>call.name==='compare_nexus_fork');
  const find=(app,label)=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent===label);
  const buttonArgs=entry=>JSON.parse(JSON.stringify(entry.params.arguments));
@@ -3178,7 +3183,7 @@ test('a saved Nexus comparison restores its shared tick and independent child po
   await find(app,'Hide comparison').onclick();
   assert.equal(app.ids.get('inspection').querySelector('.nexus-comparison').hidden,true);
   assert.deepEqual(buttonArgs(app.nativeCalls.at(-1)),{compareTick:''});
-  assert.ok(find(app,'Inspect east delivery · tick 18'));
+  assert.ok(find(app,'Inspect Delivery · east · tick 18'));
   app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report,point:west,compareTick:''}});
   await settle();
   assert.equal(reads(app).length,comparisonReads);
@@ -3198,7 +3203,7 @@ test('a saved Nexus comparison restores its shared tick and independent child po
  assert.match(denied.ids.get('inspection').textContent,/comparison is unavailable or not readable/);
  assert.equal(denied.selectedHistories[0].focusStep,1);
  assert.ok(find(denied,'Compare with parent'));
- assert.ok(find(denied,'Inspect east delivery · tick 18'));
+ assert.ok(find(denied,'Inspect Delivery · east · tick 18'));
  assert.deepEqual(denied.nativeCalls,[]);
 
  let releaseComparison;
@@ -3224,10 +3229,10 @@ test('Nexus comparison retires a pending replay after a seek or child point chan
  const empty={omittedBefore:0,omittedAfter:0,decisions:[]};
  for(const holdLocationReplace of [false,true]){
   const comparison={forkTick:0,tick:18,commonLastTick:18,tracks:[],
-   parent:{report:parent,recording:parentRecording,execution:'browser',lastTick:18,geographic:false,deliveries:[],routeDecisions:empty},
-   child:{report,recording:childRecording,execution:'browser',lastTick:24,geographic:true,deliveries:[],routeDecisions:empty}};
+   parent:{report:parent,recording:parentRecording,execution:'browser',lastTick:18,geographic:false,observations:[],routeDecisions:empty},
+   child:{report,recording:childRecording,execution:'browser',lastTick:24,geographic:true,observations:[],routeDecisions:empty}};
   const nexusTimeline={point:childPoint,recordedPoint:childPoint,ancestors:[root,childPoint],
-   forkOrigin:{point:root,tick:0},parentReport:parent,nexusDeliveries:[],document:{frames:[{}]},comparison,
+   forkOrigin:{point:root,tick:0},parentReport:parent,nexusObservations:[],document:{frames:[{}]},comparison,
    comparisonReports:{[parent]:{poseRecording:parentRecording,recordingGeographic:false}}};
   const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
    nexusRecording:childRecording,nexusGeographic:true,appLocation:true,holdLocationReplace,holdRunRead:!holdLocationReplace});
@@ -3273,7 +3278,7 @@ test('the parent reopens an owned live child and applies to its refreshed native
  const report='019a5b30-0000-7000-8000-000000000001',taskId='019a5b30-0000-7000-8000-000000000003';
  const rerun='019a5b30-0000-7000-8000-000000000004';
  const root='run-'+'a'.repeat(32)+':0',head='run-'+'a'.repeat(32)+':1',later='run-'+'b'.repeat(32)+':2';
- const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],nexusDeliveries:[{entity:'first',tick:20,point:head}],document:{frames:[{}]}};
+ const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],nexusObservations:[{entity:'first',tick:20,point:head}],document:{frames:[{}]}};
  const liveFamily={active:{children:[{task:taskId,status:'running',tick:48,nativePoint:head,forkPoint:root,forkTick:0},{task:rerun,status:'queued'}]},
   task:{taskId,status:'working',pollIntervalMs:100000,_meta:{'ai.veoveo/sim-live':{uri:'sim://runs/'+taskId+'/observations',lastTick:48,point:head,moves:true,canApply:true}}},
   offers:{point:head,set:'choices',sets:['choices'],moves:[{candidate:{program:'exchange'}}]},appliedPoint:later};
@@ -3436,7 +3441,7 @@ test('returning to a finished Task reads its report and a later unpointed replay
  const input=()=>({method:'ui/notifications/tool-input',params:{arguments:Object.fromEntries(address)}});
  const liveFamily={manualPoll:true,statuses:{[run]:{run,state:'completed',report}}};
  const options={ownOrigin:false,appLocation:true,liveFamily,nexusReportId:report,nexusRecording:recording,
-  nexusGeographic:true,nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}}};
+  nexusGeographic:true,nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}}};
  const app=fixture('motion',{...options,beforeInitialize:[input()],historyFailures:1});
  await settle();
  assert.deepEqual(app.openedReports,[report]);
@@ -3478,7 +3483,7 @@ test('Nexus success opens its report while Recent runs waits and keeps a newer s
    tasks:{[handle]:{taskId:handle,status:'working',_meta:{'ai.veoveo/sim-live':{uri:observations}}}}};
   const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusOrigin:'https://hub.example',nexusReportId:parent,
    nexusRecording:recording,nexusGeographic:true,holdListing:true,holdRunRead:true,liveFamily,
-   nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}}});
+   nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}}});
   const inspection=app.ids.get('inspection');
   const action=label=>inspection.querySelectorAll('button').find(item=>item.textContent===label);
   await settle();app.releaseListingReads();await settle();app.releaseRunReads();await settle();
@@ -3513,7 +3518,7 @@ test('returning to the parent can launch a second child while the first keeps ru
  const report='019a5b30-0000-7000-8000-000000000001',a='019a5b30-0000-7000-8000-000000000005',b='019a5b30-0000-7000-8000-000000000006';
  const root='run-'+'a'.repeat(32)+':0',head='run-'+'a'.repeat(32)+':1';
  const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],continuationId:'ab'.repeat(32),
-  nexusDeliveries:[{entity:'first',tick:20,point:head}],document:{frames:[{}]}};
+  nexusObservations:[{entity:'first',tick:20,point:head}],document:{frames:[{}]}};
  const task=(id,tick)=>({taskId:id,status:'working',pollIntervalMs:500,_meta:{'ai.veoveo/sim-live':{uri:'sim://runs/'+id+'/observations',lastTick:tick,point:head}}});
  const liveFamily={launchIds:[a,b],launchDelay:1000,holdTaskReads:true,tasks:{[a]:task(a,48),[b]:task(b,2)}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusRecording:'019a5b30-0000-7000-8000-000000000002',taskTiming:true,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',liveFamily});
@@ -3546,7 +3551,7 @@ test('a page-created opaque Task handle never becomes a native control ID',async
  const report='019a5b30-0000-7000-8000-000000000001';
  const taskId='gtr_'+'X'.repeat(43),run='019a5b30-0000-7000-8000-000000000007';
  const wrong='019a5b30-0000-7000-8000-000000000008',point='run-'+'a'.repeat(32)+':0';
- const nexusTimeline={point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}};
+ const nexusTimeline={point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}};
  const snapshot=uri=>({taskId,status:'working',pollIntervalMs:1000,_meta:{'ai.veoveo/sim-live':{uri,lastTick:48,point,moves:true,canApply:true}}});
  const liveFamily={launchIds:[taskId],manualPoll:true,launchDelay:1000,tasks:{[taskId]:snapshot('sim://runs/'+run+'/observations')},
   offers:{point,set:'choices',sets:['choices'],moves:[{candidate:{program:'exchange'}}]},appliedPoint:point};
@@ -3604,7 +3609,7 @@ test('an authorized retry from a failed Task opens only its freshly readable ret
    return {structuredContent:product,content:[]};
   }};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusOrigin:'https://hub.example',
-  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}},liveFamily});
+  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}},liveFamily});
  await settle();
  const before=app.calls.filter(name=>name==='inspect_run').length;
  const start=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run again');
@@ -3648,7 +3653,7 @@ test('a normal mission failure still opens its report when the run status resour
   taskId:handle,status:'working',_meta:{'ai.veoveo/sim-live':{uri:'sim://runs/'+run+'/observations'}}
  }}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusOrigin:'https://hub.example',
-  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}},liveFamily});
+  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}},liveFamily});
  await settle();
  const before=app.calls.filter(name=>name==='inspect_run').length;
  const start=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run again');
@@ -3669,7 +3674,7 @@ test('the recovered report action stays usable after a fresh read-only Task reop
  const run='019a5b30-0000-7000-8000-000000000007',other='019a5b30-0000-7000-8000-000000000008';
  const report='019a5b30-0000-7000-8000-000000000001',point='run-'+'a'.repeat(32)+':0';
  const app=fixture('motion',{ownOrigin:false,nexusReportId:report,nexusOrigin:'https://hub.example',
-  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}},
+  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}},
   liveFamily:{statuses:{[run]:{run,state:'failed',report}}},beforeInitialize:[
    {method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}
   ]});
@@ -3819,7 +3824,7 @@ test('the next launch placement stays separate from retained execution and repla
  const point='run-'+'a'.repeat(32)+':0';
  const options={ownOrigin:false,explicitReport:true,nexusReportId:report,nexusRecording:recording,
   nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',
-  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusDeliveries:[],document:{frames:[]}}};
+  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}}};
  assert.match(html,/<label>Next run location <select id="nexus-execution" aria-describedby="nexus-execution-guidance">/);
  for(const [execution,capable] of [['background',true],['browser',true],['background',false]]){
   const app=fixture('motion',{...options,nexusTimeline:{...options.nexusTimeline,execution},nexusBrowserRun:capable});

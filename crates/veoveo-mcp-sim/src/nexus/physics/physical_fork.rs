@@ -4,7 +4,7 @@ use crate::{
     api::live::ForkFailure,
     nexus::{
         fork::{Evidence, prefix_lineage},
-        ledger::Delivery,
+        ledger::ObservationEvent,
     },
 };
 use std::{
@@ -127,9 +127,10 @@ impl Simulation {
             .iter()
             .filter(|change| {
                 change.effective_tick <= boundary
-                    && !moves
-                        .iter()
-                        .any(|event| event.reroute.as_ref() == Some(*change))
+                    && !moves.iter().any(|event| {
+                        event.origin == economy::RouteOrigin::Native
+                            && event.reroute.as_ref() == Some(*change)
+                    })
                     && !parent.authored.iter().any(|authored| {
                         authored.disposition == AuthoredDisposition::Applied
                             && authored.run == change.run
@@ -139,7 +140,10 @@ impl Simulation {
             .collect::<Vec<_>>();
         let unchanged_prefix = caller_changes.is_empty() && moves.is_empty();
         let mut next = caller_changes.into_iter().peekable();
-        let mut next_move = moves.iter().peekable();
+        let mut next_move = moves
+            .iter()
+            .filter(|event| event.origin == economy::RouteOrigin::Native)
+            .peekable();
         for tick in 1..=boundary {
             ensure!(
                 !stop.is_cancelled() && !world.finished(),
@@ -165,7 +169,7 @@ impl Simulation {
                 ensure!(
                     actual.point.point().step == expected.point.point().step
                         && actual.effective_tick == expected.effective_tick
-                        && actual.reroute == expected.reroute
+                        && same_optional_route(actual.reroute.as_ref(), expected.reroute.as_ref())
                         && serde_json::to_vec(&actual.receipt)?
                             == serde_json::to_vec(&expected.receipt)?,
                     "the reconstructed native move receipt differs from the parent"
@@ -191,7 +195,7 @@ impl Simulation {
                         .ok()
                         .and_then(|result| result.ok())
                         .as_ref()
-                        == Some(expected),
+                        .is_some_and(|actual| same_route(actual, expected)),
                     "the reconstructed caller control differs from the parent"
                 );
             } else {
@@ -206,7 +210,7 @@ impl Simulation {
             );
         }
         let inherited = parent
-            .deliveries
+            .observations
             .iter()
             .take_while(|delivery| delivery.tick <= boundary)
             .cloned()
@@ -217,16 +221,24 @@ impl Simulation {
                 && next.peek().is_none()
                 && next_move.peek().is_none()
                 && parent.point.step == world.ledger.head()?.step
-                && delivery_facts(&world.recording.deliveries)? == delivery_facts(&inherited)?
-                && world.recording.reroutes.iter().eq(parent
-                    .recording
-                    .reroutes
-                    .iter()
-                    .take_while(|change| change.effective_tick <= boundary))
-                && world.recording.authored_reroutes.iter().eq(parent
-                    .authored
-                    .iter()
-                    .take_while(|action| action.source_tick < boundary)),
+                && observation_facts(&world.recording.observations)?
+                    == observation_facts(&inherited)?
+                && same_moves(&world.recording.native_moves, &moves)?
+                && same_routes(
+                    &world.recording.reroutes,
+                    parent
+                        .recording
+                        .reroutes
+                        .iter()
+                        .take_while(|change| change.effective_tick <= boundary)
+                )
+                && same_authored(
+                    &world.recording.authored_reroutes,
+                    parent
+                        .authored
+                        .iter()
+                        .take_while(|action| action.source_tick < boundary)
+                ),
             "the reconstructed events differ from the parent at the selected physical boundary"
         );
         world.ledger = Ledger::fork(
@@ -235,34 +247,128 @@ impl Simulation {
             &parent,
             &inherited,
             &moves,
-            world.economics.as_ref(),
+            &world.economics,
+            &world
+                .economics
+                .native_world(world.recording.input_digests.world.clone()),
         )?;
         world.recording.native_head = world.ledger.head()?;
-        world.recording.deliveries = inherited;
+        world.recording.observations = inherited;
         world.recording.native_moves = moves;
+        world.recording.reroutes = parent
+            .recording
+            .reroutes
+            .iter()
+            .take_while(|route| route.effective_tick <= boundary)
+            .cloned()
+            .collect();
+        world.recording.authored_reroutes = parent
+            .authored
+            .iter()
+            .take_while(|route| route.source_tick < boundary)
+            .cloned()
+            .collect();
+        world.recording.refused_reroutes = parent
+            .refused
+            .iter()
+            .filter(|route| route.requested_tick < boundary)
+            .cloned()
+            .collect();
         world.recording.route_ancestors = prefix_lineage(&parent.recording, boundary);
         world.recording.invocation = task;
         if let Some(ScheduledReroute {
             source_tick,
             request,
+            ..
         }) = world.pending_reroute.take()
         {
             let route = AuthoredRoute {
                 entity: request.entity,
                 destination_xz_m: request.destination_xz_m,
             };
-            world.pending_reroute = Some(ScheduledReroute::new(task, source_tick, route));
+            world.pending_reroute = Some(ScheduledReroute::new(
+                task,
+                source_tick,
+                world.ledger.head()?.into(),
+                route,
+            ));
         }
         Ok(world)
     }
 }
 
-fn delivery_facts(deliveries: &[Delivery]) -> Result<Vec<u8>> {
-    let ordered = deliveries
+fn observation_facts(observations: &[ObservationEvent]) -> Result<Vec<u8>> {
+    let ordered = observations
         .iter()
         .map(|fact| (&fact.entity, fact.tick, &fact.receipt))
         .collect::<Vec<_>>();
     Ok(serde_json::to_vec(&ordered)?)
+}
+
+fn same_moves(actual: &[economy::AppliedMove], expected: &[economy::AppliedMove]) -> Result<bool> {
+    if actual.len() != expected.len() {
+        return Ok(false);
+    }
+    for (a, b) in actual.iter().zip(expected) {
+        let mut request = a.request.clone();
+        request.point = b.request.point;
+        if request != b.request
+            || a.request.point.point().step != b.request.point.point().step
+            || a.point.point().step != b.point.point().step
+            || a.origin != b.origin
+            || a.effective_tick != b.effective_tick
+            || !same_optional_route(a.reroute.as_ref(), b.reroute.as_ref())
+            || serde_json::to_vec(&a.receipt)? != serde_json::to_vec(&b.receipt)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn same_route(actual: &AppliedReroute, expected: &AppliedReroute) -> bool {
+    let steps = |route: &AppliedReroute| {
+        route
+            .source_point
+            .parse::<axionomy_studio_api::PointId>()
+            .ok()
+            .map(|point| point.point().step)
+    };
+    let mut actual = actual.clone();
+    if steps(&actual).is_none() || steps(&actual) != steps(expected) {
+        return false;
+    }
+    actual.source_point = expected.source_point.clone();
+    actual == *expected
+}
+fn same_optional_route(actual: Option<&AppliedReroute>, expected: Option<&AppliedReroute>) -> bool {
+    match (actual, expected) {
+        (None, None) => true,
+        (Some(a), Some(b)) => same_route(a, b),
+        _ => false,
+    }
+}
+fn same_routes<'a>(
+    actual: &[AppliedReroute],
+    expected: impl Iterator<Item = &'a AppliedReroute>,
+) -> bool {
+    let expected = expected.collect::<Vec<_>>();
+    actual.len() == expected.len() && actual.iter().zip(expected).all(|(a, b)| same_route(a, b))
+}
+fn same_authored<'a>(
+    actual: &[AuthoredReroute],
+    expected: impl Iterator<Item = &'a AuthoredReroute>,
+) -> bool {
+    let expected = expected.collect::<Vec<_>>();
+    actual.len() == expected.len()
+        && actual.iter().zip(expected).all(|(a, b)| {
+            let mut a = a.clone();
+            if a.source_point.point().step != b.source_point.point().step {
+                return false;
+            }
+            a.source_point = b.source_point;
+            a == *b
+        })
 }
 
 #[cfg(test)]

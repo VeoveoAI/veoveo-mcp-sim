@@ -3,8 +3,9 @@
 Sim runs finite Bevy and Nexus simulations as caller-authorized `sim__run`
 Tasks. A Rhai scenario names independently built Rust vehicle modules by URL.
 Bevy owns the fixed simulation schedule, Nexus solves vehicle motion and Axionomy
-records an exchange at each measured delivery. Artifact retains the poses, exact
-delivery ticks and native semantic store. See the [delivery example](examples/nexus-delivery/README.md)
+records the world's authorized exchanges at measured observations. Artifact retains
+poses, observation ticks and the native semantic store. See the [delivery example](examples/nexus-delivery/README.md)
+and [station inspection example](examples/nexus-station-inspection/README.md)
 and [the owning design](crates/veoveo-mcp-sim/DESIGN.md).
 
 All Axionomy crates resolve from one immutable Git revision. The check runs formatting,
@@ -34,3 +35,10 @@ and exact input pins, and opens recorded ticks in Bevy or Earth. **Run again**
 starts a fresh Task from the pinned inputs. `list_runs` and `inspect_run` are
 also available to agents. Source, report, snapshot and recording access are
 checked separately.
+
+For a retained Nexus run, **Evidence graph** opens the caller-authorized
+evidence and native observation links in the Hub Catalog. Agents can read
+`sim://runs/{run}/evidence`, follow its paired ontology description and
+page `sim__run_relationships`. `sim__run_actions` describes eligible native
+operations for the exact run URI, retained report and selected point.
+Opening these records or choices does not start a simulation.

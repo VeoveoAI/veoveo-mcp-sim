@@ -464,7 +464,7 @@ mod tests {
     fn current_member_and_exact_retained_tick_are_required_independently_of_snapshot() {
         let task = TaskId::new();
         let bytes = serde_json::to_vec(&json!({
-            "format": crate::api::replay::RECORDING_FORMAT,
+            "format": crate::api::replay::RECORDING_FORMAT, "inputDigests":{"world":crate::api::ObservationMeaning::fixture()},
             "frame": crate::api::live::NEXUS_FRAME,
             "invocation": task, "ticksPerSecond": 60,
             "vehicles": [{"entity":"rover", "halfExtentsM":[0.2,0.2,0.2],
@@ -473,7 +473,7 @@ mod tests {
                 "entity":"rover","translationM":[tick as f32 / 2.0,0.2,0.0],
                 "rotationXyzw":[0.0,0.0,0.0,1.0],"velocityMps":[0.0,0.0,0.0]
             }]})).collect::<Vec<_>>(),
-            "deliveries":[{"tick":1,"entity":"rover","event":"delivery/rover"}], "reroutes":[]
+            "observations":[{"tick":1,"entity":"rover","event":"observation/rover"}], "reroutes":[]
         }))
         .unwrap();
         let member = ArtifactId::new();
@@ -482,7 +482,7 @@ mod tests {
             name: "fixture".into(),
             created_at: String::new(),
             sha256: crate::admission::digest(b"report"),
-            document: json!({"backend":"nexus","taskId":task,"physical":{"mission":{"lastTick":1}},
+            document: json!({"backend":"nexus","taskId":task,"inputDigests":{"world":crate::api::ObservationMeaning::fixture()},"physical":{"mission":{"lastTick":1}},
                 "outputs":{"recording":{"artifact":member}}}),
             replay_arguments: None,
             pose_recording: None,
@@ -496,6 +496,11 @@ mod tests {
         assert!(validate_replay(&report, &bytes, 0).is_ok());
         assert!(validate_replay(&report, &bytes, 1).is_ok());
         assert!(validate_replay(&report, &bytes, 2).is_err());
+        let meaning = report.document["inputDigests"]["world"].clone();
+        report.document["inputDigests"]["world"]["eventType"] =
+            json!("https://veoveo.ai/vocab/StationInspection");
+        assert!(validate_replay(&report, &bytes, 1).is_err());
+        report.document["inputDigests"]["world"] = meaning;
         report.document["taskId"] = json!(TaskId::new());
         assert!(validate_replay(&report, &bytes, 1).is_err());
     }
@@ -546,6 +551,7 @@ mod tests {
                 frame: NEXUS_FRAME.into(),
                 state,
                 ticks_per_second: 60,
+                meaning: None,
                 geographic_anchor: None,
                 ground: None,
                 vehicles: Vec::new(),

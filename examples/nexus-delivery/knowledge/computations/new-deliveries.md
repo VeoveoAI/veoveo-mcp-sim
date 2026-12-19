@@ -4,7 +4,7 @@ title: New deliveries computation
 description: Compute the new_deliveries measure over one verified native history.
 tags: [simulation, delivery, metric]
 status: draft
-runtime: veoveo-sim-delivery-v1
+runtime: veoveo-sim-delivery-v2
 parameters:
   - {name: report, type: string, required: true}
   - {name: point, type: string, required: false}

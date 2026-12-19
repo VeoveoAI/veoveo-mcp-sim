@@ -11,7 +11,7 @@ mod solver;
 
 use super::{
     AuthoredRoute, InputDigests, Loaded, Rover, Rules, Scenario, StepHook, TickRover, economy,
-    ledger::{Delivery, Ledger},
+    ledger::{Ledger, ObservationEvent},
     live::{Command, Inbox, Reply, RunLease, TICKS_PER_SECOND},
 };
 use crate::api::assembly::PartLayout;
@@ -45,7 +45,19 @@ const BROWSER_STEP_WINDOW: u32 = 12;
 
 async fn background_device() -> Result<WebGpu, BackgroundFailure> {
     let backend = request_background_device().await?;
-    admit_background_adapter(backend.device().adapter_info().device_type)?;
+    let adapter = backend.device().adapter_info();
+    admit_background_adapter(adapter.device_type)?;
+    #[cfg(test)]
+    if std::env::var_os("VEOVEO_WORLD_TEST_OUTPUT").is_some() {
+        println!(
+            "world-physical-adapter {}",
+            serde_json::json!({
+                "name": adapter.name,
+                "deviceType": format!("{:?}", adapter.device_type),
+                "backend": format!("{:?}", adapter.backend),
+            })
+        );
+    }
     Ok(backend)
 }
 
@@ -92,7 +104,9 @@ pub(super) struct Recording {
     reroutes: Vec<AppliedReroute>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     authored_reroutes: Vec<AuthoredReroute>,
-    pub deliveries: Vec<Delivery>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) refused_reroutes: Vec<RouteRefusal>,
+    pub observations: Vec<ObservationEvent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub native_moves: Vec<economy::AppliedMove>,
     pub mission_outcome: &'static str,
@@ -117,6 +131,8 @@ fn a_bounded_header_matches_the_actual_recording_writer() {
         ticks_per_second: TICKS_PER_SECOND,
         input_digests: InputDigests {
             scenario: digest.clone(),
+            script: super::fetch::sha384(b"script fixture"),
+            world: super::world::fixture::meaning(),
             vehicles: vec![digest.clone(); 4],
             setup_data: vec![digest.clone(); 12],
             visuals: vec![digest.clone(); 4 * crate::api::assembly::MAX_PARTS_PER_VEHICLE],
@@ -135,7 +151,8 @@ fn a_bounded_header_matches_the_actual_recording_writer() {
         frames: Vec::new(),
         reroutes: Vec::new(),
         authored_reroutes: Vec::new(),
-        deliveries: Vec::new(),
+        refused_reroutes: Vec::new(),
+        observations: Vec::new(),
         native_moves: Vec::new(),
         mission_outcome: "completed",
         native_head: axionomy_store::Point {
@@ -188,10 +205,13 @@ fn a_bounded_header_matches_the_actual_recording_writer() {
     ));
 }
 
-#[derive(Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AuthoredReroute {
     pub(super) source_tick: u32,
+    pub(super) source_point: axionomy_studio_api::PointId,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub(super) reason: Option<String>,
     pub(super) run: veoveo_types::TaskId,
     pub(super) command_id: uuid::Uuid,
     pub(super) entity: String,
@@ -206,17 +226,40 @@ pub(super) enum AuthoredDisposition {
     Superseded,
     RunFinished,
     LimitReached,
+    Refused,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RouteRefusal {
+    pub request: RerouteVehicle,
+    pub origin: economy::RouteOrigin,
+    pub source_point: axionomy_studio_api::PointId,
+    pub requested_tick: u32,
+    pub reason: String,
+}
+
+struct PreparedRoute {
+    receipt: AppliedReroute,
+    exchange: Option<move_tick::PreparedMove>,
 }
 
 struct ScheduledReroute {
     source_tick: u32,
+    source_point: axionomy_studio_api::PointId,
     request: RerouteVehicle,
 }
 
 impl ScheduledReroute {
-    fn new(run: veoveo_types::TaskId, source_tick: u32, route: AuthoredRoute) -> Self {
+    fn new(
+        run: veoveo_types::TaskId,
+        source_tick: u32,
+        source_point: axionomy_studio_api::PointId,
+        route: AuthoredRoute,
+    ) -> Self {
         Self {
             source_tick,
+            source_point,
             request: RerouteVehicle {
                 run,
                 command_id: authored_reroute_id(run, source_tick),
@@ -226,9 +269,11 @@ impl ScheduledReroute {
         }
     }
 
-    fn finish(self, disposition: AuthoredDisposition) -> AuthoredReroute {
+    fn finish(self, disposition: AuthoredDisposition, reason: Option<String>) -> AuthoredReroute {
         AuthoredReroute {
             source_tick: self.source_tick,
+            source_point: self.source_point,
+            reason,
             run: self.request.run,
             command_id: self.request.command_id,
             entity: self.request.entity,
@@ -261,7 +306,7 @@ struct VehicleDescription {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     parts: Vec<PartLayout>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    delivery_link: Option<String>,
+    observation_link: Option<String>,
 }
 
 #[cfg(test)]
@@ -356,7 +401,8 @@ pub(super) fn run_at(
         return Err(error);
     }
     state.finish_pending_reroute();
-    state.recording.mission_outcome = if state.recording.deliveries.len() == state.vehicles.len() {
+    state.recording.mission_outcome = if state.recording.observations.len() == state.vehicles.len()
+    {
         "completed"
     } else if stop.is_cancelled() {
         "cancelled"
@@ -378,7 +424,7 @@ struct Simulation {
     physics: Solver,
     vehicles: Vec<RoverState>,
     rules: Rules,
-    economics: Option<economy::Authored>,
+    economics: economy::Authored,
     ledger: Ledger,
     recording: Recording,
     max_ticks: u32,
@@ -418,7 +464,7 @@ impl Simulation {
             max_ticks,
             geographic_anchor,
             ground,
-            native_economy: _,
+            world: _,
         } = scenario;
         let configs = vehicles
             .iter()
@@ -468,23 +514,19 @@ impl Simulation {
             };
         let Evidence {
             frame,
-            cargo,
+            measured,
             grounded,
         } = measurements;
         let physical = configs
             .iter()
             .zip(observed)
-            .zip(cargo.into_iter().zip(grounded))
+            .zip(measured.into_iter().zip(grounded))
             .map(|((config, layout), (cargo, grounded))| {
                 RoverState::new(config, layout, cargo, grounded)
             })
             .collect::<Vec<_>>();
-        let ledger = Ledger::open(
-            store_path,
-            task,
-            vehicles.iter().map(|rover| rover.entity.clone()),
-            economics.as_ref(),
-        )?;
+        let native_world = economics.native_world(digests.world.clone());
+        let ledger = Ledger::open(store_path, task, &economics, &native_world)?;
         let recording = Recording {
             format: RECORDING_FORMAT,
             frame: NEXUS_FRAME,
@@ -496,9 +538,7 @@ impl Simulation {
             ground,
             route_ancestors: Vec::new(),
             continuation_id,
-            native_economy: economics
-                .as_ref()
-                .map(|authored| authored.description().clone()),
+            native_economy: Some(economics.description().clone()),
             vehicles: vehicles
                 .into_iter()
                 .zip(physical.iter().zip(masses))
@@ -507,14 +547,15 @@ impl Simulation {
                     half_extents_m: vehicle.layout.half_extents_m,
                     mass_kg,
                     parts: vehicle.layout.parts.clone(),
-                    delivery_link: vehicle.layout.delivery_link.clone(),
+                    observation_link: vehicle.layout.observation_link.clone(),
                 })
                 .collect(),
             frames: vec![frame],
-            deliveries: Vec::with_capacity(physical.len()),
+            observations: Vec::with_capacity(physical.len()),
             native_moves: Vec::new(),
             reroutes: Vec::new(),
             authored_reroutes: Vec::new(),
+            refused_reroutes: Vec::new(),
             mission_outcome: "running",
             native_head: ledger.head()?,
         };
@@ -540,7 +581,7 @@ impl Simulation {
     fn finished(&self) -> bool {
         self.error.is_some()
             || self.tick == self.max_ticks
-            || self.recording.deliveries.len() == self.vehicles.len()
+            || self.recording.observations.len() == self.vehicles.len()
     }
 
     fn tick(&mut self) -> Result<()> {
@@ -578,7 +619,7 @@ impl Simulation {
         let Some(steps) = self
             .vehicles
             .iter()
-            .filter_map(RoverState::steps_until_possible_delivery)
+            .filter_map(RoverState::steps_until_possible_observation)
             .min()
         else {
             return Ok(());
@@ -611,24 +652,14 @@ impl Simulation {
                 None,
             )
         };
-        let authored = self
-            .economics
-            .as_ref()
-            .filter(|_| {
-                !self.recording.route_ancestors.is_empty()
-                    && request.run == self.recording.invocation
-            })
-            .ok_or_else(refused)?;
+        if self.recording.route_ancestors.is_empty() || request.run != self.recording.invocation {
+            return Err(refused());
+        }
+        let authored = &self.economics;
         let engine = self.ledger.engine().map_err(|_| refused())?;
         let point = self.ledger.head().map_err(|_| refused())?;
-        let rovers = self
-            .vehicles
-            .iter()
-            .map(|vehicle| super::ledger::account(&vehicle.layout.entity))
-            .collect::<Result<Vec<_>>>()
-            .map_err(|_| refused())?;
         authored
-            .offers(&engine, point, request.set, &rovers)
+            .offers_native(&engine, point, request.set, &self.remaining())
             .map_err(|failure| {
                 if failure.status() == 500 {
                     refused()
@@ -656,89 +687,106 @@ impl Simulation {
                 || (command.is_none() && pending.is_none() && self.pending_reroute.is_none()),
             "a control change cannot affect an issued step"
         );
-        let caller = command.and_then(|command| self.begin_reroute(command));
-        let reroute = pending
+        ensure!(
+            command.is_none() || pending.is_none(),
+            "a caller reroute cannot share a step with a prepared native move"
+        );
+        let mut caller = command.and_then(|command| self.begin_reroute(command));
+        let mut pending =
+            pending.or_else(|| caller.as_mut().and_then(|(route, _)| route.exchange.take()));
+        let caller_receipt = caller
             .as_ref()
-            .and_then(|pending| pending.effect.as_ref())
-            .map(|request| {
-                self.apply_reroute(request)
-                    .map_err(|reason| anyhow::anyhow!("{reason}"))
-            })
-            .transpose()?;
-        let script = self.begin_script_reroute(
-            caller
-                .as_ref()
-                .map(|(receipt, _)| receipt)
-                .or(reroute.as_ref()),
-        )?;
+            .map(|(route, _)| &route.receipt)
+            .or_else(|| {
+                pending
+                    .as_ref()
+                    .and_then(|movement| movement.effect.as_ref())
+            });
+        let mut script = self.begin_script_reroute(caller_receipt, pending.is_some())?;
+        pending = pending.or_else(|| script.as_mut().and_then(|route| route.exchange.take()));
+        let native_route = pending
+            .as_ref()
+            .filter(|movement| movement.origin == economy::RouteOrigin::Native)
+            .and_then(|movement| movement.effect.clone());
+        for route in caller
+            .iter()
+            .map(|(route, _)| &route.receipt)
+            .chain(native_route.iter())
+            .chain(script.iter().map(|route| &route.receipt))
+        {
+            self.install_route(route)?;
+        }
         let tick = self.tick + 1;
         if tick > self.issued_tick {
             let controls = self.controls();
             self.physics.submit(tick, &controls)?;
             self.issued_tick = tick;
         }
-        // An executing browser acknowledges the exact sample before any native move is posted.
-        let mut measured = None;
-        if self.recording.execution == RunExecution::Browser {
-            measured = Some(self.physics.measure(tick)?);
-        }
-        self.tick = tick;
-        let applied = pending
-            .map(|pending| self.ledger.apply_move(pending.request, self.tick, reroute))
-            .transpose()?;
-        let deliveries_before = self.recording.deliveries.len();
+        // The actual measured step is accepted before committing a selected
+        // native move. There is at most one prepared exchange-backed route.
         let Evidence {
             frame,
-            cargo,
+            measured,
             grounded,
-        } = match measured {
-            Some(evidence) => evidence,
-            None => self.physics.measure(tick)?,
-        };
+        } = self.physics.measure(tick)?;
+        self.tick = tick;
+        let applied = pending
+            .map(|movement| {
+                self.ledger.apply_move(
+                    movement.request,
+                    movement.exchange,
+                    movement.origin,
+                    self.tick,
+                    movement.effect,
+                )
+            })
+            .transpose()?;
+        let observations_before = self.recording.observations.len();
         for (vehicle, (cargo, grounded)) in self
             .vehicles
             .iter_mut()
-            .zip(cargo.into_iter().zip(grounded))
+            .zip(measured.into_iter().zip(grounded))
         {
             vehicle.measure(cargo, grounded);
-            if vehicle.layout.delivered_tick.is_some() || !vehicle.may_deliver(&self.rules)? {
+            if vehicle.layout.observed_tick.is_some() || !vehicle.may_observe(&self.rules)? {
                 continue;
             }
             ensure!(
                 self.issued_tick == self.tick,
-                "issued controls crossed a delivery decision"
+                "issued controls crossed an observation decision"
             );
-            self.recording.deliveries.push(self.ledger.post(
+            self.recording.observations.push(self.ledger.post(
                 &vehicle.layout.entity,
                 self.tick,
-                vehicle.delivery_observation(),
+                &vehicle.measurement(),
+                self.economics.exchange(&vehicle.layout.entity)?,
             )?);
-            vehicle.layout.delivered_tick = Some(self.tick);
+            vehicle.layout.observed_tick = Some(self.tick);
         }
         self.recording.frames.push(frame);
         let start = self.recording.reroutes.len();
-        if let Some((receipt, _)) = &caller {
+        if let Some((route, _)) = &caller {
             self.caller_reroutes += 1;
-            self.recording.reroutes.push(receipt.clone());
+            self.recording.reroutes.push(route.receipt.clone());
         }
         if let Some(applied) = &applied {
-            if let Some(receipt) = &applied.reroute {
+            if let Some(receipt) = &native_route {
                 self.caller_reroutes += 1;
                 self.recording.reroutes.push(receipt.clone());
             }
             self.recording.native_moves.push(applied.clone());
         }
-        if let Some(receipt) = script {
+        if let Some(route) = script {
             self.script_reroutes += 1;
-            self.recording.reroutes.push(receipt);
+            self.recording.reroutes.push(route.receipt);
         }
-        let delivered = self.recording.deliveries.len() != deliveries_before;
+        let delivered = self.recording.observations.len() != observations_before;
         if applied.is_some() || delivered {
             self.recording.native_head = self.ledger.head()?;
         }
         self.publish(&self.recording.reroutes[start..]);
-        if let Some((receipt, reply)) = caller {
-            let _ = reply.send(Ok(receipt));
+        if let Some((route, reply)) = caller {
+            let _ = reply.send(Ok(route.receipt));
         }
         self.schedule_script_reroute(delivered)?;
         Ok(applied)
@@ -751,8 +799,8 @@ impl Simulation {
                 .map(|vehicle| TickRover {
                     entity: vehicle.layout.entity.clone(),
                     distance_m: f64::from(vehicle.distance()),
-                    speed_mps: f64::from(vehicle.delivery_speed()),
-                    delivered_this_tick: vehicle.layout.delivered_tick == Some(self.tick),
+                    speed_mps: f64::from(vehicle.observation_speed()),
+                    observed_this_tick: vehicle.layout.observed_tick == Some(self.tick),
                 })
                 .collect()
         })?
@@ -766,6 +814,7 @@ impl Simulation {
                 self.tick + 1,
             ),
             self.tick,
+            self.ledger.head()?.into(),
             route,
         ));
         Ok(())
@@ -775,47 +824,76 @@ impl Simulation {
         if let Some(pending) = self.pending_reroute.take() {
             self.recording
                 .authored_reroutes
-                .push(pending.finish(AuthoredDisposition::RunFinished));
+                .push(pending.finish(AuthoredDisposition::RunFinished, None));
         }
+    }
+
+    fn remaining(&self) -> Vec<String> {
+        self.vehicles
+            .iter()
+            .filter(|vehicle| vehicle.layout.observed_tick.is_none())
+            .map(|vehicle| vehicle.layout.entity.clone())
+            .collect()
     }
 
     fn begin_script_reroute(
         &mut self,
         caller: Option<&AppliedReroute>,
-    ) -> Result<Option<AppliedReroute>> {
+        exchange_slot_used: bool,
+    ) -> Result<Option<PreparedRoute>> {
         let Some(pending) = self.pending_reroute.take() else {
             return Ok(None);
         };
         let request = &pending.request;
         let superseded = caller.is_some_and(|receipt| {
-            receipt.entity == request.entity || receipt.command_id == request.command_id
-        }) || self
-            .recording
-            .reroutes
-            .iter()
-            .any(|receipt| receipt.command_id == request.command_id);
-        let (disposition, receipt) = if superseded {
-            (AuthoredDisposition::Superseded, None)
+            receipt.entity == request.entity && receipt.command_id != request.command_id
+        });
+        let collision = caller.is_some_and(|receipt| receipt.command_id == request.command_id)
+            || self
+                .recording
+                .reroutes
+                .iter()
+                .any(|receipt| receipt.command_id == request.command_id)
+            || self
+                .recording
+                .refused_reroutes
+                .iter()
+                .any(|refusal| refusal.request.command_id == request.command_id)
+            || self
+                .recording
+                .native_moves
+                .iter()
+                .any(|movement| movement.request.command_id == request.command_id);
+        let (disposition, route, reason) = if collision {
+            (
+                AuthoredDisposition::Refused,
+                None,
+                Some("command identity already used by another route".to_owned()),
+            )
+        } else if superseded {
+            (AuthoredDisposition::Superseded, None, None)
         } else if self.script_reroutes == REROUTES_PER_SOURCE {
-            (AuthoredDisposition::LimitReached, None)
+            (AuthoredDisposition::LimitReached, None, None)
         } else {
-            let receipt = self.apply_reroute(request).map_err(|reason| {
-                let hook = self
-                    .rules
-                    .step_hook
-                    .as_ref()
-                    .map_or("callback", |(hook, _)| hook.name());
-                anyhow::anyhow!("Rhai {hook} reroute refused: {reason}")
-            })?;
-            (AuthoredDisposition::Applied, Some(receipt))
+            match self.prepare_route(request, economy::RouteOrigin::Script) {
+                Ok(route) if !exchange_slot_used || route.exchange.is_none() => {
+                    (AuthoredDisposition::Applied, Some(route), None)
+                }
+                Ok(_) => (
+                    AuthoredDisposition::Refused,
+                    None,
+                    Some("the step's native exchange slot is occupied".to_owned()),
+                ),
+                Err(reason) => (AuthoredDisposition::Refused, None, Some(reason.to_owned())),
+            }
         };
         self.recording
             .authored_reroutes
-            .push(pending.finish(disposition));
-        Ok(receipt)
+            .push(pending.finish(disposition, reason));
+        Ok(route)
     }
 
-    fn begin_reroute(&mut self, command: Command) -> Option<(AppliedReroute, Reply)> {
+    fn begin_reroute(&mut self, command: Command) -> Option<(PreparedRoute, Reply)> {
         let Command { request, reply } = command;
         if reply.is_closed() {
             return None;
@@ -826,50 +904,172 @@ impl Simulation {
             .iter()
             .find(|entry| entry.command_id == request.command_id)
         {
-            let outcome = if previous.entity == request.entity
-                && previous.destination_xz_m == request.destination_xz_m
-            {
+            let outcome = if previous.matches_caller_retry(&request) {
                 Ok(previous.clone())
             } else {
-                Err("the command ID already names a different reroute")
+                Err("the command ID already names a different reroute".into())
             };
             let _ = reply.send(outcome);
             return None;
         }
-        if self.caller_reroutes == REROUTES_PER_SOURCE {
-            let _ = reply.send(Err("the simulation run has reached its reroute limit"));
+        if let Some(previous) = self
+            .recording
+            .refused_reroutes
+            .iter()
+            .find(|entry| entry.request.command_id == request.command_id)
+        {
+            let reason =
+                if previous.origin == economy::RouteOrigin::Caller && previous.request == request {
+                    previous.reason.clone()
+                } else {
+                    "the command ID already names a different reroute".into()
+                };
+            let _ = reply.send(Err(reason));
             return None;
         }
-        match self.apply_reroute(&request) {
-            Ok(receipt) => Some((receipt, reply)),
+        if self
+            .recording
+            .native_moves
+            .iter()
+            .any(|movement| movement.request.command_id == request.command_id)
+            || self
+                .recording
+                .authored_reroutes
+                .iter()
+                .any(|entry| entry.command_id == request.command_id)
+        {
+            let _ = reply.send(Err("the command ID names another route origin".into()));
+            return None;
+        }
+        if self.recording.refused_reroutes.len() == REROUTES_PER_SOURCE {
+            let _ = reply.send(Err("the run has reached its route refusal limit".into()));
+            return None;
+        }
+        let outcome = if self.caller_reroutes == REROUTES_PER_SOURCE {
+            Err("the simulation run has reached its reroute limit")
+        } else {
+            self.prepare_route(&request, economy::RouteOrigin::Caller)
+        };
+        match outcome {
+            Ok(route) => Some((route, reply)),
             Err(reason) => {
-                let _ = reply.send(Err(reason));
+                if let Ok(point) = self.ledger.head() {
+                    self.recording.refused_reroutes.push(RouteRefusal {
+                        request,
+                        origin: economy::RouteOrigin::Caller,
+                        source_point: point.into(),
+                        requested_tick: self.tick,
+                        reason: reason.into(),
+                    });
+                }
+                let _ = reply.send(Err(reason.into()));
                 None
             }
         }
     }
 
-    fn apply_reroute(&mut self, request: &RerouteVehicle) -> Result<AppliedReroute, &'static str> {
+    fn prepare_route(
+        &self,
+        request: &RerouteVehicle,
+        origin: economy::RouteOrigin,
+    ) -> Result<PreparedRoute, &'static str> {
+        let policy = self.economics.route_policy;
+        if !(match origin {
+            economy::RouteOrigin::Caller => policy.caller,
+            economy::RouteOrigin::Script => policy.script,
+            economy::RouteOrigin::Native => policy.native,
+        }) {
+            return Err("the world refuses this route origin");
+        }
+        let receipt = self.route_receipt(request, origin)?;
+        let exchange = if policy.mode == super::world::RouteMode::PermitRequired {
+            if self.recording.native_moves.len() == economy::MAX_APPLIED_MOVES {
+                return Err("the simulation reached its native move limit");
+            }
+            let engine = self
+                .ledger
+                .engine()
+                .map_err(|_| "the native economy is unavailable")?;
+            let point = self
+                .ledger
+                .head()
+                .map_err(|_| "the native point is unavailable")?;
+            let route = economy::RouteEffect {
+                entity: request.entity.clone(),
+                destination_xz_m: request.destination_xz_m,
+            };
+            let (request, checked) = self
+                .economics
+                .permit(
+                    &engine,
+                    point,
+                    &route,
+                    request.run,
+                    request.command_id,
+                    &self.remaining(),
+                )
+                .map_err(|_| "the world's route permit is unavailable")?;
+            Some(move_tick::PreparedMove {
+                request,
+                exchange: checked.exchange,
+                origin,
+                effect: Some(receipt.clone()),
+            })
+        } else {
+            None
+        };
+        Ok(PreparedRoute { receipt, exchange })
+    }
+
+    fn route_receipt(
+        &self,
+        request: &RerouteVehicle,
+        origin: economy::RouteOrigin,
+    ) -> Result<AppliedReroute, &'static str> {
         if !request.destination_xz_m.into_iter().all(super::in_arena) {
             return Err("the destination is outside the simulation arena");
         }
+        if request.run
+            != route_run(
+                &self.recording.route_ancestors,
+                self.recording.invocation,
+                self.tick + 1,
+            )
+        {
+            return Err("the request names another run");
+        }
         let vehicle = self
             .vehicles
-            .iter_mut()
+            .iter()
             .find(|vehicle| vehicle.layout.entity == request.entity)
-            .ok_or("unknown rover")?;
-        if vehicle.layout.delivered_tick.is_some() {
-            return Err("the rover has already delivered");
+            .ok_or("unknown vehicle")?;
+        if vehicle.layout.observed_tick.is_some() {
+            return Err("the vehicle's observation is already complete");
         }
-        vehicle.layout.destination_xz_m = request.destination_xz_m;
-        vehicle.settled = 0;
+        let point = self
+            .ledger
+            .head()
+            .map_err(|_| "the native point is unavailable")?;
         Ok(AppliedReroute {
+            origin,
+            source_point: axionomy_studio_api::PointId::from(point).to_string(),
+            requested_tick: self.tick,
             run: request.run,
             command_id: request.command_id,
             entity: request.entity.clone(),
             destination_xz_m: request.destination_xz_m,
             effective_tick: self.tick + 1,
         })
+    }
+    fn install_route(&mut self, route: &AppliedReroute) -> Result<()> {
+        let vehicle = self
+            .vehicles
+            .iter_mut()
+            .find(|vehicle| vehicle.layout.entity == route.entity)
+            .context("an admitted route has no physical vehicle")?;
+        vehicle.layout.destination_xz_m = route.destination_xz_m;
+        vehicle.settled = 0;
+        Ok(())
     }
 
     fn publish(&self, reroutes: &[AppliedReroute]) {
@@ -890,7 +1090,9 @@ impl Simulation {
             reroutes,
             Some(super::live::NativeObservation {
                 point: self.recording.native_head,
-                moves: self.economics.is_some() && !self.recording.route_ancestors.is_empty(),
+                meaning: self.recording.input_digests.world.clone(),
+                moves: !self.economics.description().candidate_sets.is_empty()
+                    && !self.recording.route_ancestors.is_empty(),
             }),
         );
     }
@@ -901,7 +1103,7 @@ impl Simulation {
             .map(|vehicle| Control {
                 entity: vehicle.layout.entity.clone(),
                 destination_xz_m: vehicle.layout.destination_xz_m,
-                delivered_tick: vehicle.layout.delivered_tick,
+                observed_tick: vehicle.layout.observed_tick,
             })
             .collect()
     }

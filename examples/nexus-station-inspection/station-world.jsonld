@@ -1,0 +1,17 @@
+[
+  {
+    "@id": "https://veoveo.ai/vocab/StationWorld",
+    "@type": ["http://www.w3.org/2002/07/owl#Ontology"],
+    "http://www.w3.org/2002/07/owl#imports": [{"@id": "https://veoveo.ai/vocab/PhysicalWorld"}]
+  },
+  {
+    "@id": "https://veoveo.ai/vocab/StationInspection",
+    "@type": ["http://www.w3.org/2002/07/owl#Class"],
+    "http://www.w3.org/2004/02/skos/core#notation": [{"@value": "StationInspection"}]
+  },
+  {
+    "@id": "https://veoveo.ai/vocab/StationWorld/inspection-rover",
+    "@type": ["http://www.w3.org/2002/07/owl#NamedIndividual", "https://veoveo.ai/vocab/Vehicle"],
+    "http://www.w3.org/2004/02/skos/core#notation": [{"@value": "inspection-rover"}]
+  }
+]

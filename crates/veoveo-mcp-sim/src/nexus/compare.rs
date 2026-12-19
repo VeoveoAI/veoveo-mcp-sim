@@ -4,7 +4,7 @@ mod routes;
 use super::{InputDigests, fork};
 use crate::{
     api::{
-        NexusTimelineDelivery, NexusTimelineMove, RunExecution, RunInspection, SimProvider,
+        NexusTimelineMove, NexusTimelineObservation, RunExecution, RunInspection, SimProvider,
         replay::{Replay, ReplayVehicle},
     },
     relationships::ParentRun,
@@ -45,7 +45,8 @@ struct Side {
     execution: RunExecution,
     last_tick: u32,
     geographic: bool,
-    deliveries: Vec<Delivery>,
+    observations: Vec<ObservationCue>,
+    meaning: crate::api::ObservationMeaning,
     route_decisions: routes::Window,
     #[serde(skip_serializing_if = "Option::is_none")]
     native: Option<NativePoints>,
@@ -53,7 +54,7 @@ struct Side {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-struct Delivery {
+struct ObservationCue {
     entity: String,
     tick: u32,
 }
@@ -62,7 +63,7 @@ struct Delivery {
 #[serde(rename_all = "camelCase")]
 struct NativePoints {
     point: String,
-    deliveries: Vec<NexusTimelineDelivery>,
+    observations: Vec<NexusTimelineObservation>,
     moves: Vec<NexusTimelineMove>,
 }
 
@@ -71,7 +72,7 @@ struct NativePoints {
 pub(super) struct Track {
     entity: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    delivery_link: Option<String>,
+    observation_link: Option<String>,
     initial_destination_xz_m: [f32; 2],
     parent_xz_m: [f32; 2],
     child_xz_m: [f32; 2],
@@ -192,10 +193,11 @@ fn side(
         execution,
         last_tick: replay.last_tick(),
         geographic: replay.geographic_anchor.is_some(),
-        deliveries: replay
-            .deliveries
+        meaning: replay.meaning().clone(),
+        observations: replay
+            .observations
             .iter()
-            .map(|event| Delivery {
+            .map(|event| ObservationCue {
                 entity: event.entity.clone(),
                 tick: event.tick,
             })
@@ -203,7 +205,7 @@ fn side(
         route_decisions: routes::Window::default(),
         native: native.map(|native| NativePoints {
             point: native.point,
-            deliveries: native.nexus_deliveries.unwrap_or_default(),
+            observations: native.nexus_observations.unwrap_or_default(),
             moves: native.nexus_moves.unwrap_or_default(),
         }),
     };
@@ -242,12 +244,12 @@ pub(super) fn compare_tracks(
                     .iter()
                     .take_while(|change| change.effective_tick <= fork))
             && parent
-                .deliveries
+                .observations
                 .iter()
                 .take_while(|delivery| delivery.tick <= fork)
                 .map(|delivery| (&delivery.entity, delivery.tick))
                 .eq(child
-                    .deliveries
+                    .observations
                     .iter()
                     .take_while(|delivery| delivery.tick <= fork)
                     .map(|delivery| (&delivery.entity, delivery.tick))),
@@ -257,7 +259,7 @@ pub(super) fn compare_tracks(
     let mut tracks = Vec::with_capacity(parent.vehicles.len());
     for (index, vehicle) in parent.vehicles.iter().enumerate() {
         let part = vehicle
-            .delivery_link
+            .observation_link
             .as_ref()
             .and_then(|name| vehicle.parts.iter().position(|part| &part.link == name))
             .map(|part| part_offset + part);
@@ -283,7 +285,7 @@ pub(super) fn compare_tracks(
         let after = sample(child, tick);
         tracks.push(Track {
             entity: vehicle.entity.clone(),
-            delivery_link: vehicle.delivery_link.clone(),
+            observation_link: vehicle.observation_link.clone(),
             initial_destination_xz_m: vehicle.destination_xz_m,
             parent_xz_m: before,
             child_xz_m: after,
@@ -300,7 +302,7 @@ fn same_vehicle(parent: &ReplayVehicle, child: &ReplayVehicle) -> bool {
         && parent.half_extents_m == child.half_extents_m
         && parent.start_xz_m == child.start_xz_m
         && parent.destination_xz_m == child.destination_xz_m
-        && parent.delivery_link == child.delivery_link
+        && parent.observation_link == child.observation_link
         && parent.parts == child.parts
 }
 
@@ -322,12 +324,12 @@ mod tests {
             "partPoses":[transform(*x)],
         })).collect::<Vec<_>>();
         json!({
-            "format":crate::api::replay::RECORDING_FORMAT,"frame":crate::api::live::NEXUS_FRAME,
+            "format":crate::api::replay::RECORDING_FORMAT, "inputDigests":{"world":crate::api::ObservationMeaning::fixture()},"frame":crate::api::live::NEXUS_FRAME,
             "invocation":run,"ticksPerSecond":60,
             "vehicles":[{"entity":"cart","halfExtentsM":[0.2,0.2,0.2],"startXzM":[0.0,0.0],"destinationXzM":[8.0,0.0],
-                "deliveryLink":"cargo","parts":[{"link":"cargo","geometry":{"cuboid":{"halfExtentsM":[0.2,0.2,0.2]}},
+                "observationLink":"cargo","parts":[{"link":"cargo","geometry":{"cuboid":{"halfExtentsM":[0.2,0.2,0.2]}},
                    "colliderPose":transform(0.0)}]}],
-            "frames":frames,"deliveries":[],"reroutes":[],
+            "frames":frames,"observations":[],"reroutes":[],
         })
     }
 
@@ -341,7 +343,7 @@ mod tests {
             name: String::new(),
             created_at: String::new(),
             sha256: crate::admission::digest(b"retained report"),
-            document: json!({"backend":"nexus","taskId":run,"physical":{"mission":{"lastTick":1}}}),
+            document: json!({"backend":"nexus","taskId":run,"inputDigests":{"world":crate::api::ObservationMeaning::fixture()},"physical":{"mission":{"lastTick":1}}}),
             replay_arguments: None,
             pose_recording: Some(ArtifactId::new()),
             recording_geographic: false,
@@ -412,14 +414,14 @@ mod tests {
     }
 
     #[test]
-    fn compares_the_measured_delivery_link_over_only_the_shared_suffix() {
+    fn compares_the_measured_observation_link_over_only_the_shared_suffix() {
         let parent = observed(TaskId::new(), &[0.0, 0.25, 1.0, 8.0]);
         let child = observed(TaskId::new(), &[0.0, 0.25, 3.0]);
         let result = compare_tracks(&parent, &child, 1, 2).unwrap();
         let [cart] = result.as_slice() else {
             panic!("one vehicle")
         };
-        assert_eq!(cart.delivery_link.as_deref(), Some("cargo"));
+        assert_eq!(cart.observation_link.as_deref(), Some("cargo"));
         assert_eq!(cart.parent_xz_m, [1.0, 0.0]);
         assert_eq!(cart.child_xz_m, [3.0, 0.0]);
         assert_eq!(cart.first_diverging_tick, Some(2));
@@ -445,13 +447,13 @@ mod tests {
     }
 
     fn route_event(run: TaskId, id: uuid::Uuid, tick: u32, x: f32) -> Value {
-        json!({"run":run,"commandId":id,"entity":"cart","effectiveTick":tick,
+        json!({"origin":"script","sourcePoint":format!("run-00000000000000000000000000000001:{}",tick-1),"requestedTick":tick-1,"run":run,"commandId":id,"entity":"cart","effectiveTick":tick,
             "destinationXzM":[x,-1.5]})
     }
 
     fn authored_event(run: TaskId, tick: u32, disposition: &str) -> Value {
         json!({"run":run,"commandId":super::super::physics::authored_reroute_id(run,tick),
-            "entity":"cart","sourceTick":tick,"destinationXzM":[8.0,-1.5],"disposition":disposition})
+            "entity":"cart","sourceTick":tick,"sourcePoint":format!("run-00000000000000000000000000000001:{tick}"),"destinationXzM":[8.0,-1.5],"disposition":disposition})
     }
 
     #[test]
@@ -465,13 +467,14 @@ mod tests {
         let mut fork = recording(child, &[0.0, 0.25, 2.0]);
         fork["routeAncestors"] = json!([{"run":parent,"throughTick":1}]);
         fork["authoredReroutes"] = json!([authored_event(child, 1, "superseded")]);
-        let reroute = route_event(child, command, 2, 10.25);
+        let mut reroute = route_event(child, command, 2, 10.25);
+        reroute["origin"] = json!("native");
         fork["reroutes"] = json!([reroute]);
         let point = "run-00000000000000000000000000000001";
         fork["nativeMoves"] = json!([{
             "request":{"run":child,"commandId":command,"point":format!("{point}:1"),
                 "set":"warehouse/dispatch","program":"ordinary fixture"},
-            "point":format!("{point}:2"),"effectiveTick":2,
+            "point":format!("{point}:2"),"effectiveTick":2,"origin":"native",
             "receipt":{"exchange":{"rate":"warehouse/rate/detour","units":"1","bindings":{}},"deltas":[]},
             "reroute":reroute
         }]);
@@ -501,6 +504,7 @@ mod tests {
         let unrelated = other_move["nativeMoves"][0].as_object_mut().unwrap();
         unrelated.remove("reroute");
         unrelated.get_mut("request").unwrap()["commandId"] = json!(uuid::Uuid::new_v4());
+        other_move["reroutes"][0]["origin"] = json!("caller");
         let (_, other_routes) = read_decisions(&other_move).unwrap();
         assert_eq!(
             serde_json::to_value(other_routes.window(2)).unwrap()["decisions"][1]["source"],

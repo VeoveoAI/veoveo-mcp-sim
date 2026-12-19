@@ -1,11 +1,11 @@
-//! One native Axionomy transaction records an event, exchange and receipt.
-use super::economy::{AppliedMove, ApplyMove, Authored};
-use crate::api::live::AppliedReroute;
+//! One native Axionomy transaction binds a checked event or command to its receipt.
+use super::economy::{AppliedMove, ApplyMove, Authored, RouteOrigin};
+use crate::api::{ObservationMeaning, live::AppliedReroute};
 use anyhow::{Context, Result, ensure};
-use axionomy::{Quantity, basket, path, paths};
-use axionomy_store::{Checkpoints, Durability, Point, Selection, State, Store, StoreError, Target};
+use axionomy::paths;
+use axionomy_store::{Checkpoints, Durability, Point, Selection, State, Store, Target};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use veoveo_types::TaskId;
 
 pub(super) struct Ledger {
@@ -13,11 +13,32 @@ pub(super) struct Ledger {
     task: TaskId,
 }
 
+/// Public native interpretation recorded at opening. No Lore locators or
+/// private graph participants are part of this record or its exported snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NativeWorld {
+    pub meaning: ObservationMeaning,
+    pub exchanges: BTreeMap<String, paths::Exchange>,
+}
+impl NativeWorld {
+    fn path(task: TaskId) -> Result<axionomy_store::DefinitionPath> {
+        Ok(format!("runs/{task}/world").parse()?)
+    }
+    pub(crate) fn read(store: &Store, task: TaskId) -> Result<Self> {
+        let bytes = store
+            .read()?
+            .definition(&Self::path(task)?)?
+            .context("native world declaration is missing")?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Delivery {
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ObservationEvent {
     pub entity: String,
-    event: String,
+    pub event: String,
     pub tick: u32,
     pub point: Point,
     pub receipt: paths::Receipt,
@@ -27,144 +48,70 @@ impl Ledger {
     pub fn engine(&self) -> Result<axionomy_engine::Engine> {
         Ok(axionomy_engine::Engine::new(self.store.clone())?)
     }
-
-    pub fn apply_move(
-        &self,
-        request: ApplyMove,
-        effective_tick: u32,
-        reroute: Option<AppliedReroute>,
-    ) -> Result<AppliedMove> {
-        let from = request.point.point();
-        ensure!(
-            self.head()? == from,
-            "the native move head changed before application"
-        );
-        let applied = axionomy_studio_api::apply(
-            &self.engine()?,
-            request.point,
-            axionomy_studio_api::ApplyRequest {
-                program: axionomy_engine::RhaiInput::Source(format!("[{}]", request.program)),
-            },
-        )
-        .map_err(|refusal| anyhow::anyhow!("{}", refusal.message()))?;
-        let point = applied.point.point();
-        let receipt = {
-            let reader = self.store.read()?;
-            let mut before = reader
-                .state::<paths::Paths>(from)?
-                .context("missing native move predecessor")?;
-            let receipts = reader.replay(&mut before, point.run, from.step, point.step)?;
-            let [receipt] = receipts.as_slice() else {
-                anyhow::bail!("the native move did not record exactly one exchange")
-            };
-            receipt.clone()
-        };
-        let accepted = AppliedMove {
-            request,
-            point: applied.point,
-            effective_tick,
-            receipt,
-            reroute,
-        };
-        let live = format!("runs/{}/head", self.task).parse()?;
-        let event = format!("runs/{}/{}", self.task, accepted.event());
-        let reference = event.parse()?;
-        let facts = format!("{event}/observation").parse()?;
-        let bytes = serde_json::to_vec(&accepted)?;
-        self.store
-            .transact(Durability::Immediate, move |txn| {
-                txn.compare_and_set_ref(
-                    &live,
-                    Some(Target::Step(from)),
-                    Some(Target::Step(point)),
-                )?;
-                txn.compare_and_set_ref(&reference, None, Some(Target::Step(point)))?;
-                txn.define(&facts, Some(&bytes))
-            })
-            .wait()?;
-        Ok(accepted)
-    }
-
     pub fn open(
         file: &Path,
         task: TaskId,
-        entities: impl IntoIterator<Item = String>,
-        authored: Option<&Authored>,
+        authored: &Authored,
+        world: &NativeWorld,
     ) -> Result<Self> {
         let store = Store::open(file)?;
-        let live = format!("runs/{task}/head").parse()?;
-        if store.read()?.reference(&live)?.is_none() {
-            if let Some(authored) = authored {
-                let opening = authored.install(&store)?;
-                axionomy_engine::Engine::new(store.clone())?.refer(&live, opening)?;
-                return Ok(Self { store, task });
-            }
-            let mut economy = paths::EconomyBuilder::new().rate(path!("deliver"), delivery_rate());
-            for entity in entities {
-                economy = economy.account(
-                    account(&entity)?,
-                    paths::Account::from(basket([(path!("cargo"), 1)])),
-                );
-            }
-            let state = State::new(economy.build()?);
-            let run = store.mint_run();
-            let first = Point { run, step: 0 };
-            let result = store
+        let head = format!("runs/{task}/head").parse()?;
+        if store.read()?.reference(&head)?.is_none() {
+            let opening = authored.install(&store)?;
+            let definition = NativeWorld::path(task)?;
+            let bytes = serde_json::to_vec(world)?;
+            store
                 .transact(Durability::Immediate, move |txn| {
-                    txn.compare_and_set_ref(&live, None, Some(Target::Step(first)))?;
-                    txn.create_run::<paths::Paths>(
-                        run,
-                        None,
-                        0,
-                        &state.tree,
-                        Checkpoints::EveryStep,
-                    )?;
-                    txn.finish(first, None)
+                    txn.compare_and_set_ref(&head, None, Some(Target::Step(opening)))?;
+                    txn.define(&definition, Some(&bytes))
                 })
-                .wait();
-            match result {
-                Ok(()) | Err(StoreError::Moved { .. }) => {}
-                Err(error) => return Err(error.into()),
-            }
+                .wait()?;
         }
+        ensure!(
+            NativeWorld::read(&store, task)? == *world,
+            "retained native world differs from the admitted world"
+        );
         Ok(Self { store, task })
     }
-
     pub fn head(&self) -> Result<Point> {
         let live = format!("runs/{}/head", self.task).parse()?;
         match self.store.read()?.reference(&live)? {
             Some(Target::Step(point)) => Ok(point),
-            _ => anyhow::bail!("delivery run is missing its native head"),
+            _ => anyhow::bail!("run is missing its native head"),
         }
     }
-
     pub fn fork(
         file: &Path,
         task: TaskId,
         source: &super::fork::Evidence,
-        deliveries: &[Delivery],
+        events: &[ObservationEvent],
         moves: &[AppliedMove],
-        authored: Option<&Authored>,
+        authored: &Authored,
+        world: &NativeWorld,
     ) -> Result<Self> {
         let parent = source.binding.parent_task;
         let selected = source.point;
         let original = Store::from_bytes(&source.snapshot)?;
+        ensure!(
+            NativeWorld::read(&original, parent)? == *world,
+            "the inherited world interpretation differs"
+        );
         let store = Store::open(file)?;
         let reader = original.read()?;
         ensure!(
             reader.last_step(selected.run)? == Some(selected.step),
             "the selected point is inside a retained native segment"
         );
-        let events = deliveries
+        let mut inherited = Vec::with_capacity(events.len() + moves.len());
+        for (event, point) in events
             .iter()
             .map(|event| (event.event.clone(), event.point))
             .chain(
                 moves
                     .iter()
                     .map(|event| (event.event(), event.point.point())),
-            );
-        let mut inherited = Vec::with_capacity(deliveries.len() + moves.len());
-        for (event, point) in events {
+            )
+        {
             let parent_fact = format!("runs/{parent}/{event}/observation").parse()?;
             let fact = reader
                 .definition(&parent_fact)?
@@ -187,13 +134,14 @@ impl Ledger {
                 &store,
             )
             .wait()?;
-        if let Some(authored) = authored {
-            authored.install(&store)?;
-        }
+        authored.install(&store)?;
         let head = format!("runs/{task}/head").parse()?;
+        let definition = NativeWorld::path(task)?;
+        let bytes = serde_json::to_vec(world)?;
         store
             .transact(Durability::Immediate, move |txn| {
                 txn.compare_and_set_ref(&head, None, Some(Target::Step(selected)))?;
+                txn.define(&definition, Some(&bytes))?;
                 for (event, fact, point, bytes) in inherited {
                     txn.compare_and_set_ref(&event, None, Some(Target::Step(point)))?;
                     txn.define(&fact, Some(&bytes))?;
@@ -203,117 +151,169 @@ impl Ledger {
             .wait()?;
         Ok(Self { store, task })
     }
-
+    fn existing(&self, event: &str) -> Result<Option<(Point, Vec<u8>)>> {
+        let reader = self.store.read()?;
+        let reference = format!("runs/{}/{event}", self.task);
+        match reader.reference(&reference.parse()?)? {
+            None => Ok(None),
+            Some(Target::Step(point)) => Ok(Some((
+                point,
+                reader
+                    .definition(&format!("{reference}/observation").parse()?)?
+                    .context("missing native command observation")?,
+            ))),
+            _ => anyhow::bail!("native event has an invalid ref"),
+        }
+    }
+    fn commit<T>(
+        &self,
+        event: &str,
+        from: Point,
+        exchange: paths::Exchange,
+        record: impl FnOnce(Point, paths::Receipt) -> Result<(T, Vec<u8>)>,
+    ) -> Result<T> {
+        ensure!(
+            self.head()? == from,
+            "the native head changed before application"
+        );
+        let mut state: State<paths::Paths> = self
+            .store
+            .read()?
+            .state(from)?
+            .context("native head lacks state")?;
+        let before = state.tree.clone();
+        let receipt = state.apply(exchange)?;
+        let point = Point {
+            run: self.store.mint_run(),
+            step: from.step.checked_add(1).context("native point overflow")?,
+        };
+        let (result, facts) = record(point, receipt.clone())?;
+        let root = format!("runs/{}", self.task);
+        let live = format!("{root}/head").parse()?;
+        let key = format!("{root}/{event}").parse()?;
+        let fact_key = format!("{root}/{event}/observation").parse()?;
+        self.store
+            .transact(Durability::Immediate, move |txn| {
+                txn.compare_and_set_ref(
+                    &live,
+                    Some(Target::Step(from)),
+                    Some(Target::Step(point)),
+                )?;
+                txn.compare_and_set_ref(&key, None, Some(Target::Step(point)))?;
+                txn.create_run::<paths::Paths>(
+                    point.run,
+                    Some(from),
+                    from.step,
+                    &before,
+                    Checkpoints::EveryStep,
+                )?;
+                txn.put_step(point, &receipt, Some(&state.tree))?;
+                txn.define(&fact_key, Some(&facts))?;
+                txn.finish(point, None)
+            })
+            .wait()?;
+        Ok(result)
+    }
     pub fn post(
         &self,
         entity: &str,
         tick: u32,
-        pose_and_velocity: &impl Serialize,
-    ) -> Result<Delivery> {
-        let event = format!("delivery/{entity}");
-        let root = format!("runs/{}", self.task);
-        let key: axionomy_store::RefPath = format!("{root}/{event}").parse()?;
-        let fact_key = format!("{root}/{event}/observation").parse()?;
-        let live = format!("{root}/head").parse()?;
-        let facts = serde_json::to_vec(&(tick, pose_and_velocity))?;
-        loop {
+        measurement: &impl Serialize,
+        exchange: &paths::Exchange,
+    ) -> Result<ObservationEvent> {
+        let event = format!("observation/{entity}");
+        let facts = serde_json::to_vec(&(tick, measurement, exchange))?;
+        if let Some((point, recorded)) = self.existing(&event)? {
+            ensure!(
+                recorded == facts,
+                "observation identity was already used for different inputs"
+            );
+            let before = Point {
+                run: point.run,
+                step: point.step.checked_sub(1).context("invalid receipt point")?,
+            };
             let reader = self.store.read()?;
-            if let Some(Target::Step(point)) = reader.reference(&key)? {
-                ensure!(
-                    reader.definition(&fact_key)?.as_deref() == Some(facts.as_slice()),
-                    "delivery identity was already used for a different observation"
-                );
-                let before = Point {
-                    run: point.run,
-                    step: point.step.checked_sub(1).context("invalid receipt point")?,
-                };
-                let mut state = reader
-                    .state::<paths::Paths>(before)?
-                    .context("missing receipt predecessor")?;
-                let receipt = reader
-                    .replay(&mut state, point.run, before.step, point.step)?
-                    .pop()
-                    .context("missing delivery receipt")?;
-                return Ok(Delivery {
-                    entity: entity.to_owned(),
-                    event,
+            let mut state = reader
+                .state::<paths::Paths>(before)?
+                .context("missing receipt predecessor")?;
+            let mut receipts = reader.replay(&mut state, point.run, before.step, point.step)?;
+            ensure!(receipts.len() == 1, "missing observation receipt");
+            return Ok(ObservationEvent {
+                entity: entity.into(),
+                event,
+                tick,
+                point,
+                receipt: receipts.pop().expect("single receipt"),
+            });
+        }
+        self.commit(&event, self.head()?, exchange.clone(), |point, receipt| {
+            Ok((
+                ObservationEvent {
+                    entity: entity.into(),
+                    event: event.clone(),
                     tick,
                     point,
                     receipt,
-                });
-            }
-            let Some(Target::Step(from)) = reader.reference(&live)? else {
-                anyhow::bail!("delivery run is missing its native head");
-            };
-            let mut state = reader
-                .state::<paths::Paths>(from)?
-                .context("delivery head lacks its native state")?;
-            drop(reader);
-            let before = state.tree.clone();
-            let receipt = state.apply(
-                paths::Exchange::new(path!("deliver"), Quantity::new(1))
-                    .bind(path!("rover"), account(entity)?),
-            )?;
-            let run = self.store.mint_run();
-            let point = Point {
-                run,
-                step: from.step + 1,
-            };
-            let recorded = receipt.clone();
-            let (live, key, fact_key, facts) =
-                (live.clone(), key.clone(), fact_key.clone(), facts.clone());
-            let result = self
-                .store
-                .transact(Durability::Immediate, move |txn| {
-                    txn.compare_and_set_ref(
-                        &live,
-                        Some(Target::Step(from)),
-                        Some(Target::Step(point)),
-                    )?;
-                    txn.compare_and_set_ref(&key, None, Some(Target::Step(point)))?;
-                    txn.create_run::<paths::Paths>(
-                        run,
-                        Some(from),
-                        from.step,
-                        &before,
-                        Checkpoints::EveryStep,
-                    )?;
-                    txn.put_step(point, &recorded, Some(&state.tree))?;
-                    txn.define(&fact_key, Some(&facts))?;
-                    txn.finish(point, None)
-                })
-                .wait();
-            match result {
-                Ok(()) => {
-                    return Ok(Delivery {
-                        entity: entity.to_owned(),
-                        event,
-                        tick,
-                        point,
-                        receipt,
-                    });
-                }
-                Err(StoreError::Moved { .. }) => continue,
-                Err(error) => return Err(error.into()),
-            }
+                },
+                facts,
+            ))
+        })
+    }
+    pub fn apply_move(
+        &self,
+        request: ApplyMove,
+        exchange: paths::Exchange,
+        origin: RouteOrigin,
+        effective_tick: u32,
+        reroute: Option<AppliedReroute>,
+    ) -> Result<AppliedMove> {
+        let event = format!("move/{}", request.command_id);
+        if let Some((point, bytes)) = self.existing(&event)? {
+            let accepted: AppliedMove = serde_json::from_slice(&bytes)?;
+            ensure!(
+                accepted.request == request
+                    && accepted.receipt.exchange() == &exchange
+                    && accepted.origin == origin
+                    && accepted.effective_tick == effective_tick
+                    && accepted.reroute == reroute
+                    && accepted.point.point() == point,
+                "move identity was already used for different inputs"
+            );
+            return Ok(accepted);
         }
+        self.commit(&event, request.point.point(), exchange, |point, receipt| {
+            let accepted = AppliedMove {
+                request,
+                point: point.into(),
+                origin,
+                effective_tick,
+                receipt,
+                reroute,
+            };
+            let facts = serde_json::to_vec(&accepted)?;
+            Ok((accepted, facts))
+        })
     }
 }
 
-pub(super) fn account(entity: &str) -> Result<axionomy::AccountPath> {
-    Ok(format!("rover/{entity}").parse()?)
-}
-
-pub(super) fn delivery_rate() -> paths::Rate {
-    paths::Rate::new()
-        .consume(path!("rover"), basket([(path!("cargo"), 1)]))
-        .produce(path!("rover"), basket([(path!("delivered"), 1)]))
+#[cfg(test)]
+pub(crate) fn fixture_world(store: &Store, task: TaskId, world: &NativeWorld) -> Result<()> {
+    let path = NativeWorld::path(task)?;
+    let bytes = serde_json::to_vec(world)?;
+    store
+        .transact(Durability::Immediate, move |txn| {
+            txn.define(&path, Some(&bytes))
+        })
+        .wait()?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nexus::{economy::fixture::exchange, world::fixture};
     use crate::{admission::digest, facts::AXIONOMY_REVISION, history::nexus::project_nexus};
+    use axionomy::{Quantity, basket, path};
     use axionomy_studio_api::PointId;
     use serde_json::{Value, json};
     use veoveo_mcp_artifact::contract::ArtifactId;
@@ -342,19 +342,33 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("delivery.redb");
         let task = TaskId::new();
+        let (_, _, authored) = fixture::build(&[fixture::rover("rover")]);
+        let world = authored.native_world(fixture::meaning());
         let original = {
-            let ledger = Ledger::open(&path, task, ["rover".into()], None).unwrap();
-            ledger.post("rover", 42, &[1.0, 2.0, 3.0]).unwrap()
+            let ledger = Ledger::open(&path, task, &authored, &world).unwrap();
+            ledger
+                .post("rover", 42, &[1.0, 2.0, 3.0], &exchange("rover"))
+                .unwrap()
         };
-        let ledger = Ledger::open(&path, task, ["rover".into()], None).unwrap();
-        let retry = ledger.post("rover", 42, &[1.0, 2.0, 3.0]).unwrap();
+        let ledger = Ledger::open(&path, task, &authored, &world).unwrap();
+        let retry = ledger
+            .post("rover", 42, &[1.0, 2.0, 3.0], &exchange("rover"))
+            .unwrap();
         assert_eq!(retry.point, original.point);
         assert_eq!(
             serde_json::to_vec(&retry.receipt).unwrap(),
             serde_json::to_vec(&original.receipt).unwrap()
         );
-        assert!(ledger.post("rover", 43, &[1.0, 2.0, 3.0]).is_err());
-        assert!(ledger.post("rover", 42, &[1.0, 2.0, 4.0]).is_err());
+        assert!(
+            ledger
+                .post("rover", 43, &[1.0, 2.0, 3.0], &exchange("rover"))
+                .is_err()
+        );
+        assert!(
+            ledger
+                .post("rover", 42, &[1.0, 2.0, 4.0], &exchange("rover"))
+                .is_err()
+        );
         let reader = ledger.store.read().unwrap();
         assert_eq!(reader.last_step(retry.point.run).unwrap(), Some(1));
         reader.verify::<paths::Paths>(retry.point.run).unwrap();
@@ -366,7 +380,9 @@ mod tests {
         let path = directory.path().join("delivery.redb");
         let task = TaskId::new();
         let position = [1.0, 2.0, 3.0];
-        let (initial, first, action, second) = {
+        let (_, _, authored) = fixture::build(&[fixture::rover("rover"), fixture::rover("cart")]);
+        let world = authored.native_world(fixture::meaning());
+        let (initial, first, movement, second) = {
             let store = Store::open(&path).unwrap();
             let engine = axionomy_engine::Engine::new(store.clone()).unwrap();
             let economy = paths::EconomyBuilder::new()
@@ -393,26 +409,44 @@ mod tests {
             let initial = engine.author(economy).unwrap();
             let live = format!("runs/{task}/head").parse().unwrap();
             engine.refer(&live, initial).unwrap();
+            fixture_world(&store, task, &world).unwrap();
             let ledger = Ledger { store, task };
-            let first = ledger.post("rover", 3, &position).unwrap();
-            let action = engine
-                .apply(
-                    first.point,
-                    &[paths::Exchange::new(path!("scan"), Quantity::new(1))
-                        .bind(path!("rover"), path!("rover/cart"))],
+            let first = ledger
+                .post("rover", 3, &position, &exchange("rover"))
+                .unwrap();
+            let request = ApplyMove {
+                run: task,
+                point: first.point.into(),
+                set: "fixture/scan".parse().unwrap(),
+                program: "scan".into(),
+                command_id: uuid::Uuid::new_v4(),
+            };
+            let movement = ledger
+                .apply_move(
+                    request,
+                    paths::Exchange::new(path!("scan"), Quantity::new(1))
+                        .bind(path!("rover"), path!("rover/cart")),
+                    RouteOrigin::Native,
+                    5,
+                    None,
                 )
                 .unwrap();
-            engine.advance(&live, first.point, action).unwrap();
-            let second = ledger.post("cart", 9, &position).unwrap();
-            engine
-                .refer(&format!("runs/{task}/unselected").parse().unwrap(), action)
+            let second = ledger
+                .post("cart", 9, &position, &exchange("cart"))
                 .unwrap();
-            (initial, first, action, second)
+            engine
+                .refer(
+                    &format!("runs/{task}/unselected").parse().unwrap(),
+                    movement.point.point(),
+                )
+                .unwrap();
+            (initial, first, movement, second)
         };
+        let action = movement.point.point();
         let bytes = std::fs::read(&path).unwrap();
         let report = json!({
-            "taskId":task,"executables":{"axionomyRevision":AXIONOMY_REVISION},
-            "physical":{"mission":{"lastTick":10,"point":second.point,"deliveries":[first,second]}}
+            "taskId":task,"executables":{"axionomyRevision":AXIONOMY_REVISION},"inputDigests":{"world":world.meaning},
+            "physical":{"mission":{"lastTick":10,"point":second.point,"observations":[first,second],"nativeMoves":[movement]}}
         });
         let full = inspect_report(&report, &bytes, None).unwrap();
         assert_eq!(full.point, PointId::from(second.point).to_string());
@@ -427,8 +461,8 @@ mod tests {
             full.document["frames"][1]["exchange"]["rate"]["key"],
             "paths/rate/scan"
         );
-        assert_eq!(full.package["refs"].as_array().unwrap().len(), 3);
-        let cues = full.nexus_deliveries.unwrap();
+        assert_eq!(full.package["refs"].as_array().unwrap().len(), 4);
+        let cues = full.nexus_observations.unwrap();
         assert_eq!(
             (cues[0].tick, cues[0].point.as_str()),
             (3, full.ancestors[1].as_str())
@@ -445,10 +479,10 @@ mod tests {
         assert_eq!(selected.point, full.ancestors[2]);
         assert_eq!(selected.document["frames"].as_array().unwrap().len(), 2);
         let mut wrong_tick = report.clone();
-        wrong_tick["physical"]["mission"]["deliveries"][1]["tick"] = json!(8);
+        wrong_tick["physical"]["mission"]["observations"][1]["tick"] = json!(8);
         assert!(inspect_report(&wrong_tick, &bytes, None).is_err());
         let mut wrong_receipt = report.clone();
-        wrong_receipt["physical"]["mission"]["deliveries"][0]["receipt"] = json!({});
+        wrong_receipt["physical"]["mission"]["observations"][0]["receipt"] = json!({});
         assert!(inspect_report(&wrong_receipt, &bytes, None).is_err());
         let mut wrong_head = report.clone();
         wrong_head["physical"]["mission"]["point"] = json!(first.point);
@@ -465,14 +499,20 @@ mod tests {
             .is_err()
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        let ledger = Ledger::open(&path, task, ["rover".into(), "cart".into()], None).unwrap();
-        let retry = ledger.post("rover", 3, &position).unwrap();
+        let ledger = Ledger::open(&path, task, &authored, &world).unwrap();
+        let retry = ledger
+            .post("rover", 3, &position, &exchange("rover"))
+            .unwrap();
         assert_eq!(retry.point, first.point);
         assert_eq!(
             serde_json::to_value(retry.receipt).unwrap(),
             serde_json::to_value(first.receipt).unwrap()
         );
-        assert!(ledger.post("rover", 4, &position).is_err());
+        assert!(
+            ledger
+                .post("rover", 4, &position, &exchange("rover"))
+                .is_err()
+        );
     }
 
     #[test]
@@ -480,21 +520,23 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("miss.redb");
         let task = TaskId::new();
-        let initial = Ledger::open(&path, task, ["rover".into()], None)
+        let (_, _, authored) = fixture::build(&[fixture::rover("rover")]);
+        let world = authored.native_world(fixture::meaning());
+        let initial = Ledger::open(&path, task, &authored, &world)
             .unwrap()
             .head()
             .unwrap();
         let bytes = std::fs::read(path).unwrap();
-        let report = json!({"taskId":task,"physical":{"mission":{"lastTick":1,"deliveries":[]}}});
+        let report = json!({"taskId":task,"inputDigests":{"world":world.meaning},"physical":{"mission":{"lastTick":1,"observations":[]}}});
         let full = inspect_report(&report, &bytes, None).unwrap();
         assert!(full.producer_engine_revision.is_none());
         assert_eq!(full.point, PointId::from(initial).to_string());
         assert_eq!(full.ancestors, [full.point]);
         assert_eq!(full.document["frames"], json!([]));
         assert_eq!(full.package["refs"].as_array().unwrap().len(), 1);
-        assert!(full.nexus_deliveries.unwrap().is_empty());
+        assert!(full.nexus_observations.unwrap().is_empty());
         let unrelated =
-            json!({"taskId":TaskId::new(),"physical":{"mission":{"lastTick":1,"deliveries":[]}}});
+            json!({"taskId":TaskId::new(),"physical":{"mission":{"lastTick":1,"observations":[]}}});
         assert!(inspect_report(&unrelated, &bytes, None).is_err());
     }
 
@@ -511,12 +553,12 @@ mod tests {
             digest(&bytes).as_str()
         );
         let full = inspect_report(&report, &bytes, None).unwrap();
-        let facts = report["physical"]["mission"]["deliveries"]
+        let facts = report["physical"]["mission"]["observations"]
             .as_array()
             .unwrap();
-        let deliveries = full.nexus_deliveries.unwrap();
-        assert_eq!(deliveries.len(), facts.len());
-        for (cue, fact) in deliveries.iter().zip(facts) {
+        let observations = full.nexus_observations.unwrap();
+        assert_eq!(observations.len(), facts.len());
+        for (cue, fact) in observations.iter().zip(facts) {
             let point: Point = serde_json::from_value(fact["point"].clone()).unwrap();
             assert_eq!(cue.point, PointId::from(point).to_string());
             assert_eq!(cue.tick as u64, fact["tick"].as_u64().unwrap());

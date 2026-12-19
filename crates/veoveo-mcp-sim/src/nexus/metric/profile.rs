@@ -725,8 +725,8 @@ mod tests {
             (
                 "computations/new-deliveries.md",
                 computation.replace(
-                    "runtime: veoveo-sim-delivery-v1",
-                    "runtime: veoveo-sim-delivery-v1\nRuntime: unknown",
+                    "runtime: veoveo-sim-delivery-v2",
+                    "runtime: veoveo-sim-delivery-v2\nRuntime: unknown",
                 ),
             ),
             (

@@ -33,7 +33,7 @@ function definition(newOnly) {
     const measure = newOnly ? "new_deliveries" : "total_deliveries";
     return {
         definition: {repository: "ab".repeat(16), revision: "cd".repeat(32), path: `linked/metrics/${name}.md`},
-        runtime: "veoveo-sim-delivery-v1",
+        runtime: "veoveo-sim-delivery-v2",
         dataset: "DELIVERY_HISTORY",
         measure,
         expression: expressions[newOnly ? 1 : 0],
@@ -51,7 +51,7 @@ function definition(newOnly) {
         }).map(([role, path]) => [role, source(path)])),
     };
 }
-const origin = (originTask, n) => ({originTask, eventRef: `runs/${originTask}/delivery/rover-${n}`, point: point(n)});
+const origin = (originTask, n) => ({originTask, eventRef: `runs/${originTask}/observation/rover-${n}`, point: point(n)});
 const sourceIdentity = (task, n) => ({
     task, report: uuid(100 + n), reportSha256: "ab".repeat(32),
     snapshot: uuid(200 + n), snapshotSha256: "cd".repeat(32),
@@ -73,11 +73,14 @@ function fixture(selection, newOnly) {
     const sources = tasks.map((task, i) => sourceIdentity(task, i));
     const selected = sources.at(-1);
     const request = {definition: resolved.definition, report: selected.report, ...(early ? {point: point(step)} : {})};
+    const meaning={eventType:"https://veoveo.ai/vocab/Delivery",label:"Delivery",definition:"sha384:"+"aa".repeat(48),interpretation:"sha384:"+"bb".repeat(48)};
+    const definitionSource={logical:{repository:"a1".repeat(16),revision:"bb".repeat(32),path:"world.jsonld"},contributor:{repository:"c1".repeat(16),revision:"dd".repeat(32),path:"definitions/world.jsonld"},digest:meaning.definition,bytes:128};
     const history = {
         report: selected.report, point: point(step), snapshot: selected.snapshot,
         snapshotSha256: selected.snapshotSha256, engineRevision: "ef".repeat(20),
         ancestors: Array.from({length: step+1}, (_, i) => point(i)),
-        eventOrigins: {historyTask: task, sources, events},
+        nexusMeaning:meaning,nexusObservations:events.map(event=>({entity:event.eventRef.split("/").at(-1),point:event.point,tick:Number(event.point.split(":").at(-1))})),
+        eventOrigins: {meaning,definitionSource,historyTask: task, sources, events},
     };
     const receipt = {
         resolved, operation: newOnly ? "distinctOriginEvents" : "allDistinctEvents",
@@ -123,6 +126,10 @@ test("altered, stale, denied, relabeled or incomplete evidence has no checked va
         ({args, resolved}) => {
             resolved.staleAfter = args.receipt.resolved.staleAfter = "2000-01-01T00:00:00.000000000Z";
         },
+        ({args,history})=>{
+            history.eventOrigins.definitionSource.digest="sha384:"+"ff".repeat(48);
+            args.receipt.eventOrigins=structuredClone(history.eventOrigins);
+        },
         ({args, history}) => {
             history.eventOrigins.events[0].originTask = uuid(99);
             args.receipt.eventOrigins = structuredClone(history.eventOrigins);
@@ -138,4 +145,20 @@ test("altered, stale, denied, relabeled or incomplete evidence has no checked va
         assert.equal(verdict.ok, false);
         assert.equal(Object.hasOwn(verdict, "value"), false);
     }
+});
+
+test("station histories are incompatible even before their first observation",async()=>{
+    for(const selection of [histories[2],histories[5]]){
+        const {args,history}=fixture(selection,true);
+        history.nexusMeaning.eventType="https://veoveo.ai/vocab/StationInspection";
+        args.receipt.eventOrigins=structuredClone(history.eventOrigins);
+        assert.equal((await attestDelivery(args)).ok,false);
+    }
+});
+
+test("two origin Tasks cannot claim one observed native point while omitting another",async()=>{
+    const {args,history}=fixture(histories[2],false);
+    history.eventOrigins.events[1]={...history.eventOrigins.events[0],originTask:child,eventRef:`runs/${child}/observation/rover-1`};
+    args.receipt.eventOrigins=structuredClone(history.eventOrigins);
+    assert.deepEqual(await attestDelivery(args),{ok:false,reason:"event-identity"});
 });

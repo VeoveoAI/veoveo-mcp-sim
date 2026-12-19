@@ -1,3 +1,5 @@
+import "warehouse-world.rhai" as world;
+
 fn scenario() {
     let model_url = "ground_rover.wasm";
     let rover = describe_vehicle(model_url);
@@ -26,19 +28,11 @@ fn scenario() {
             }
         ],
         maxTicks: 900,
-        nativeEconomy: #{
-            url: "warehouse.zip",
-            initialRef: "warehouse/start",
-            candidateSets: ["warehouse/dispatch", "warehouse/storage"],
-            effects: [#{
-                exchange: #{rate: "detour", units: "1", bindings: #{rover: "rover/rover-east"}},
-                reroute: #{entity: "rover-east", destinationXzM: [10.25, -1.5]}
-            }]
-        },
+        world: world::configure(["rover-east", "rover-west"], true),
         geographicAnchor: #{latitude: 59.327985, longitude: 18.054060, ellipsoidHeightM: 29.4}
     }
 }
 
-fn delivered(distance_m, speed_mps, settled_ticks) {
+fn qualifies(distance_m, speed_mps, settled_ticks) {
     distance_m <= 0.7 && speed_mps <= 0.18 && settled_ticks >= 12
 }

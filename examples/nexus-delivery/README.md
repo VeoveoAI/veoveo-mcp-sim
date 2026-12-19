@@ -8,7 +8,15 @@ rustc --edition 2024 --crate-type cdylib --target wasm32-unknown-unknown \
   -C opt-level=2 -C panic=abort -C strip=debuginfo ground_rover.rs -o ground_rover.wasm
 ```
 
-Serve `delivery.rhai` and `ground_rover.wasm` at URLs readable by the caller.
+Build the required native opening with the pinned Axionomy CLI.
+
+```sh
+axionomy package build warehouse-economy warehouse.zip
+```
+
+Publish `delivery.rhai`, `warehouse-world.rhai`, `warehouse-world.jsonld`,
+`physical-world.jsonld`, `warehouse.zip` and `ground_rover.wasm` together in
+an immutable caller-readable Lore revision. Use its exact scenario URL.
 `sim__inspect_vehicle` takes the module's `modelUrl`.
 `sim__list_scenario_vehicles` takes the script's `scenarioUrl` and shows each
 rover's selected properties before launch. `sim__run` takes the same
@@ -41,7 +49,7 @@ cargo run --locked --no-default-features --features replay-viewer --bin nexus-re
 ```
 
 Space starts or pauses playback. Arrow keys step one tick. Page Up and Page
-Down seek one second. `D` jumps to the next delivered event, and Home and End
+Down seek one second. `D` jumps to the next observation, and Home and End
 show the first or last sample.
 
 To follow a live run, use the Hub Task handle returned by `sim__run` after
@@ -58,14 +66,7 @@ oldest sample and End resumes live follow. Sim keeps advancing during a hold.
 
 ## Fork and choose a native warehouse move
 
-Build the optional warehouse economy with the pinned Axionomy CLI and publish
-its normal Studio ZIP beside the scenario and vehicle.
-
-```sh
-axionomy package build warehouse-economy warehouse.zip
-```
-
-Start `delivery-with-moves.rhai` with the ordinary scenario URL. At the first
+Publish `delivery-with-moves.rhai` in the same pinned bundle. Its route policy requires the exact authored permit for every physical route change. Start the scenario by its immutable Lore URL. At the first
 retained delivery point, choose a move in the Timeline. The dispatch set offers
 an east rover detour and an independent label scan. The storage set shows a
 declined offer because the rover holds no credit. The detour's native exchange
@@ -77,3 +78,27 @@ Choose **Fork and apply** when ready. No child steps run while you decide. Its
 first new solver tick acknowledges the chosen action and records the native
 receipt. Reopen the child report to inspect that point and its held recording
 tick. The parent remains available with its original route and receipts.
+
+### Compare three native economic strategies
+
+Use the same authored warehouse package to run a label-scan experiment
+in Axionomy, without physics or a sensor.
+
+```sh
+axionomy package run examples/nexus-delivery/warehouse-economy warehouse/label-scan
+```
+
+All three arms start at `warehouse/start`, with one route permit and no
+scans. Three trials use the same configured seed sequence for each arm.
+The expected native outcomes and objective values are:
+
+| Strategy | Outcome | Scans | Remaining permits |
+| --- | --- | ---: | ---: |
+| Scan now | Reached | 1 | 1 |
+| Detour then scan | Reached | 1 | 0 |
+| Exhausted detour | Refused at second detour | 0 | 0 |
+
+The package's own `scan-label` and `detour` exchanges and native experiment
+receipts determine these outcomes. The trial does not move a vehicle or
+establish a measured delivery. Keep actual trial endpoints, seeds and
+outcomes when comparing plans.

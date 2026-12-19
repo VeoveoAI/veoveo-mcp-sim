@@ -87,7 +87,7 @@ impl From<ObservationFrame> for Sample {
 
 pub struct Evidence {
     pub frame: ObservationFrame,
-    pub cargo: Vec<PoseObservation>,
+    pub measured: Vec<PoseObservation>,
     pub grounded: Vec<bool>,
 }
 
@@ -150,9 +150,9 @@ impl Verifier {
                 half_extents_m: rover.half_extents,
                 start_xz_m: config.start_xz_m,
                 destination_xz_m: config.destination_xz_m,
-                delivered_tick: None,
+                observed_tick: None,
                 parts: Vec::new(),
-                delivery_link: None,
+                observation_link: None,
             };
             let (mut start, yaw) = spawn_heading(config);
             if let Some(launch) = &launch {
@@ -160,9 +160,9 @@ impl Verifier {
             }
             let spawn = if let Some(ground) = rover.ground.take() {
                 vehicle.parts.clone_from(&ground.description().parts);
-                vehicle.delivery_link = rover
+                vehicle.observation_link = rover
                     .assembly_bindings()
-                    .map(|bindings| bindings.delivery_link.clone());
+                    .map(|bindings| bindings.observation_link.clone());
                 ground.spawn_evidence(start, yaw)
             } else {
                 let body = RigidBodyBuilder::dynamic()
@@ -203,7 +203,10 @@ impl Verifier {
                 let first_part = part_count;
                 part_count += vehicle.parts.len();
                 let cargo = if vehicle.parts.is_empty() {
-                    ensure!(vehicle.delivery_link.is_none(), "unexpected delivery link");
+                    ensure!(
+                        vehicle.observation_link.is_none(),
+                        "unexpected delivery link"
+                    );
                     None
                 } else {
                     Some(
@@ -211,7 +214,9 @@ impl Verifier {
                             + vehicle
                                 .parts
                                 .iter()
-                                .position(|part| Some(&part.link) == vehicle.delivery_link.as_ref())
+                                .position(|part| {
+                                    Some(&part.link) == vehicle.observation_link.as_ref()
+                                })
                                 .context("the admitted layout omitted its delivery link")?,
                     )
                 };
@@ -271,7 +276,7 @@ impl Verifier {
             "the browser measurement differs from the admitted vehicle layout"
         );
         let mut live = Vec::with_capacity(self.vehicles.len());
-        let mut cargo = Vec::with_capacity(self.vehicles.len());
+        let mut measured_poses = Vec::with_capacity(self.vehicles.len());
         let mut grounded = Vec::with_capacity(self.vehicles.len());
         for (index, (vehicle, root)) in self.vehicles.iter().zip(&sample.roots).enumerate() {
             let root_pose = root.pose;
@@ -305,7 +310,7 @@ impl Verifier {
                     assembly_touches_floor(bottom)
                 };
                 grounded.push(assembly_grounded(pose(root_pose), supported));
-                cargo.push(measured(
+                measured_poses.push(measured(
                     &vehicle.entity,
                     sample.links[part],
                     previous.map(|last| last.links[part]),
@@ -323,7 +328,7 @@ impl Verifier {
                     verify_floor(root_pose, root_pose.translation_m[1] - half_height)?;
                     grounded.push(chassis_grounded(pose(root_pose), half_height));
                 }
-                cargo.push(chassis.clone());
+                measured_poses.push(chassis.clone());
             }
             live.push(chassis);
         }
@@ -335,7 +340,7 @@ impl Verifier {
         self.previous = Some(sample);
         Ok(Evidence {
             frame,
-            cargo,
+            measured: measured_poses,
             grounded,
         })
     }
@@ -461,9 +466,9 @@ mod tests {
             half_extents_m: [0.2; 3],
             start_xz_m: [0.; 2],
             destination_xz_m: [1., 0.],
-            delivered_tick: None,
+            observed_tick: None,
             parts: Vec::new(),
-            delivery_link: None,
+            observation_link: None,
         };
         let spawn = Spawn {
             root: transform(0.0, 0.2, 0.0),
@@ -476,7 +481,7 @@ mod tests {
         assert!(verifier.accept(sample(0, 0.2), 0).is_err());
         let initial = verifier.accept(sample(0, 0.0), 0).unwrap();
         assert_eq!(initial.grounded, [true]);
-        assert_eq!(initial.cargo[0].velocity_mps, [0.; 3]);
+        assert_eq!(initial.measured[0].velocity_mps, [0.; 3]);
         assert!(verifier.accept(sample(0, 0.0), 0).is_err());
         let mut wrong = sample(1, 0.0);
         wrong.roots[0].entity = "another-rover".into();
@@ -496,7 +501,7 @@ mod tests {
         next.roots[0].pose.translation_m[1] = 0.3;
         let moved = verifier.accept(next, 1).unwrap();
         assert_eq!(moved.grounded, [false]);
-        assert!((moved.cargo[0].velocity_mps[0] - 7.5).abs() < 0.0001);
+        assert!((moved.measured[0].velocity_mps[0] - 7.5).abs() < 0.0001);
         assert_eq!(moved.frame.tick, 1);
     }
 
@@ -514,9 +519,9 @@ mod tests {
             half_extents_m: half_extents,
             start_xz_m: [0.0; 2],
             destination_xz_m: [0.0, -1.0],
-            delivered_tick: None,
+            observed_tick: None,
             parts: Vec::new(),
-            delivery_link: None,
+            observation_link: None,
         };
         let spawn = Spawn {
             root: transform(expected.x, expected.y, expected.z),
@@ -554,9 +559,9 @@ mod tests {
             half_extents_m: [0.2; 3],
             start_xz_m: [0.; 2],
             destination_xz_m: [1., 0.],
-            delivered_tick: None,
+            observed_tick: None,
             parts,
-            delivery_link: Some("cargo".into()),
+            observation_link: Some("cargo".into()),
         };
         let spawn = Spawn {
             root: transform(0., 0.2, 0.),
@@ -583,14 +588,14 @@ mod tests {
         detached.links[0].translation_m[2] += 0.15;
         assert!(verifier.accept(detached, 1).is_err());
         let accepted = verifier.accept(assembled(1, 0.1), 1).unwrap();
-        assert_eq!(accepted.cargo[0].translation_m, [0.1, 0.2, 1.]);
-        assert!((accepted.cargo[0].velocity_mps[0] - 6.0).abs() < 0.0001);
+        assert_eq!(accepted.measured[0].translation_m, [0.1, 0.2, 1.]);
+        assert!((accepted.measured[0].velocity_mps[0] - 6.0).abs() < 0.0001);
     }
 
     #[test]
     fn browser_cannot_supply_receipts_grounding_or_velocities() {
         let sample = serde_json::to_value(sample(0, 0.0)).unwrap();
-        for field in ["deliveries", "grounded", "velocityMps"] {
+        for field in ["observations", "grounded", "velocityMps"] {
             let mut changed = sample.clone();
             changed[field] = json!([]);
             assert!(serde_json::from_value::<Sample>(changed).is_err());

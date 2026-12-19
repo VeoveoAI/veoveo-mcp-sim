@@ -112,7 +112,9 @@ pub(crate) async fn compute(
     .await
     .map_err(|_| Failure::EvidenceUnavailable)?;
     let event_origins = history.event_origins.ok_or(Failure::EvidenceUnavailable)?;
-    if !(history.report == request.report
+    if !(event_origins.meaning.event_type.as_str() == "https://veoveo.ai/vocab/Delivery"
+        && history.nexus_meaning.as_ref() == Some(&event_origins.meaning)
+        && history.report == request.report
         && request
             .point
             .as_ref()

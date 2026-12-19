@@ -1135,6 +1135,7 @@ function earthApp(kind,id,tick){
 function ontologyRecordUri(kind,id){
  if(typeof id!=='string'||!uuidPattern.test(id))return null;
  if(kind==='run')return 'sim://runs/'+id;
+ if(kind==='evidence')return 'sim://runs/'+id+'/evidence';
  if(kind==='report'||kind==='recording')return 'artifact://artifacts/'+id;
  return null;
 }
@@ -1161,7 +1162,7 @@ function nexusTick(history){
  const point=history?.nexusSelectedPoint??history?.data?.point;
  if(!point||history?.nexusPending)return undefined;
  if(history.data?.ancestors?.[0]===point)return 0;
- return history.data?.nexusDeliveries?.find(fact=>fact.point===point)?.tick
+ return history.data?.nexusObservations?.find(fact=>fact.point===point)?.tick
   ??history.data?.nexusMoves?.find(fact=>fact.point===point)?.tick;
 }
 function nexusRunId(uri){
@@ -1196,11 +1197,11 @@ function nexusForkPlacement(tick,location,parent){
 }
 function nexusFacts(value){
  const mission=value?.document?.physical?.mission;
- if(!mission)return {outcome:null,lastTick:null,deliveries:[]};
+ if(!mission)return {outcome:null,lastTick:null,observations:[]};
  const lastTick=Number.isSafeInteger(mission.lastTick)&&mission.lastTick>=0?mission.lastTick:null;
- const deliveries=lastTick!==null&&Array.isArray(mission.deliveries)?mission.deliveries.filter(fact=>
+ const observations=lastTick!==null&&Array.isArray(mission.observations)?mission.observations.filter(fact=>
   fact&&typeof fact.entity==='string'&&Number.isSafeInteger(fact.tick)&&fact.tick>=0&&fact.tick<=lastTick):[];
- return {outcome:typeof mission.status==='string'?mission.status:null,lastTick,deliveries};
+ return {label:typeof value?.document?.inputDigests?.world?.label==='string'?value.document.inputDigests.world.label:'Observation',outcome:typeof mission.status==='string'?mission.status:null,lastTick,observations};
 }
 const forkRefusedLabel='Fork refused';
 function nexusForkFailure(value){
@@ -1611,12 +1612,12 @@ function nexusRecentRow(item){
  const known=value=>Number.isSafeInteger(value)&&value>=0;
  const execution=summary.execution==='browser'?'Browser':summary.execution==='background'?'Background':null;
  const fork=known(summary.forkTick)?`Fork at tick ${summary.forkTick}`:null;
- const deliveries=known(summary.deliveryCount)?`${summary.deliveryCount} ${summary.deliveryCount===1?'delivery':'deliveries'}`:null;
+ const observations=known(summary.observationCount)?`${summary.observationCount} ${summary.observationCount===1?'observation':'observations'}${summary.eventLabel?' · '+summary.eventLabel:''}`:null;
  const end=known(summary.lastTick)?`Ended at tick ${summary.lastTick}`:null;
  const refusal=candidateForkStatus(item);
- const title=fork||deliveries||end||(execution&&`${execution} run`)||(refusal&&(rowTitle(item,null)||'Nexus run'));
+ const title=fork||observations||end||(execution&&`${execution} run`)||(refusal&&(rowTitle(item,null)||'Nexus run'));
  if(!title)return null;
- const details=[title===`${execution} run`?null:execution,deliveries,end].filter(detail=>detail&&detail!==title).join(' · ');
+ const details=[title===`${execution} run`?null:execution,observations,end].filter(detail=>detail&&detail!==title).join(' · ');
  return {title,details,status:refusal||human(item.outcome||'Retained report')};
 }
 /* run-launch:end */
@@ -2213,13 +2214,13 @@ function renderNexus(value,comparisonTick){
   }
  }
  if(facts.lastTick!==null)root.append(node('p','Final tick '+facts.lastTick));
- if(facts.deliveries.length){
-  const deliveries=node('ul');
-  for(const fact of facts.deliveries)deliveries.append(node('li',fact.entity+' delivered at tick '+fact.tick));
-  root.append(node('h2','Deliveries'),deliveries);
- }else if(facts.lastTick!==null)root.append(node('p','No deliveries were recorded.'));
+ if(facts.observations.length){
+  const observations=node('ul');
+  for(const fact of facts.observations)observations.append(node('li',facts.label+' · '+fact.entity+' · tick '+fact.tick));
+  root.append(node('h2','Observations'),observations);
+ }else if(facts.lastTick!==null)root.append(node('p','No observations were recorded.'));
  const history=historyFor(value),events=node('nav',undefined,'actions'),tick=node('p',undefined,'source-note');
- events.setAttribute('aria-label','Delivery points');tick.setAttribute('aria-live','polite');
+ events.setAttribute('aria-label','Observation points');tick.setAttribute('aria-live','polite');
  history.nexusLinks=events;history.nexusTick=tick;
  const forkPlacement=node('p',undefined,'source-note');forkPlacement.hidden=true;forkPlacement.setAttribute('role','status');
  history.nexusPlacement=forkPlacement;history.nexusParentExecution=value.document.execution;
@@ -2246,6 +2247,7 @@ function retainedOntologyActions(value,comparisonTick){
  actions.setAttribute('role','group');actions.setAttribute('aria-label','Ontology records');
  for(const [label,kind,id] of [
   ['View ontology','run',value.document?.backend==='nexus'?value.document.taskId:null],
+  ['Evidence graph','evidence',value.document?.backend==='nexus'?value.document.taskId:null],
   ['Report ontology','report',value.report],
   ['Recording ontology','recording',value.poseRecording],
  ]){
@@ -2268,7 +2270,7 @@ async function openRetainedOntology(value,kind,id,button,comparisonTick){
   const fresh=await tool('inspect_run',{report:value.report});
   if(!current())return;
   if(fresh.report!==value.report)throw Error('The report read belongs to another selection.');
-  if(kind==='run'){
+  if(kind==='run'||kind==='evidence'){
    if(fresh.document?.backend!=='nexus'||fresh.document.taskId!==id)throw Error('The selected run is not available.');
    // Use the existing authorized native status read, including its exact
    // resource URI and Task/retained report binding. A report is not a Task grant.
@@ -2431,7 +2433,7 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick,remembe
     ||(first!==undefined&&(!Number.isSafeInteger(first)||first<=origin.tick||first>shared))
     ||sides.some(([,side,expected])=>side?.report!==expected||typeof side.recording!=='string'||!uuidPattern.test(side.recording)
      ||typeof side.execution!=='string'||!Object.hasOwn(executionLabels,side.execution)
-     ||typeof side.geographic!=='boolean'||!Number.isSafeInteger(side.lastTick)||side.lastTick<shared||!Array.isArray(side.deliveries)
+     ||typeof side.geographic!=='boolean'||!Number.isSafeInteger(side.lastTick)||side.lastTick<shared||!Array.isArray(side.observations)
      ||!validNexusDecisionWindow(side.routeDecisions,side.lastTick)))
    throw Error('The comparison does not match these retained runs.');
   const heading=node('h2','Parent and child');
@@ -2497,9 +2499,9 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick,remembe
    const native=side.native;
    if(nativePointId(native?.point))timeline.append(link('Open native Timeline ↗',runsWorkspaceUrl(side.report,native.point)));
    else timeline.append(node('p','Native Timeline unavailable','muted'));
-   for(const delivery of side.deliveries){
-    const cue=native?.deliveries?.find(cue=>cue.entity===delivery.entity&&cue.tick===delivery.tick&&nativePointId(cue.point));
-    const text=`${delivery.entity} delivered at tick ${delivery.tick}`;
+   for(const delivery of side.observations){
+    const cue=native?.observations?.find(cue=>cue.entity===delivery.entity&&cue.tick===delivery.tick&&nativePointId(cue.point));
+    const text=`${side.meaning?.label||"Observation"} · ${delivery.entity} · tick ${delivery.tick}`;
     const event=node('li');
     event.append(cue?link(text,runsWorkspaceUrl(side.report,cue.point)):node('p',text));
     events.append(event);
@@ -2512,7 +2514,7 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick,remembe
     }
    }
    if(events.childNodes.length)timeline.append(events);
-   if(!side.deliveries.length)timeline.append(node('p','No deliveries were recorded.'));
+   if(!side.observations.length)timeline.append(node('p','No observations were recorded.'));
    section.append(timeline);
    pair.append(section);
   }
@@ -2521,7 +2523,7 @@ async function loadNexusComparison(value,parent,origin,button,panel,tick,remembe
   for(const track of comparison.tracks){
    const format=position=>position.map(value=>value.toFixed(3)).join(', ');
    if(![track.separationM,track.peakSeparationM,...track.parentXzM,...track.childXzM].every(Number.isFinite))continue;
-   const label=track.deliveryLink?`${track.entity} · ${track.deliveryLink}`:track.entity;
+   const label=track.observationLink?`${track.entity} · ${track.observationLink}`:track.entity;
    const separation=track.firstDivergingTick===null?'No measured separation in the shared suffix.':
     `First separation at tick ${track.firstDivergingTick}; peak ${formatSeparation(track.peakSeparationM)}.`;
    const initial=track.initialDestinationXzM?.length===2&&track.initialDestinationXzM.every(Number.isFinite)
@@ -2663,8 +2665,8 @@ async function loadHistory(value,history,point=null){
    if(data.report!==value.report||!nativePointId(data.recordedPoint)||!nativePointId(data.point)
     ||(fullReview?point&&data.point!==point:data.point!==data.recordedPoint)
     ||!Array.isArray(data.ancestors)||data.ancestors.at(-1)!==data.point||(point&&!data.ancestors.includes(point))
-    ||!data.ancestors.every(ancestor=>nativePointId(ancestor)===ancestor)||!Array.isArray(data.nexusDeliveries)
-    ||!data.nexusDeliveries.every(fact=>validTick(fact)&&typeof fact.entity==='string')
+    ||!data.ancestors.every(ancestor=>nativePointId(ancestor)===ancestor)||!Array.isArray(data.nexusObservations)
+    ||!data.nexusObservations.every(fact=>validTick(fact)&&typeof fact.entity==='string')
     ||(data.nexusMoves!==undefined&&(!Array.isArray(data.nexusMoves)||!data.nexusMoves.every(validTick))))
     throw Error('The native Timeline does not belong to this report.');
    const focused=point??data.point;
@@ -2709,7 +2711,7 @@ function updateNexusTick(history){
  const point=history.nexusSelectedPoint??history.data?.point;
  if(history.nexusMoveSelection?.point!==point)closeForkMoves(history);
  const tick=nexusTick(history);
- const cues=[...(history.data?.nexusDeliveries??[]),...(history.data?.nexusMoves??[])];
+ const cues=[...(history.data?.nexusObservations??[]),...(history.data?.nexusMoves??[])];
  if(history.nexusFork&&tick!==undefined&&!cues.some(fact=>
   fact.tick===tick&&Number(fact.point.split(':')[1])>Number(point.split(':')[1]))){
   history.nexusFork.hidden=tick>=history.nexusLastTick;
@@ -2723,8 +2725,8 @@ function updateNexusTick(history){
   history.nexusPlacement.textContent=warning;
   history.nexusPlacement.hidden=!warning;
  }
- const delivery=history.data?.nexusDeliveries?.find(fact=>fact.point===point);
- label.textContent=delivery?`${delivery.entity} delivered at tick ${delivery.tick}.`
+ const delivery=history.data?.nexusObservations?.find(fact=>fact.point===point);
+ label.textContent=delivery?`${history.data?.nexusMeaning?.label||"Observation"} · ${delivery.entity} · tick ${delivery.tick}.`
   :history.data?.nexusMoves?.some(fact=>fact.point===point)?`Native move applied at tick ${tick}.`
   :point&&nexusTick(history)===0?'Initial semantic state · tick 0.'
   :point?'This native point has no matching recorded physics tick.':'';
@@ -2769,8 +2771,8 @@ function updateNexusTimeline(value,history){
   }
  }
  if(!history.nexusMoveButton)closeForkMoves(history);
- for(const fact of history.data?.nexusDeliveries??[]){
-  const button=node('button',`Inspect ${fact.entity} delivery · tick ${fact.tick}`,'link');
+ for(const fact of history.data?.nexusObservations??[]){
+  const button=node('button',`Inspect ${history.data?.nexusMeaning?.label||"observation"} · ${fact.entity} · tick ${fact.tick}`,'link');
   button.onclick=()=>loadHistory(value,history,fact.point);
   nav.append(button);
  }

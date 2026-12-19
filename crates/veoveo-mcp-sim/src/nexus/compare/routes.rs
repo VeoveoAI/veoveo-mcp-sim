@@ -1,8 +1,8 @@
 //! A small, recording-bound view of the decisions behind the trajectories.
 use super::super::{
-    economy::AppliedMove,
+    economy::{AppliedMove, RouteOrigin},
     fork,
-    physics::{AuthoredDisposition, AuthoredReroute, authored_reroute_id},
+    physics::{AuthoredDisposition, AuthoredReroute, RouteRefusal, authored_reroute_id},
 };
 use crate::api::{
     RunInspection,
@@ -23,6 +23,8 @@ struct RecordedDecisions {
     authored_reroutes: Vec<AuthoredReroute>,
     #[serde(default)]
     native_moves: Vec<AppliedMove>,
+    #[serde(default)]
+    refused_reroutes: Vec<RouteRefusal>,
 }
 
 pub(super) struct History {
@@ -50,6 +52,8 @@ struct Decision {
     #[serde(skip_serializing_if = "Option::is_none")]
     effective_tick: Option<u32>,
     outcome: AuthoredDisposition,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    reason: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize, JsonSchema)]
@@ -89,6 +93,16 @@ impl History {
                         .authored_reroutes
                         .iter()
                         .take_while(|action| action.source_tick < fork_tick))
+                && self
+                    .facts
+                    .refused_reroutes
+                    .iter()
+                    .filter(|entry| entry.requested_tick < fork_tick)
+                    .eq(child
+                        .facts
+                        .refused_reroutes
+                        .iter()
+                        .filter(|entry| entry.requested_tick < fork_tick))
                 && pending_at(&self.facts.authored_reroutes, fork_tick)
                     == pending_at(&child.facts.authored_reroutes, fork_tick),
             "the retained route decision prefix disagrees"
@@ -181,6 +195,7 @@ fn decisions(replay: &Replay, facts: &RecordedDecisions) -> Result<Vec<Decision>
     let native_ids = facts
         .native_moves
         .iter()
+        .filter(|event| event.origin == RouteOrigin::Native)
         .filter_map(|event| event.reroute.as_ref().map(|route| route.command_id))
         .collect::<BTreeSet<_>>();
     let mut caller_by_tick = BTreeMap::new();
@@ -188,13 +203,19 @@ fn decisions(replay: &Replay, facts: &RecordedDecisions) -> Result<Vec<Decision>
     for route in &replay.reroutes {
         if script_ids.contains(&route.command_id) {
             ensure!(
+                route.origin == RouteOrigin::Script,
+                "route decision origin differs from its acknowledgement"
+            );
+            ensure!(
                 !native_ids.contains(&route.command_id),
                 "a native move claims a Rhai acknowledgement"
             );
             continue;
         }
         ensure!(
-            caller_by_tick.insert(route.effective_tick, route).is_none()
+            route.origin != RouteOrigin::Script
+                && (route.origin == RouteOrigin::Native) == native_ids.contains(&route.command_id)
+                && caller_by_tick.insert(route.effective_tick, route).is_none()
                 && caller_by_tick.len() <= REROUTES_PER_SOURCE,
             "the recording contains too many caller reroutes"
         );
@@ -202,7 +223,8 @@ fn decisions(replay: &Replay, facts: &RecordedDecisions) -> Result<Vec<Decision>
             tick: route.effective_tick,
             entity: route.entity.clone(),
             destination_xz_m: route.destination_xz_m,
-            source: if native_ids.contains(&route.command_id) {
+            source: if route.origin == RouteOrigin::Native && native_ids.contains(&route.command_id)
+            {
                 Source::NativeMove
             } else {
                 Source::Caller
@@ -210,6 +232,7 @@ fn decisions(replay: &Replay, facts: &RecordedDecisions) -> Result<Vec<Decision>
             source_tick: None,
             effective_tick: Some(route.effective_tick),
             outcome: AuthoredDisposition::Applied,
+            reason: None,
         });
     }
 
@@ -249,6 +272,13 @@ fn decisions(replay: &Replay, facts: &RecordedDecisions) -> Result<Vec<Decision>
                     AuthoredDisposition::LimitReached =>
                         next <= last && !superseded && applied == REROUTES_PER_SOURCE,
                     AuthoredDisposition::RunFinished => source == last,
+                    AuthoredDisposition::Refused =>
+                        next <= last
+                            && action
+                                .reason
+                                .as_ref()
+                                .is_some_and(|reason| !reason.is_empty())
+                            && receipt.is_none_or(|route| route.origin != RouteOrigin::Script),
                 },
             "a recorded Rhai decision disagrees with its route outcome"
         );
@@ -262,6 +292,33 @@ fn decisions(replay: &Replay, facts: &RecordedDecisions) -> Result<Vec<Decision>
             source_tick: Some(source),
             effective_tick,
             outcome: action.disposition,
+            reason: action.reason.clone(),
+        });
+    }
+    let mut refused_ids = BTreeSet::new();
+    ensure!(
+        facts.refused_reroutes.len() <= REROUTES_PER_SOURCE,
+        "too many refused route requests"
+    );
+    for refusal in &facts.refused_reroutes {
+        ensure!(
+            refusal.origin == RouteOrigin::Caller
+                && refusal.requested_tick < last
+                && refused_ids.insert(refusal.request.command_id)
+                && !receipts.contains_key(&refusal.request.command_id)
+                && !refusal.reason.is_empty()
+                && refusal.reason.len() <= 256,
+            "invalid refused route decision"
+        );
+        rows.push(Decision {
+            tick: refusal.requested_tick + 1,
+            entity: refusal.request.entity.clone(),
+            destination_xz_m: refusal.request.destination_xz_m,
+            source: Source::Caller,
+            source_tick: Some(refusal.requested_tick),
+            effective_tick: None,
+            outcome: AuthoredDisposition::Refused,
+            reason: Some(refusal.reason.clone()),
         });
     }
     rows.sort_by(|a, b| (a.tick, a.source, &a.entity).cmp(&(b.tick, b.source, &b.entity)));

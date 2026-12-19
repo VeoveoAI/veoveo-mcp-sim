@@ -248,7 +248,7 @@ impl GroundAssembly {
             placed.insert(child);
         }
         let root = handles[&self.description.root_link];
-        let cargo = handles[&bindings.delivery_link];
+        let cargo = handles[&bindings.observation_link];
         let parts = self
             .description
             .parts
@@ -598,7 +598,7 @@ fn check_robot<'a>(robot: &'a Robot, bindings: &AssemblyBindings) -> Result<&'a 
         "vehicle assembly mass is outside the supported bounds"
     );
     ensure!(
-        links.contains_key(bindings.delivery_link.as_str()),
+        links.contains_key(bindings.observation_link.as_str()),
         "delivery link is not in the vehicle assembly"
     );
     let mut parents = BTreeMap::new();

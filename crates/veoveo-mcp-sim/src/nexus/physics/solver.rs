@@ -90,10 +90,10 @@ impl Solver {
     pub(super) fn background_evidence(world: &PhysicalWorld, frame: ObservationFrame) -> Evidence {
         Evidence {
             frame,
-            cargo: world
+            measured: world
                 .vehicles
                 .iter()
-                .map(|vehicle| vehicle.delivery_observation())
+                .map(|vehicle| vehicle.observation_pose())
                 .collect(),
             grounded: world
                 .vehicles
@@ -121,9 +121,19 @@ impl Solver {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MeasuredArrival<'a> {
+    pose: &'a PoseObservation,
+    distance_m: f32,
+    speed_mps: f32,
+    settled_ticks: u32,
+    grounded: bool,
+}
+
 pub(super) struct RoverState {
     pub(super) layout: crate::api::live::ObservedVehicle,
-    cargo: PoseObservation,
+    measured_pose: PoseObservation,
     grounded: bool,
     pub(super) settled: u32,
     settle_ticks: u32,
@@ -134,12 +144,12 @@ impl RoverState {
     pub(super) fn new(
         config: &VehicleConfig,
         layout: crate::api::live::ObservedVehicle,
-        cargo: PoseObservation,
+        measured_pose: PoseObservation,
         grounded: bool,
     ) -> Self {
         Self {
             layout,
-            cargo,
+            measured_pose,
             grounded,
             settled: 0,
             settle_ticks: config.settle_ticks,
@@ -147,35 +157,41 @@ impl RoverState {
         }
     }
 
-    pub(super) fn measure(&mut self, cargo: PoseObservation, grounded: bool) {
-        self.cargo = cargo;
+    pub(super) fn measure(&mut self, measured_pose: PoseObservation, grounded: bool) {
+        self.measured_pose = measured_pose;
         self.grounded = grounded;
     }
 
-    pub(super) fn delivery_observation(&self) -> &PoseObservation {
-        &self.cargo
+    pub(super) fn measurement(&self) -> MeasuredArrival<'_> {
+        MeasuredArrival {
+            pose: &self.measured_pose,
+            distance_m: self.distance(),
+            speed_mps: self.observation_speed(),
+            settled_ticks: self.settled,
+            grounded: self.grounded,
+        }
     }
 
     pub(super) fn distance(&self) -> f32 {
-        let [x, _, z] = self.cargo.translation_m;
+        let [x, _, z] = self.measured_pose.translation_m;
         let [dest_x, dest_z] = self.layout.destination_xz_m;
         nexus3d::rbd::math::Vec3::new(dest_x - x, 0.0, dest_z - z).length()
     }
 
-    pub(super) fn delivery_speed(&self) -> f32 {
-        nexus3d::rbd::math::Vec3::from_array(self.cargo.velocity_mps).length()
+    pub(super) fn observation_speed(&self) -> f32 {
+        nexus3d::rbd::math::Vec3::from_array(self.measured_pose.velocity_mps).length()
     }
 
-    pub(super) fn steps_until_possible_delivery(&self) -> Option<u32> {
+    pub(super) fn steps_until_possible_observation(&self) -> Option<u32> {
         self.layout
-            .delivered_tick
+            .observed_tick
             .is_none()
             .then(|| self.settle_ticks.saturating_sub(self.settled).max(1))
     }
 
-    pub(super) fn may_deliver(&mut self, rules: &Rules) -> Result<bool> {
+    pub(super) fn may_observe(&mut self, rules: &Rules) -> Result<bool> {
         let distance = self.distance();
-        let speed = self.delivery_speed();
+        let speed = self.observation_speed();
         if distance <= self.arrival_radius_m
             && speed <= crate::physics_kernel::MAX_SETTLED_SPEED_MPS
             && self.grounded
@@ -184,6 +200,6 @@ impl RoverState {
         } else {
             self.settled = 0;
         }
-        Ok(self.settled >= self.settle_ticks && rules.delivery(distance, speed, self.settled)?)
+        Ok(self.settled >= self.settle_ticks && rules.qualifies(distance, speed, self.settled)?)
     }
 }

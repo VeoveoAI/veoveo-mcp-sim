@@ -90,7 +90,7 @@ pub enum PlaybackControl {
     Second(i32),
     First,
     Last,
-    NextDelivery,
+    NextObservation,
 }
 
 #[derive(PartialEq, Eq, serde::Serialize)]
@@ -102,6 +102,7 @@ pub struct PlaybackStatus {
     playing: bool,
     stopped: bool,
     dropped_tick: Option<u32>,
+    meaning: Option<crate::api::ObservationMeaning>,
     vehicles: Vec<VehicleStatus>,
     pub visuals: LinkVisualStatus,
     pub focused_vehicle: Option<String>,
@@ -111,7 +112,7 @@ pub struct PlaybackStatus {
 #[serde(rename_all = "camelCase")]
 struct VehicleStatus {
     entity: String,
-    delivery_tick: Option<u32>,
+    observed_tick: Option<u32>,
 }
 
 struct Layout<'a> {
@@ -119,7 +120,7 @@ struct Layout<'a> {
     half_extents_m: [f32; 3],
     start_xz_m: [f32; 2],
     destination_xz_m: Option<[f32; 2]>,
-    delivered_tick: Option<u32>,
+    observed_tick: Option<u32>,
     parts: &'a [PartLayout],
 }
 
@@ -193,12 +194,16 @@ impl Display {
                     .select(&live.observation)
                     .and_then(|sample| sample.dropped_tick),
             },
+            meaning: match &self.source {
+                Source::Recording(replay) => Some(replay.meaning().clone()),
+                Source::Live(live) => live.observation.meaning.clone(),
+            },
             vehicles: self
                 .layouts()
                 .into_iter()
                 .map(|vehicle| VehicleStatus {
                     entity: vehicle.entity.to_owned(),
-                    delivery_tick: vehicle.delivered_tick,
+                    observed_tick: vehicle.observed_tick,
                 })
                 .collect(),
             visuals: LinkVisualStatus::default(),
@@ -229,14 +234,14 @@ impl Display {
                     ),
                     First => 0,
                     Last => last,
-                    NextDelivery => {
+                    NextObservation => {
                         let Some(next) = replay
-                            .deliveries
+                            .observations
                             .iter()
                             .map(|delivery| delivery.tick)
                             .filter(|at| *at > tick)
                             .min()
-                            .or_else(|| replay.deliveries.first().map(|delivery| delivery.tick))
+                            .or_else(|| replay.observations.first().map(|delivery| delivery.tick))
                         else {
                             return;
                         };
@@ -272,7 +277,7 @@ impl Display {
                         self.live_cursor = LiveCursor::Following;
                         return;
                     }
-                    NextDelivery => return,
+                    NextObservation => return,
                 };
                 self.live_cursor.seek(window, target);
             }
@@ -373,8 +378,8 @@ impl Display {
                     half_extents_m: vehicle.half_extents_m,
                     start_xz_m: vehicle.start_xz_m,
                     destination_xz_m: Some(replay.destination(vehicle, self.tick())),
-                    delivered_tick: replay
-                        .deliveries
+                    observed_tick: replay
+                        .observations
                         .iter()
                         .find(|event| event.entity == vehicle.entity)
                         .map(|event| event.tick),
@@ -390,7 +395,7 @@ impl Display {
                     half_extents_m: vehicle.half_extents_m,
                     start_xz_m: vehicle.start_xz_m,
                     destination_xz_m: follow.observation.destination(vehicle, self.tick()),
-                    delivered_tick: vehicle.delivered_tick,
+                    observed_tick: vehicle.observed_tick,
                     parts: &vehicle.parts,
                 })
                 .collect(),
@@ -744,7 +749,7 @@ fn setup_hud(mut commands: Commands, display: Res<Display>) {
         children![
             (Text::new(""), TextFont::from_font_size(18.0), TextColor(Color::WHITE), Status),
             (Text::new(match &display.source {
-                Source::Recording(_) => "Space  Play/pause     Left/Right  Step one tick     PgUp / PgDn  Seek one second\nHome / End  Start or end     D  Next delivery",
+                Source::Recording(_) => "Space  Play/pause     Left/Right  Step one tick     PgUp / PgDn  Seek one second\nHome / End  Start or end     D  Next observation",
                 Source::Live(_) => "Space  Hold/resume live     Left/Right  Step one tick     PgUp / PgDn  Seek one second\nHome  Oldest observed tick     End  Resume live",
             }),
              TextFont::from_font_size(14.0), TextColor(Color::srgb(0.73, 0.81, 0.85))),
@@ -834,7 +839,7 @@ fn desktop_input(keys: Res<ButtonInput<KeyCode>>, mut display: ResMut<Display>) 
         (KeyCode::PageDown, PlaybackControl::Second(1)),
         (KeyCode::Home, PlaybackControl::First),
         (KeyCode::End, PlaybackControl::Last),
-        (KeyCode::KeyD, PlaybackControl::NextDelivery),
+        (KeyCode::KeyD, PlaybackControl::NextObservation),
         (KeyCode::Space, PlaybackControl::Toggle),
     ]
     .into_iter()
@@ -972,9 +977,9 @@ fn draw(
             )
         }
     };
-    let deliveries = vehicles
+    let observations = vehicles
         .iter()
-        .map(|vehicle| match vehicle.delivered_tick {
+        .map(|vehicle| match vehicle.observed_tick {
             Some(delivered) if delivered <= tick => {
                 format!("{} delivered at {delivered}", vehicle.entity)
             }
@@ -993,7 +998,7 @@ fn draw(
         } else {
             ""
         };
-        format!("{span}\nRun {run}\n{deliveries}{appearance}")
+        format!("{span}\nRun {run}\n{observations}{appearance}")
     };
     for mut label in &mut labels {
         if label.0 != status {
@@ -1028,19 +1033,19 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let input = json!({
-            "format": RECORDING_FORMAT, "frame": NEXUS_FRAME, "invocation": task,
+            "format": RECORDING_FORMAT, "inputDigests":{"world":crate::api::ObservationMeaning::fixture()}, "frame": NEXUS_FRAME, "invocation": task,
             "ticksPerSecond": 60, "vehicles": [{
                 "entity":"cart", "halfExtentsM":[0.4, 0.3, 0.3],
                 "startXzM":[0.0, 1.0], "destinationXzM":[1.0, 1.0],
-                "deliveryLink":"wheel", "parts":[{
+                "observationLink":"wheel", "parts":[{
                     "link":"wheel", "geometry":{"cylinder":{"radiusM":0.2,"halfLengthM":0.1}},
                     "colliderPose":{"translationM":[0.0, 0.0, 0.1], "rotationXyzw":[0.0, 0.0, 0.0, 1.0]}
                 }]
             }],
-            "frames": frames, "deliveries":[{"entity":"cart","event":"delivery/cart","tick":2}],
+            "frames": frames, "observations":[{"entity":"cart","event":"observation/cart","tick":2}],
             "reroutes":[{
-                "run": task, "commandId": uuid::Uuid::new_v4(), "entity":"cart",
-                "destinationXzM":[2.0,1.0], "effectiveTick":1
+                "origin":"caller","run": task, "commandId": uuid::Uuid::new_v4(), "entity":"cart",
+                "destinationXzM":[2.0,1.0], "effectiveTick":1,"sourcePoint":"run-00000000000000000000000000000001:0","requestedTick":0
             }]
         });
         Replay::read(&serde_json::to_vec(&input).unwrap()).unwrap()
@@ -1113,7 +1118,7 @@ mod tests {
         let mut display = Display::recording(replay, 2).unwrap();
         assert_eq!(display.status().tick, 2);
         assert!(!display.status().playing);
-        assert_eq!(display.status().vehicles[0].delivery_tick, Some(2));
+        assert_eq!(display.status().vehicles[0].observed_tick, Some(2));
 
         let pose = RenderPose::Link(0).transform(display.frame()).unwrap();
         assert_eq!(pose.translation, Vec3::new(2.0, 0.25, 1.5));
@@ -1133,7 +1138,7 @@ mod tests {
         );
         display.control(PlaybackControl::Toggle);
         assert!(display.status().playing);
-        display.control(PlaybackControl::NextDelivery);
+        display.control(PlaybackControl::NextObservation);
         assert_eq!(display.status().tick, 2);
         assert!(!display.status().playing);
     }
@@ -1169,6 +1174,7 @@ mod tests {
             frame: NEXUS_FRAME.into(),
             state: ObservationState::Advancing,
             ticks_per_second: TICKS_PER_SECOND,
+            meaning: None,
             geographic_anchor: None,
             ground: None,
             vehicles: vec![ObservedVehicle {
@@ -1176,9 +1182,9 @@ mod tests {
                 half_extents_m: vehicle.half_extents_m,
                 start_xz_m: vehicle.start_xz_m,
                 destination_xz_m: replay.destination(vehicle, 1),
-                delivered_tick: None,
+                observed_tick: None,
                 parts: vehicle.parts.clone(),
-                delivery_link: vehicle.delivery_link.clone(),
+                observation_link: vehicle.observation_link.clone(),
             }],
             first_tick: Some(1),
             last_tick: Some(1),
@@ -1191,13 +1197,13 @@ mod tests {
         tail.state = ObservationState::Stopped;
         tail.last_tick = Some(2);
         tail.frames.push(replay.frame(2).clone());
-        tail.vehicles[0].delivered_tick = Some(2);
+        tail.vehicles[0].observed_tick = Some(2);
         display.observe(Some(tail.clone()), false);
         let status = display.status();
         assert_eq!((status.tick, status.last_tick), (1, 2));
         assert!(status.stopped);
         assert!(!status.playing);
-        assert_eq!(status.vehicles[0].delivery_tick, Some(2));
+        assert_eq!(status.vehicles[0].observed_tick, Some(2));
         assert_eq!(
             RenderPose::Link(0)
                 .transform(display.frame())

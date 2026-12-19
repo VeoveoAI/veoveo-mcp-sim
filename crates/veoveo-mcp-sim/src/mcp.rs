@@ -158,7 +158,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<InspectTimelineRequest, _, _>(
-            "Inspect the actual native Axionomy Timeline tree, exchanges and account changes from a report's independently caller-authorized semantic snapshot, verified against its recorded digest and point. Set includeEventOrigins to verify the origins of selected Nexus delivery events through the caller's retained fork chain. Use timelineUri to open the selected native point in Sim Runs.",
+            "Inspect the actual native Axionomy Timeline tree, exchanges and account changes from a report's independently caller-authorized semantic snapshot, verified against its recorded digest and point. Set includeEventOrigins to verify the origins of the selected world's Nexus observation events through the caller's retained fork chain. Use timelineUri to open the selected native point in Sim Runs.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move { crate::history::inspect(request, context, &domain.hub, domain.live.as_ref()).await },
         )
@@ -176,7 +176,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             crate::api::metric::DELIVERY_RUNTIME,
         )
         .task::<RunCall, _, _>(
-            "Run a finite Bevy and Nexus delivery simulation as a Task. scenarioUrl selects an authorized HTTP(S) Rhai scenario. parentReport reruns its admitted inputs, and forkPoint selects an authorized native point for physical continuation. Omit scenarioUrl when reusing the source from your retained Task. The optional forkMove requires control permission. Reports are Artifact products. Use native Task methods for progress and cancellation.",
+            "Run a finite Bevy and Nexus world simulation as a Task. scenarioUrl selects an authorized HTTP(S) Rhai scenario. parentReport reruns its admitted inputs, and forkPoint selects an authorized native point for physical continuation. Omit scenarioUrl when reusing the source from your retained Task. The optional forkMove requires control permission. Reports are Artifact products. Use native Task methods for progress and cancellation.",
             RoutePolicy::permission(SimPermission::RunsRun).expect("simulation run permission"),
             |_, _, _: RequestContext<RoleServer>| async move {
                 Err::<Product<RunCompleted>, _>(ErrorData::missing_required_client_capability(ClientCapabilities::builder().enable_tasks().build()).into())
@@ -198,7 +198,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
         .tool::<crate::api::script::ValidateScript, _, _>(
             "Compile a Nexus scenario script and check its entry points without evaluating it. The bindings are at sim://rhai/scenario.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"),
-            |_, request, _| async move { Ok(crate::nexus::script::validate(&request.script)) },
+            |_, request, _| async move { crate::nexus::script::validate(&request.0).map_err(|_|veoveo_hub_sdk::hosting::ToolError::Rejected("The scenario validator is unavailable.".into())) },
         )
         .rhai::<RunCall, _, crate::api::script::ValidateScript>(crate::api::script::ReadScriptContext)
         .tool::<crate::api::vehicle::InspectVehicleRequest, _, _>(
@@ -231,7 +231,41 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
         .ontology::<crate::api::live::ReadRunStatus, crate::api::live::ReadRunDescription, _, _>(
             veoveo_hub_sdk::hosting::ResourceBuilder::new("Owned simulation run description")
                 .reader(|domain: SimMcp, request: crate::api::live::ReadRunDescription, context| async move {
-                    domain.live()?.read_description(request.run, domain.http.clone(), &context).await
+                    domain.live()?.read_description(request.run,&domain.hub,domain.http.clone(), &context).await
+                })
+                .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
+                .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
+        )
+        .template::<crate::api::evidence::ReadRunEvidence,_,_>(
+            veoveo_hub_sdk::hosting::ResourceBuilder::new("Owned retained simulation evidence")
+                .reader(|domain:SimMcp,request:crate::api::evidence::ReadRunEvidence,context|async move{
+                    domain.live()?.read_evidence(request.run,&domain.hub,domain.http.clone(),&context).await
+                })
+                .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
+                .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
+        )
+        .ontology::<crate::api::evidence::ReadRunEvidence,crate::api::evidence::ReadEvidenceDescription,_,_>(
+            veoveo_hub_sdk::hosting::ResourceBuilder::new("Owned retained simulation evidence description")
+                .reader(|domain:SimMcp,request:crate::api::evidence::ReadEvidenceDescription,context|async move{
+                    let evidence=domain.live()?.read_evidence(request.run,&domain.hub,domain.http.clone(),&context).await?;
+                    Ok(crate::nexus::evidence::evidence_description(&evidence))
+                })
+                .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
+                .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
+        )
+        .template::<crate::api::evidence::ReadObservationEvidence,_,_>(
+            veoveo_hub_sdk::hosting::ResourceBuilder::new("Owned native observation receipt")
+                .reader(|domain:SimMcp,request:crate::api::evidence::ReadObservationEvidence,context|async move{
+                    domain.live()?.read_event(request.run,request.point,&domain.hub,domain.http.clone(),&context).await
+                })
+                .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
+                .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
+        )
+        .ontology::<crate::api::evidence::ReadObservationEvidence,crate::api::evidence::ReadObservationDescription,_,_>(
+            veoveo_hub_sdk::hosting::ResourceBuilder::new("Owned native observation description")
+                .reader(|domain:SimMcp,request:crate::api::evidence::ReadObservationDescription,context|async move{
+                    let event=domain.live()?.read_event(request.run,request.point,&domain.hub,domain.http.clone(),&context).await?;
+                    Ok(crate::nexus::evidence::event_description(&event))
                 })
                 .policy(RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"))
                 .cache(veoveo_hub_sdk::hosting::ReadCache::NoStore),
@@ -288,7 +322,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<crate::nexus::compare::Request, _, _>(
-            "Compare the actual retained poses, deliveries and native points of a physical child and its bound parent at a shared tick.",
+            "Compare the actual retained poses, observations and native points of a physical child and its bound parent at a shared tick.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"),
             |domain, request, context| async move {
                 use veoveo_hub_sdk::hosting::ClientContext as _;
@@ -303,6 +337,20 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
                 Ok::<_, veoveo_hub_sdk::hosting::ToolError>(domain.live()?.active_children(request, domain.http.clone(), &context).await?)
             },
         );
+    let routes=routes
+        .collection::<crate::api::evidence::RunRelationships,_,_>(
+            "Read typed relationships of authorized retained run evidence and native observations.",
+            RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"),
+            |domain,selection,context|async move{
+                crate::nexus::evidence::relationships(domain.live()?,selection.into_selection(),&domain.hub,domain.http.clone(),&context).await
+            },
+        )
+        .ontology_relationships::<crate::api::evidence::RunRelationships>()
+        .tool::<crate::api::actions::RunActions,_,_>("Read current eligible native operations for an exact run, retained report and optional selected point. No operation is invoked.",RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),|domain,request,context|async move{Ok::<_,veoveo_hub_sdk::hosting::ToolError>(domain.live()?.actions(request.0,&domain.hub,domain.http.clone(),domain.app_origin.as_deref(),&context).await?)})
+        .ontology_actions::<crate::api::actions::RunActions>()
+        .ontology_action::<crate::api::actions::RunActions,InspectRunRequest>(crate::nexus::actions::RunAction::ReviewReplay.binding())
+        .ontology_action::<crate::api::actions::RunActions,crate::nexus::compare::Request>(crate::nexus::actions::RunAction::CompareFork.binding())
+        .ontology_action::<crate::api::actions::RunActions,RunCall>(crate::nexus::actions::RunAction::Continue.binding());
     let routes = routes.scoped_skills(
         RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
         |domain, context| async move {
@@ -385,7 +433,7 @@ impl McpServerContract for SimContract {
         config.capabilities = capabilities;
         config.server_info = rmcp::model::Implementation::new("sim", env!("CARGO_PKG_VERSION"));
         let instructions = format!(
-            "Runs finite Bevy and Nexus delivery simulations as sim__run Tasks with scenarioUrl. Read sim://rhai/scenario for Rhai bindings and use sim__list_scenario_vehicles to inspect a scenario. Use skills/list for package guidance. Read {DELIVERY_GUIDE} for measured replay, native TimelineTree, reruns, forks, live moves and pinned delivery metrics. Use sim__resolve_metric and sim__compute_metric with exact Lore definitions."
+            "Runs finite Bevy and Nexus world simulations as sim__run Tasks with scenarioUrl. Read sim://rhai/scenario for Rhai bindings and use sim__list_scenario_vehicles to inspect a scenario. Use skills/list for package guidance. Read {DELIVERY_GUIDE} for measured replay, native TimelineTree, reruns, forks, live moves and pinned delivery metrics. Use sim__resolve_metric and sim__compute_metric with exact Lore definitions."
         );
         config.instructions = Some(instructions);
         config
@@ -649,7 +697,7 @@ mod tests {
             assert_eq!(read["result"].is_object(), reads_context, "{read}");
             let validation = caller.rpc("tools/call", json!({
                 "name": "validate_scenario_script",
-                "arguments": {"script": "fn scenario() { #{} } fn delivered(d, s, n) { false }"}
+                "arguments": {"script": "fn scenario() { #{} } fn qualifies(d, s, n) { false }"}
             })).await;
             assert_eq!(
                 validation["result"]["structuredContent"]["valid"] == true,
@@ -669,7 +717,7 @@ mod tests {
             let discovery = caller.rpc("server/discover", json!({})).await;
             assert_eq!(
                 discovery["result"]["capabilities"]["extensions"]["ai.veoveo/ontology"],
-                json!({"revision":1,"roles":["description","metric"]})
+                json!({"revision":1,"roles":["description","metric","relationships","actions"]})
             );
             let listed = caller.rpc("resources/templates/list", json!({})).await;
             let templates = listed["result"]["resourceTemplates"].as_array().unwrap();
@@ -713,8 +761,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn evidence_and_actions_disclose_only_current_native_routes() {
+        use crate::api::evidence::EvidenceResource;
+        use veoveo_hub_sdk::ontology::OntologyActionsLink;
+        use veoveo_types::ResourceAddress as _;
+        let run = veoveo_types::TaskId::new();
+        let report = veoveo_mcp_artifact::contract::ArtifactId::new();
+        let point = format!("run-{}:1", "ab".repeat(16));
+        for (read, write) in [(false, true), (true, false), (true, true)] {
+            let grants = [
+                (read, SimPermission::RunsRead),
+                (write, SimPermission::RunsRun),
+            ]
+            .into_iter()
+            .filter(|(granted, _)| *granted)
+            .map(|(_, permission)| permission.name())
+            .collect::<Vec<_>>();
+            let caller = hosted_sim().granting(grants);
+            let result = caller.rpc("resources/templates/list", json!({})).await;
+            let templates = result["result"]["resourceTemplates"].as_array().unwrap();
+            for (source, description) in [
+                (
+                    "sim://runs/{run}/evidence",
+                    "sim://runs/{run}/evidence/description",
+                ),
+                (
+                    "sim://runs/{run}/events/{point}",
+                    "sim://runs/{run}/events/{point}/description",
+                ),
+            ] {
+                let record = templates
+                    .iter()
+                    .find(|entry| entry["uriTemplate"] == source);
+                let desc = templates
+                    .iter()
+                    .find(|entry| entry["uriTemplate"] == description);
+                assert_eq!(record.is_some(), read);
+                assert_eq!(desc.is_some(), read);
+                if let Some(record) = record {
+                    assert_eq!(
+                        record["_meta"]["ai.veoveo/ontology"]["descriptionTemplate"],
+                        description
+                    );
+                    assert_eq!(desc.unwrap()["mimeType"], "application/ld+json");
+                }
+            }
+            let tools = caller.rpc("tools/list", json!({})).await;
+            let tools = tools["result"]["tools"].as_array().unwrap();
+            let actions = tools.iter().find(|tool| tool["name"] == "run_actions");
+            assert_eq!(actions.is_some(), read);
+            if let Some(actions) = actions {
+                let marker: OntologyActionsLink =
+                    serde_json::from_value(actions["_meta"]["ai.veoveo/ontology"].clone()).unwrap();
+                assert_eq!(marker.bindings.len(), if write { 3 } else { 2 });
+                assert_eq!(
+                    marker
+                        .bindings
+                        .iter()
+                        .any(|binding| binding.target_tool.as_str() == "run"),
+                    write
+                );
+            }
+            assert_eq!(
+                tools.iter().any(|tool| tool["name"] == "run_relationships"),
+                read
+            );
+            for uri in [
+                EvidenceResource::Evidence(run),
+                EvidenceResource::Event {
+                    run,
+                    point: point.clone(),
+                },
+            ] {
+                let result = caller
+                    .rpc("resources/read", json!({"uri":uri.to_uri().unwrap()}))
+                    .await;
+                assert!(result["error"].is_object());
+            }
+            let result=caller.rpc("tools/call",json!({"name":"run_actions","arguments":{"subject":format!("sim://runs/{run}"),"revision":report,"point":point}})).await;
+            assert!(result["error"].is_object() || result["result"]["isError"] == true);
+        }
+    }
+
+    #[tokio::test]
     async fn scenario_script_implements_the_shared_rhai_contract() {
-        use veoveo_hub_sdk::rhai::{ModuleImports, RhaiConvention};
+        use veoveo_hub_sdk::rhai::{EntryPoint, ImportMode, RhaiConvention};
         let caller = hosted_sim().granting([
             SimPermission::RunsRead.name(),
             SimPermission::RunsRun.name(),
@@ -722,26 +853,40 @@ mod tests {
         let context = veoveo_hub_sdk::testing::rhai(
             &caller,
             "run",
-            "fn scenario() { fetch(\"https://absent.invalid\"); throw \"never run\"; } fn delivered(d, s, n) { false }",
+            "fn scenario() { fetch(\"https://absent.invalid\"); throw \"never run\"; } fn qualifies(d, s, n) { false }",
             "fn scenario() { #{} }",
         )
         .await;
         assert_eq!(context.convention, RhaiConvention::Rhai);
-        assert_eq!(context.module_imports, ModuleImports::Disabled);
-        assert_eq!(context.max_source_bytes.get(), 128 * 1024);
-        assert_eq!(context.context, "sim.scenario");
-        assert_eq!(
+        assert_eq!(context.profile.imports, ImportMode::Pinned);
+        assert_eq!(context.profile.name, "sim.scenario");
+        assert!(
             context
-                .entry_points
-                .iter()
-                .map(|entry| (entry.name.as_str(), entry.optional))
-                .collect::<Vec<_>>(),
-            [
+                .profile
+                .phases
+                .values()
+                .all(|phase| phase.limits.source_bytes.get() == 128 * 1024)
+        );
+        let entries = context
+            .profile
+            .phases
+            .values()
+            .flat_map(|phase| &phase.entries)
+            .filter_map(|entry| match entry {
+                EntryPoint::Function { function, optional } => {
+                    Some((function.name.as_str(), *optional))
+                }
+                EntryPoint::ScriptBody => None,
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            entries,
+            std::collections::BTreeMap::from([
                 ("scenario", false),
-                ("delivered", false),
+                ("qualifies", false),
                 ("on_tick", true),
-                ("on_delivery", true)
-            ]
+                ("on_observation", true)
+            ])
         );
     }
 }
