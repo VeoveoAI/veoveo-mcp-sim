@@ -120,6 +120,7 @@ pub(crate) async fn inspect(
     inspect_proof(request, context, artifacts, live, hub)
         .await
         .map(|proof| proof.timeline)
+        .map_err(|failure| failure.tool("native event origins are unavailable or inconsistent"))
 }
 
 pub(crate) struct HistoryProof {
@@ -127,6 +128,7 @@ pub(crate) struct HistoryProof {
     pub report: RunInspection,
     pub admitted: AdmittedNexus,
     pub members: Vec<HistoryMember>,
+    pub recording_failure: Option<EvidenceFailure>,
 }
 
 pub(crate) async fn inspect_proof(
@@ -135,15 +137,14 @@ pub(crate) async fn inspect_proof(
     artifacts: &ArtifactClient,
     live: &LiveRoutes,
     hub: &url::Url,
-) -> Result<HistoryProof, ToolError> {
+) -> Result<HistoryProof, EvidenceFailure> {
     tokio::time::timeout(
         std::time::Duration::from_secs(90),
         inspect_chain(request, context, artifacts, live, hub),
     )
     .await
-    .ok()
-    .and_then(Result::ok)
-    .ok_or_else(|| refused("native event origins are unavailable or inconsistent"))
+    .map_err(|_| EvidenceFailure::Indeterminate)?
+    .map_err(|error| EvidenceFailure::checked(&error))
 }
 
 async fn inspect_chain(
@@ -161,6 +162,7 @@ async fn inspect_chain(
     let mut admitted_interpretation = None;
     let mut members = Vec::new();
     let mut selected_report = None;
+    let mut recording_failure = None;
     loop {
         ensure!(
             chain.len() <= crate::api::replay::MAX_ROUTE_ANCESTORS,
@@ -171,7 +173,7 @@ async fn inspect_chain(
             .map_or(request.report, |(_, parent)| parent.artifact);
         let read = crate::runs::inspect_history_report_receipt(id, artifacts)
             .await
-            .map_err(|_| anyhow::anyhow!("report access unavailable"))?;
+            .map_err(|error| EvidenceFailure::tool_error(&error))?;
         let report = read.inspection;
         let binding = ReportBinding::read(&report)?;
         ensure!(
@@ -185,11 +187,11 @@ async fn inspect_chain(
         let task = live
             .authorize_run(binding.task, context)
             .await
-            .map_err(|_| anyhow::anyhow!("Task unavailable"))?;
+            .map_err(|error| EvidenceFailure::protocol(&error))?;
         let (candidate, _) = live
-            .terminal_report_candidate(&task, context)
+            .evidence_report_candidate(&task, context)
             .await
-            .map_err(|_| anyhow::anyhow!("retained candidate unavailable"))?;
+            .map_err(|error| EvidenceFailure::protocol(&error))?;
         let Admitted { nexus } = serde_json::from_value(task.request)?;
         ensure!(
             candidate == Some(id) && nexus.matches_report(&report.document)?,
@@ -199,6 +201,7 @@ async fn inspect_chain(
         if admitted_interpretation.is_none() {
             admitted_interpretation = Some(nexus.clone());
             selected_report = Some(report.clone());
+            recording_failure = read.recording_failure;
         }
         next = binding.fork.as_ref().map(|fork| {
             (
@@ -217,7 +220,7 @@ async fn inspect_chain(
             PreparedInspection::project_with_tip,
         )
         .await;
-        let projected = projected.map_err(|_| anyhow::anyhow!("native history unavailable"))?;
+        let projected = projected.map_err(|error| EvidenceFailure::tool_error(&error))?;
         members.push(HistoryMember {
             task: binding.task,
             report: MemberReceipt {
@@ -247,7 +250,12 @@ async fn inspect_chain(
     selected.event_origins = Some(resolve(&chain, &selected.ancestors)?);
     let admitted = admitted_interpretation.context("missing admitted interpretation")?;
     admitted
-        .reauthorize_interpretation(hub.clone(), context.client()?)
+        .reauthorize_interpretation(
+            hub.clone(),
+            context
+                .client()
+                .map_err(|error| EvidenceFailure::protocol(&error))?,
+        )
         .await?;
     validate_projection(&selected)?;
     // Final owner/candidate check for all members after source and history reads.
@@ -255,11 +263,11 @@ async fn inspect_chain(
         let task = live
             .authorize_run(member.task, context)
             .await
-            .map_err(|_| anyhow::anyhow!("Task unavailable"))?;
+            .map_err(|error| EvidenceFailure::protocol(&error))?;
         let (candidate, _) = live
-            .terminal_report_candidate(&task, context)
+            .evidence_report_candidate(&task, context)
             .await
-            .map_err(|_| anyhow::anyhow!("retained candidate unavailable"))?;
+            .map_err(|error| EvidenceFailure::protocol(&error))?;
         ensure!(
             candidate == Some(member.report.artifact),
             "retained candidate changed"
@@ -270,6 +278,7 @@ async fn inspect_chain(
         report: selected_report.context("missing selected report")?,
         admitted,
         members,
+        recording_failure,
     })
 }
 

@@ -193,7 +193,9 @@ async fn project_prepared<const N: usize>(
     inspections: Arc<Semaphore>,
     prepared: [Result<PreparedInspection, ToolError>; N],
 ) -> [Result<RunTimeline, ToolError>; N] {
-    project_prepared_with(inspections, prepared, PreparedInspection::project).await
+    project_prepared_with(inspections, prepared, PreparedInspection::project)
+        .await
+        .map(|side| side.map_err(inspection_rejection))
 }
 
 async fn project_prepared_with<const N: usize, T: Send + 'static>(
@@ -214,7 +216,10 @@ async fn project_prepared_with<const N: usize, T: Send + 'static>(
             );
         }
         return prepared.map(|side| {
-            side.and_then(|_| Err(refused("native history inspection is busy; retry shortly")))
+            side.and_then(|_| {
+                Err(EvidenceFailure::Indeterminate
+                    .tool("native history inspection is busy; retry shortly"))
+            })
         });
     };
     match tokio::task::spawn_blocking(move || {
@@ -230,7 +235,10 @@ async fn project_prepared_with<const N: usize, T: Send + 'static>(
                 HistoryFailure::class("blocking_task_failed"),
                 None,
             );
-            std::array::from_fn(|_| Err(refused("native snapshot inspection could not complete")))
+            std::array::from_fn(|_| {
+                Err(EvidenceFailure::Indeterminate
+                    .tool("native snapshot inspection could not complete"))
+            })
         }
     }
 }
@@ -269,7 +277,9 @@ impl PreparedInspection {
             },
             &self.bytes,
         )
-        .map_err(|_| refused("native history evidence is unavailable"))
+        .map_err(|error| {
+            EvidenceFailure::checked(&error).tool("native history evidence is unavailable")
+        })
     }
 }
 
@@ -696,6 +706,40 @@ mod tests {
                 if message == "native history inspection is busy; retry shortly"));
         }
         assert_eq!(slots.available_permits(), 0);
+    }
+
+    #[tokio::test]
+    async fn required_native_evidence_preserves_denial_during_saturation_and_recovers() {
+        let slots = Arc::new(Semaphore::new(2));
+        let both = slots.clone().try_acquire_many_owned(2).unwrap();
+        let (prepared, _, _) = retained_history();
+        let [denied, busy] = project_prepared_with(
+            slots.clone(),
+            [Err(refused("private fixture denial")), Ok(prepared)],
+            PreparedInspection::project_with_tip,
+        )
+        .await;
+        let class = |result: Result<ProjectedInspection, ToolError>| match result {
+            Err(error) => EvidenceFailure::tool_error(&error),
+            Ok(_) => panic!("no projection can proceed during saturation"),
+        };
+        assert_eq!(class(denied), EvidenceFailure::Unavailable);
+        assert_eq!(class(busy), EvidenceFailure::Indeterminate);
+        assert_eq!(slots.available_permits(), 0);
+        drop(both);
+
+        let (prepared, _, head) = retained_history();
+        let [recovered] = project_prepared_with(
+            slots.clone(),
+            [Ok(prepared)],
+            PreparedInspection::project_with_tip,
+        )
+        .await;
+        assert_eq!(
+            recovered.unwrap().timeline.point,
+            PointId::from(head).to_string()
+        );
+        assert_eq!(slots.available_permits(), 2);
     }
 
     #[tokio::test]

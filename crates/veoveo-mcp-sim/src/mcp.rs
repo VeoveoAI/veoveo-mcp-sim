@@ -1023,14 +1023,13 @@ mod tests {
             .rpc("resources/read", json!({"uri":alternate(&description)}))
             .await;
         let native_error = "live simulation is unavailable";
-        assert_eq!(
-            record_result["error"]["message"], native_error,
-            "{record_result}"
-        );
-        assert_eq!(
-            description_result["error"]["message"], native_error,
-            "{description_result}"
-        );
+        for result in [&record_result, &description_result] {
+            assert_eq!(
+                result["error"],
+                json!({"code":-32603,"message":native_error})
+            );
+            assert!(result.get("result").is_none());
+        }
         for rejected in [alternate_record, alternate_description] {
             assert!(rejected["error"].is_object(), "{rejected}");
             assert_ne!(rejected["error"]["message"], native_error, "{rejected}");
@@ -1067,6 +1066,9 @@ mod tests {
         let denied = hosted_sim().granting(Vec::<veoveo_types::PermissionName>::new());
         for uri in [record, description] {
             let result = denied.rpc("resources/read", json!({"uri":uri})).await;
+            assert_eq!(result["error"]["code"], -32600);
+            assert!(result["error"].get("data").is_none());
+            assert!(result.get("result").is_none());
             assert!(
                 result["error"]["message"]
                     .as_str()

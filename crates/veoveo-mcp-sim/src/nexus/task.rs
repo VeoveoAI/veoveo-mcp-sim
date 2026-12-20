@@ -100,7 +100,8 @@ impl AdmittedNexus {
         caller: veoveo_hub_sdk::client::HubClient,
     ) -> Result<()> {
         self.check_interpretation()?;
-        let reader = super::fetch::Reader::new(hub, caller)?;
+        let reader = super::fetch::Reader::new(hub, caller)
+            .context(crate::history::EvidenceFailure::Indeterminate)?;
         anyhow::ensure!(
             self.script.script.modules.len() == self.script.modules.len(),
             "retained module count differs"
@@ -733,6 +734,7 @@ mod tests {
         gates: Arc<Vec<Semaphore>>,
         arrivals: tokio::sync::mpsc::UnboundedReceiver<usize>,
         stats: Arc<std::sync::Mutex<ReadWindowStats>>,
+        failure: Arc<std::sync::Mutex<Option<(usize, axum::http::StatusCode)>>>,
         server: tokio::task::JoinHandle<()>,
     }
 
@@ -784,12 +786,16 @@ mod tests {
             let digests = bodies.iter().map(|bytes| digest(bytes)).collect();
             let gates = Arc::new(sizes.iter().map(|_| Semaphore::new(0)).collect::<Vec<_>>());
             let stats = Arc::new(std::sync::Mutex::new(ReadWindowStats::default()));
+            let failure = Arc::new(std::sync::Mutex::new(
+                denied.map(|slot| (slot, StatusCode::FORBIDDEN)),
+            ));
             let (entered, arrivals) = tokio::sync::mpsc::unbounded_channel();
             let app = Router::new().route(
                 "/lore/repositories/{repository}/files/{revision}/{slot}",
                 get({
                     let gates = gates.clone();
                     let stats = stats.clone();
+                    let failure = failure.clone();
                     move |RoutePath((repo, pin, slot)): RoutePath<(String, String, usize)>,
                           headers: HeaderMap| {
                         let repository = repository.clone();
@@ -798,6 +804,7 @@ mod tests {
                         let stats = stats.clone();
                         let entered = entered.clone();
                         let bodies = bodies.clone();
+                        let failure = failure.clone();
                         async move {
                             assert_eq!(repo, repository);
                             assert_eq!(pin, format!("@{revision}"));
@@ -817,8 +824,10 @@ mod tests {
                                 stats.active -= 1;
                                 stats.bytes -= body.len();
                             }
-                            if denied == Some(slot) {
-                                return StatusCode::FORBIDDEN.into_response();
+                            if let Some((failed_slot, status)) = *failure.lock().unwrap()
+                                && failed_slot == slot
+                            {
+                                return status.into_response();
                             }
                             (
                                 [
@@ -852,6 +861,7 @@ mod tests {
                 gates,
                 arrivals,
                 stats,
+                failure,
                 server,
             }
         }
@@ -1005,6 +1015,45 @@ mod tests {
             "simulation input is unavailable or unreadable"
         );
         assert!(arrivals.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn retained_source_authorization_distinguishes_unavailable_from_interruption() {
+        use crate::history::EvidenceFailure;
+        use axum::http::StatusCode;
+
+        let mut fixture = SourceFixture::start(&[2], None).await;
+        for (status, expected) in [
+            (StatusCode::FORBIDDEN, EvidenceFailure::Unavailable),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                EvidenceFailure::Indeterminate,
+            ),
+        ] {
+            *fixture.failure.lock().unwrap() = Some((0, status));
+            fixture.release(0);
+            let error = tokio::time::timeout(
+                TEST_LIMIT,
+                reauthorize_sources(&fixture.reader, vec![(&fixture.receipts[0], None)]),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert_eq!(EvidenceFailure::checked(&error), expected);
+            assert_eq!(fixture.arrivals.try_recv().unwrap(), 0);
+            assert!(fixture.arrivals.try_recv().is_err());
+        }
+        *fixture.failure.lock().unwrap() = None;
+        fixture.release(0);
+        tokio::time::timeout(
+            TEST_LIMIT,
+            reauthorize_sources(&fixture.reader, vec![(&fixture.receipts[0], None)]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(fixture.arrivals.try_recv().unwrap(), 0);
+        assert!(fixture.arrivals.try_recv().is_err());
     }
 
     #[test]

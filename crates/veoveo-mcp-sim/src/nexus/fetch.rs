@@ -1,5 +1,8 @@
 //! Reads scenario and model bytes with the same origin boundary as Earth's fetch.
-use crate::api::{NativeSourceReceipt, SourceIdentity};
+use crate::{
+    api::{NativeSourceReceipt, SourceIdentity},
+    history::EvidenceFailure,
+};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, StatusCode, redirect::Policy};
 use sha2::{Digest as _, Sha256, Sha384};
@@ -101,10 +104,12 @@ impl Reader {
             ..definition.clone()
         })?;
         let source = self.get_exact(url, limit).await?;
+        if !source.complete_file || source.lore_revision.is_none() || source.native_lore.is_none() {
+            return Err(EvidenceFailure::Indeterminate)
+                .context("the pinned Lore file identity is unavailable");
+        }
         ensure!(
-            source.complete_file
-                && source.lore_revision.as_ref() == Some(&definition.revision)
-                && source.native_lore.is_some(),
+            source.lore_revision.as_ref() == Some(&definition.revision),
             "the pinned Lore file identity is unavailable"
         );
         Ok(source)
@@ -208,10 +213,12 @@ impl Reader {
         checked(&url)?;
         let on_hub = url.origin() == self.hub.origin();
         let request = if on_hub {
-            let token =
-                self.caller.hub_bearer().await.map_err(|_| {
-                    anyhow::anyhow!("the Hub did not grant authority for this input")
-                })?;
+            let token = self
+                .caller
+                .hub_bearer()
+                .await
+                .map_err(|error| EvidenceFailure::call(&error))
+                .context("the Hub did not grant authority for this input")?;
             self.trusted.get(url).bearer_auth(token.expose())
         } else if allow_redirect {
             self.public.get(url)
@@ -222,13 +229,17 @@ impl Reader {
             .send()
             .await
             .map_err(|e| e.without_url())
+            .context(EvidenceFailure::Indeterminate)
             .context("requesting simulation input")?;
         match response.status() {
             status if status.is_success() => {}
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
                 bail!("simulation input is unavailable or unreadable");
             }
-            status => bail!("simulation input returned HTTP {status}"),
+            status => {
+                return Err(EvidenceFailure::Indeterminate)
+                    .context(format!("simulation input returned HTTP {status}"));
+            }
         }
         let complete_file = response.status() == StatusCode::OK
             && !response
@@ -255,7 +266,12 @@ impl Reader {
             "simulation input is too large"
         );
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| e.without_url())
+            .context(EvidenceFailure::Indeterminate)?
+        {
             ensure!(
                 chunk.len() <= limit - bytes.len(),
                 "simulation input is too large"

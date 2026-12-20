@@ -5,7 +5,10 @@ use super::{
 };
 use crate::{
     api::{Digest, InspectTimelineRequest, NativeSourceReceipt, evidence::*, live::StatusResource},
-    history::nexus::origins::{self, HistoryProof},
+    history::{
+        EvidenceFailure,
+        nexus::origins::{self, HistoryProof},
+    },
     relationships::ParentRun,
 };
 use anyhow::{Context as _, ensure};
@@ -29,7 +32,7 @@ use veoveo_types::{Collection, LiveKeyset, Pager, ResourceAddress as _, Resource
 
 type Context = RequestContext<RoleServer>;
 fn unavailable() -> ErrorData {
-    ErrorData::resource_not_found("native retained evidence is unavailable", None)
+    EvidenceFailure::Unavailable.rpc()
 }
 fn invalid() -> ErrorData {
     ErrorData::invalid_params("invalid or expired evidence selection", None)
@@ -170,8 +173,14 @@ impl LiveRoutes {
         artifacts: &ArtifactClient,
         context: &Context,
     ) -> Result<HistoryProof, ErrorData> {
-        let task = self.authorize_run(run, context).await?;
-        let (report, _) = self.terminal_report_candidate(&task, context).await?;
+        let task = self
+            .authorize_run(run, context)
+            .await
+            .map_err(|error| EvidenceFailure::protocol(&error).rpc())?;
+        let (report, _) = self
+            .evidence_report_candidate(&task, context)
+            .await
+            .map_err(|error| EvidenceFailure::protocol(&error).rpc())?;
         let report = report.ok_or_else(unavailable)?;
         let proof = origins::inspect_proof(
             InspectTimelineRequest {
@@ -186,7 +195,7 @@ impl LiveRoutes {
             hub,
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(EvidenceFailure::rpc)?;
         if proof
             .members
             .first()
@@ -205,13 +214,21 @@ impl LiveRoutes {
         context: &Context,
     ) -> Result<RunEvidence, ErrorData> {
         tokio::time::timeout(Duration::from_secs(120), async {
-            let artifacts = ArtifactClient::new(context.client()?, http);
+            let artifacts = ArtifactClient::new(
+                context
+                    .client()
+                    .map_err(|error| EvidenceFailure::protocol(&error).rpc())?,
+                http,
+            );
             let proof = self
                 .native_proof(run, None, hub, &artifacts, context)
                 .await?;
+            if let Some(failure) = proof.recording_failure {
+                return Err(failure.rpc());
+            }
             let bytes = crate::runs::read_nexus_recording(&proof.report, &artifacts)
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(|error| EvidenceFailure::checked(&error).rpc())?;
             let recording = MemberReceipt {
                 artifact: proof.report.pose_recording.ok_or_else(unavailable)?,
                 sha256: crate::admission::digest(&bytes),
@@ -222,8 +239,8 @@ impl LiveRoutes {
                 crate::runs::parse_nexus_recording(&report, &bytes)
             })
             .await
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?;
+            .map_err(|_| EvidenceFailure::Indeterminate.rpc())?
+            .map_err(|error| EvidenceFailure::checked(&error).rpc())?;
             let rerun_predecessor = if proof.admitted.fork.is_none() {
                 if let Some(parent) = &proof.admitted.parent_report {
                     tokio::time::timeout(
@@ -244,18 +261,29 @@ impl LiveRoutes {
             // Re-admit the private closure and candidate after the potentially large recording.
             proof
                 .admitted
-                .reauthorize_interpretation(hub.clone(), context.client()?)
+                .reauthorize_interpretation(
+                    hub.clone(),
+                    context
+                        .client()
+                        .map_err(|error| EvidenceFailure::protocol(&error).rpc())?,
+                )
                 .await
-                .map_err(|_| unavailable())?;
-            let task = self.authorize_run(run, context).await?;
-            let (candidate, _) = self.terminal_report_candidate(&task, context).await?;
+                .map_err(|error| EvidenceFailure::checked(&error).rpc())?;
+            let task = self
+                .authorize_run(run, context)
+                .await
+                .map_err(|error| EvidenceFailure::protocol(&error).rpc())?;
+            let (candidate, _) = self
+                .evidence_report_candidate(&task, context)
+                .await
+                .map_err(|error| EvidenceFailure::protocol(&error).rpc())?;
             if candidate != Some(evidence.report.artifact) {
                 return Err(unavailable());
             }
             Ok(evidence)
         })
         .await
-        .map_err(|_| unavailable())?
+        .map_err(|_| EvidenceFailure::Indeterminate.rpc())?
     }
 
     async fn rerun_predecessor(
@@ -298,7 +326,12 @@ impl LiveRoutes {
         http: reqwest::Client,
         context: &Context,
     ) -> Result<ObservationEvidence, ErrorData> {
-        let artifacts = ArtifactClient::new(context.client()?, http);
+        let artifacts = ArtifactClient::new(
+            context
+                .client()
+                .map_err(|error| EvidenceFailure::protocol(&error).rpc())?,
+            http,
+        );
         let proof = self
             .native_proof(run, Some(point.clone()), hub, &artifacts, context)
             .await?;

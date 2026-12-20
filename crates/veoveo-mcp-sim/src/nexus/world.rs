@@ -880,6 +880,7 @@ mod tests {
                 report: inspection.clone(),
                 admitted: admitted.clone(),
                 members: vec![member.clone()],
+                recording_failure: None,
             };
             let evidence = super::super::evidence::project_evidence(
                 &proof,
@@ -952,11 +953,29 @@ mod tests {
                         .unwrap();
                 selected_origins.definition_source = admitted.definition_source().unwrap();
                 selected.event_origins = Some(selected_origins);
+                // A real observation at this point cannot be cited under a
+                // different run's native event identity.
+                let wrong = HistoryProof {
+                    timeline: selected.clone(),
+                    report: inspection.clone(),
+                    admitted: admitted.clone(),
+                    members: vec![member.clone()],
+                    recording_failure: None,
+                };
+                let error =
+                    super::super::evidence::observation(wrong, &origin.point, TaskId::new())
+                        .unwrap_err();
+                assert_eq!(
+                    crate::history::EvidenceFailure::checked(&error),
+                    crate::history::EvidenceFailure::Unavailable
+                );
+
                 let proof = HistoryProof {
                     timeline: selected,
                     report: inspection.clone(),
                     admitted: admitted.clone(),
                     members: vec![member.clone()],
+                    recording_failure: None,
                 };
                 let event =
                     super::super::evidence::observation(proof, &origin.point, task).unwrap();

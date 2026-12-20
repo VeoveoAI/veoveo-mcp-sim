@@ -2,14 +2,18 @@
 use crate::api::{Digest, GitRevision, InspectRunRequest, InspectTimelineRequest, RunTimeline};
 use axionomy_engine::Engine;
 use axionomy_store::{Point, Store};
-use rmcp::{RoleServer, service::RequestContext};
+use rmcp::{ErrorData, RoleServer, model::ErrorCode, service::RequestContext};
 use serde_json::Value;
 use std::sync::{Arc, LazyLock};
 use tokio::{io::AsyncReadExt as _, sync::Semaphore};
-use veoveo_hub_sdk::hosting::{ClientContext, ToolError};
+use veoveo_hub_sdk::{
+    calls::TokenErrorCode,
+    client::CallError,
+    hosting::{ClientContext, ToolError},
+};
 use veoveo_mcp_artifact::{
     client::{ArtifactClient, ArtifactClientError},
-    contract::ArtifactId,
+    contract::{ArtifactId, ArtifactRecord, ArtifactState},
 };
 
 pub(crate) mod nexus;
@@ -21,6 +25,133 @@ static INSPECTIONS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semapho
 
 fn refused(message: &'static str) -> ToolError {
     ToolError::Rejected(message.into())
+}
+
+/// Classification for required native evidence. The owner must not report
+/// a failed attempt to establish a proof as definitive absence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum EvidenceFailure {
+    #[error("native retained evidence is unavailable")]
+    Unavailable,
+    #[error("native retained evidence could not be established")]
+    Indeterminate,
+}
+impl EvidenceFailure {
+    fn refusal(code: ErrorCode) -> bool {
+        matches!(
+            code,
+            ErrorCode::INVALID_REQUEST | ErrorCode::INVALID_PARAMS | ErrorCode::RESOURCE_NOT_FOUND
+        )
+    }
+
+    pub(crate) fn call(error: &CallError) -> Self {
+        match error {
+            CallError::Rejected { code, .. } if Self::refusal(ErrorCode(*code)) => {
+                Self::Unavailable
+            }
+            CallError::Refused {
+                error:
+                    TokenErrorCode::InvalidGrant
+                    | TokenErrorCode::UnauthorizedClient
+                    | TokenErrorCode::InvalidScope,
+                ..
+            } => Self::Unavailable,
+            _ => Self::Indeterminate,
+        }
+    }
+
+    pub(crate) fn artifact(error: &ArtifactClientError) -> Self {
+        match error {
+            ArtifactClientError::Call(error) => Self::call(error),
+            // A failed signed transfer does not establish a caller denial.
+            _ => Self::Indeterminate,
+        }
+    }
+
+    pub(crate) fn member_size(record: &ArtifactRecord, requested: ArtifactId) -> Result<u64, Self> {
+        if record.artifact_id != requested {
+            return Err(Self::Indeterminate);
+        }
+        if record.state != ArtifactState::Available {
+            return Err(Self::Unavailable);
+        }
+        record
+            .size
+            .as_ref()
+            .map(|size| size.bytes())
+            .ok_or(Self::Indeterminate)
+    }
+
+    pub(crate) fn protocol(error: &ErrorData) -> Self {
+        if Self::refusal(error.code) {
+            Self::Unavailable
+        } else {
+            Self::Indeterminate
+        }
+    }
+
+    pub(crate) fn tool_error(error: &ToolError) -> Self {
+        match error {
+            ToolError::Protocol(error) => Self::protocol(error),
+            ToolError::Rejected(_) => Self::Unavailable,
+        }
+    }
+
+    pub(crate) fn checked(error: &anyhow::Error) -> Self {
+        // Exact binding checks already use anyhow. Owner/read interruptions
+        // carry the explicit class through those existing context chains.
+        if let Some(class) = error.downcast_ref::<Self>() {
+            return *class;
+        }
+        // A verified snapshot may name an absent ref or point, while an
+        // unreadable store or malformed native declaration is indeterminate.
+        use axionomy_store::StoreError;
+        let store = error.downcast_ref::<StoreError>().or_else(|| match error
+            .downcast_ref::<axionomy_engine::EngineError>(
+        ) {
+            Some(axionomy_engine::EngineError::Store(error)) => Some(error),
+            _ => None,
+        });
+        if matches!(
+            store,
+            Some(
+                StoreError::Storage(_)
+                    | StoreError::Malformed(_)
+                    | StoreError::MissingNode(_)
+                    | StoreError::MalformedNode(_)
+                    | StoreError::Closed
+            )
+        ) || error.downcast_ref::<serde_json::Error>().is_some()
+        {
+            return Self::Indeterminate;
+        }
+        Self::Unavailable
+    }
+
+    pub(crate) fn rpc(self) -> ErrorData {
+        match self {
+            Self::Unavailable => ErrorData::resource_not_found(self.to_string(), None),
+            Self::Indeterminate => ErrorData::internal_error(self.to_string(), None),
+        }
+    }
+
+    pub(crate) fn tool(self, message: &'static str) -> ToolError {
+        match self {
+            Self::Unavailable => ToolError::Rejected(message.into()),
+            Self::Indeterminate => ToolError::Protocol(ErrorData::internal_error(message, None)),
+        }
+    }
+}
+
+/// Keep ordinary inspectors' existing safe rejection wording. Required
+/// evidence instead retains the protocol class through the native chain.
+pub(crate) fn inspection_rejection(error: ToolError) -> ToolError {
+    match error {
+        ToolError::Protocol(error) if error.code == ErrorCode::INTERNAL_ERROR => {
+            ToolError::Rejected(error.message.into_owned())
+        }
+        other => other,
+    }
 }
 
 pub(crate) async fn inspect(
@@ -280,7 +411,6 @@ impl HistoryFailure {
     }
 }
 fn snapshot_failure(error: &ArtifactClientError) -> HistoryFailure {
-    use veoveo_hub_sdk::client::CallError;
     match error {
         ArtifactClientError::Storage { status, .. } => HistoryFailure {
             class: "object_storage",
@@ -327,7 +457,9 @@ pub(crate) async fn snapshot_bytes(
     expected: &Digest,
     artifacts: &ArtifactClient,
 ) -> Result<Vec<u8>, ToolError> {
-    snapshot_bytes_for(snapshot, expected, artifacts, None).await
+    snapshot_bytes_for(snapshot, expected, artifacts, None)
+        .await
+        .map_err(inspection_rejection)
 }
 
 async fn snapshot_bytes_for(
@@ -339,29 +471,29 @@ async fn snapshot_bytes_for(
     let bytes = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let downloaded = artifacts.download(snapshot).await.map_err(|error| {
             log_history_failure("snapshot_download", snapshot_failure(&error), None);
-            refused("semantic snapshot is unavailable or not readable by the caller")
+            EvidenceFailure::artifact(&error)
+                .tool("semantic snapshot is unavailable or not readable by the caller")
         })?;
-        if downloaded.artifact.artifact_id != snapshot {
-            return Err(refused("semantic snapshot identity differs"));
-        }
-        let length = downloaded.artifact.size.as_ref().map(|size| size.bytes());
+        let length = EvidenceFailure::member_size(&downloaded.artifact, snapshot)
+            .map_err(|failure| failure.tool("semantic snapshot member metadata differs"))?;
         if producer.is_some_and(|run| {
-            !length.is_some_and(|length| {
-                crate::runs::matches_run_member(
-                    &downloaded.artifact,
-                    snapshot,
-                    run,
-                    length,
-                    "semantic",
-                    "application/octet-stream",
-                )
-            })
+            !crate::runs::matches_run_member(
+                &downloaded.artifact,
+                snapshot,
+                run,
+                length,
+                "semantic",
+                "application/octet-stream",
+            )
         }) {
             return Err(refused("semantic snapshot producer differs"));
         }
-        if length.is_none_or(|length| length == 0 || length > SNAPSHOT_LIMIT)
-            || downloaded.length.is_some_and(|size| Some(size) != length)
-        {
+        if downloaded.length.is_some_and(|size| size != length) {
+            return Err(
+                EvidenceFailure::Indeterminate.tool("semantic snapshot member length differs")
+            );
+        }
+        if length == 0 || length > SNAPSHOT_LIMIT {
             log_history_failure(
                 "snapshot_metadata",
                 HistoryFailure::class("size_limit"),
@@ -383,11 +515,13 @@ async fn snapshot_bytes_for(
                     .map(snapshot_failure)
                     .unwrap_or_else(|| HistoryFailure::class("body_io"));
                 log_history_failure("snapshot_body", failure, None);
-                refused("semantic snapshot bytes could not be read")
+                EvidenceFailure::Indeterminate.tool("semantic snapshot bytes could not be read")
             })?;
-        if Some(bytes.len() as u64) != length {
+        if bytes.len() as u64 != length {
             log_history_failure("snapshot_body", HistoryFailure::class("size_limit"), None);
-            return Err(refused("semantic snapshot exceeds the inspection limit"));
+            return Err(
+                EvidenceFailure::Indeterminate.tool("semantic snapshot member length differs")
+            );
         }
         if crate::admission::digest(&bytes) != *expected {
             log_history_failure(
@@ -408,7 +542,7 @@ async fn snapshot_bytes_for(
             HistoryFailure::class("deadline_exceeded"),
             None,
         );
-        refused("semantic snapshot read timed out")
+        EvidenceFailure::Indeterminate.tool("semantic snapshot read timed out")
     })??;
     Ok(bytes)
 }
@@ -792,6 +926,87 @@ mod tests {
         assert_eq!(
             snapshot_failure(&ArtifactClientError::Protocol("private response")),
             HistoryFailure::class("artifact_protocol")
+        );
+    }
+
+    #[test]
+    fn evidence_failure_disposition_is_typed_and_public_error_is_inert() {
+        use EvidenceFailure::{Indeterminate, Unavailable};
+        for (code, expected) in [
+            (-32600, Unavailable),
+            (-32602, Unavailable),
+            (-32002, Unavailable),
+            (-32603, Indeterminate),
+        ] {
+            let error = CallError::Rejected {
+                code,
+                message: "private diagnostic".into(),
+            };
+            assert_eq!(EvidenceFailure::call(&error), expected);
+        }
+        for (code, expected) in [
+            (TokenErrorCode::InvalidGrant, Unavailable),
+            (TokenErrorCode::InvalidScope, Unavailable),
+            (TokenErrorCode::UnauthorizedClient, Unavailable),
+            (TokenErrorCode::InvalidTarget, Indeterminate),
+            (TokenErrorCode::InvalidAuthorizationDetails, Indeterminate),
+            (TokenErrorCode::ServerError, Indeterminate),
+        ] {
+            assert_eq!(
+                EvidenceFailure::call(&CallError::Refused {
+                    error: code,
+                    description: Some("private diagnostic".into())
+                }),
+                expected
+            );
+        }
+        for error in [
+            CallError::Transport("private endpoint".into()),
+            CallError::Content {
+                uri: "private locator".into(),
+                reason: "private response".into(),
+            },
+            CallError::Timeout(std::time::Duration::from_secs(5)),
+            CallError::NoCallerBearer,
+        ] {
+            assert_eq!(EvidenceFailure::call(&error), Indeterminate);
+        }
+        for status in [Some(403), Some(503), None] {
+            assert_eq!(
+                EvidenceFailure::artifact(&ArtifactClientError::Storage {
+                    status,
+                    message: "private diagnostic".into()
+                }),
+                Indeterminate
+            );
+        }
+        assert_eq!(
+            EvidenceFailure::artifact(&ArtifactClientError::Protocol("private response")),
+            Indeterminate
+        );
+        for error in [
+            anyhow::Error::new(axionomy_store::StoreError::Closed),
+            anyhow::Error::new(axionomy_engine::EngineError::Store(
+                axionomy_store::StoreError::Malformed("private native definition"),
+            )),
+            anyhow::Error::new(
+                serde_json::from_str::<Value>("private malformed JSON").unwrap_err(),
+            ),
+            anyhow::Error::new(Indeterminate).context("private dependency context"),
+        ] {
+            assert_eq!(EvidenceFailure::checked(&error), Indeterminate);
+        }
+        assert_eq!(
+            EvidenceFailure::checked(&anyhow::anyhow!("native binding differs")),
+            Unavailable
+        );
+        assert_eq!(
+            serde_json::to_value(Indeterminate.rpc()).unwrap(),
+            json!({"code":-32603,"message":"native retained evidence could not be established"})
+        );
+        assert_eq!(
+            serde_json::to_value(Unavailable.rpc()).unwrap(),
+            json!({"code":-32002,"message":"native retained evidence is unavailable"})
         );
     }
 

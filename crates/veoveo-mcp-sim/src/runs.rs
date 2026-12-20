@@ -6,6 +6,7 @@ use crate::{
         live::ForkFailure,
         replay::{MAX_TICK, ReplayObservation, valid_entity},
     },
+    history::{EvidenceFailure, inspection_rejection},
     relationships::{NexusForkOrigin, ParentRun},
 };
 use axionomy_studio_api::PointId;
@@ -724,13 +725,21 @@ pub(crate) struct RecordingAccess {
     pub(crate) trial: Option<String>,
 }
 
-async fn recording_member_readable(artifacts: &ArtifactClient, id: ArtifactId) -> bool {
-    artifacts
+async fn recording_member_access(
+    artifacts: &ArtifactClient,
+    id: ArtifactId,
+) -> Result<(), EvidenceFailure> {
+    let entry = artifacts
         .calls()
         .read(ReadArtifact { artifact: id })
         .timeout(Duration::from_secs(5))
         .await
-        .is_ok_and(|entry| entry.artifact.state == ArtifactState::Available)
+        .map_err(|error| EvidenceFailure::call(&error))?;
+    EvidenceFailure::member_size(&entry.artifact, id).map(|_| ())
+}
+
+async fn recording_member_readable(artifacts: &ArtifactClient, id: ArtifactId) -> bool {
+    recording_member_access(artifacts, id).await.is_ok()
 }
 
 pub(crate) async fn current_recording_access(
@@ -838,6 +847,7 @@ pub(crate) async fn inspect_report(
     read_report(report, artifacts, |_| false)
         .await
         .map(|read| read.inspection)
+        .map_err(inspection_rejection)
 }
 
 pub(crate) async fn inspect_child_report(
@@ -847,11 +857,15 @@ pub(crate) async fn inspect_child_report(
     read_report(report, artifacts, |_| true)
         .await
         .map(|read| read.inspection)
+        .map_err(inspection_rejection)
 }
 
 pub(crate) struct ReportRead {
     pub inspection: RunInspection,
     pub bytes: u64,
+    // The display report may omit an optional recording, but required run
+    // evidence must know whether its access check actually completed.
+    pub recording_failure: Option<EvidenceFailure>,
 }
 
 pub(crate) async fn inspect_history_report_receipt(
@@ -882,24 +896,22 @@ async fn read_report(
             .download(report)
             .await
             .inspect_err(|error| report_read_failed("download", report_download_failure(error)))
-            .map_err(|_| rejected("report is unavailable or not readable by the caller"))?;
+            .map_err(|error| {
+                EvidenceFailure::artifact(&error)
+                    .tool("report is unavailable or not readable by the caller")
+            })?;
+        let length = EvidenceFailure::member_size(&downloaded.artifact, report)
+            .map_err(|failure| failure.tool("report member metadata differs"))?;
         let identified = candidate(&downloaded.artifact)
             .ok_or_else(|| rejected("artifact is not a retained Sim report"))?;
-        if identified.report != report {
-            return Err(rejected("the retained report identity disagrees"));
+        if length == 0 || length > REPORT_LIMIT {
+            return Err(rejected("report exceeds the inspection limit"));
         }
-        let length = downloaded
-            .artifact
-            .size
-            .as_ref()
-            .map(|size| size.bytes())
-            .filter(|length| *length > 0 && *length <= REPORT_LIMIT)
-            .ok_or_else(|| rejected("report exceeds the inspection limit"))?;
-        if downloaded.artifact.media_type.as_str() != "application/json"
-            || downloaded.artifact.state != ArtifactState::Available
-            || downloaded.length.is_some_and(|size| size != length)
-        {
+        if downloaded.artifact.media_type.as_str() != "application/json" {
             return Err(rejected("report member metadata differs"));
+        }
+        if downloaded.length.is_some_and(|size| size != length) {
+            return Err(EvidenceFailure::Indeterminate.tool("report member length differs"));
         }
         let mut bytes = Vec::new();
         downloaded
@@ -909,33 +921,38 @@ async fn read_report(
             .read_to_end(&mut bytes)
             .await
             .inspect_err(|_| report_read_failed("body", ReportReadFailure::class("body_io")))
-            .map_err(|_| rejected("report bytes could not be read"))?;
+            .map_err(|_| EvidenceFailure::Indeterminate.tool("report bytes could not be read"))?;
         if bytes.len() as u64 != length {
-            return Err(rejected("report member length differs"));
+            return Err(EvidenceFailure::Indeterminate.tool("report member length differs"));
         }
         let mut document: Value = serde_json::from_slice(&bytes)
             .inspect_err(|_| {
                 report_read_failed("decode", ReportReadFailure::class("response_validation"))
             })
-            .map_err(|_| rejected("report does not contain valid JSON"))?;
+            .map_err(|_| {
+                EvidenceFailure::Indeterminate.tool("report does not contain valid JSON")
+            })?;
         if require_parent(&document) {
             require_native_parent(&downloaded.artifact, &document)?;
         }
-        let (replay_arguments, pose_recording) = if document["backend"] == "nexus" {
-            let recording = authorize_nexus_recording(&mut document, &identified.task_id, |id| {
-                recording_member_readable(artifacts, id)
-            })
-            .await?;
-            (None, recording)
-        } else {
-            let mut replay = validate(&document, &identified.task_id).inspect_err(|_| {
-                report_read_failed("binding", ReportReadFailure::class("report_contract"))
-            })?;
-            replay.parent_report = Some(report);
-            (Some(replay), None)
-        };
+        let (replay_arguments, pose_recording, recording_failure) =
+            if document["backend"] == "nexus" {
+                let (recording, failure) =
+                    authorize_nexus_recording(&mut document, &identified.task_id, |id| {
+                        recording_member_access(artifacts, id)
+                    })
+                    .await?;
+                (None, recording, failure)
+            } else {
+                let mut replay = validate(&document, &identified.task_id).inspect_err(|_| {
+                    report_read_failed("binding", ReportReadFailure::class("report_contract"))
+                })?;
+                replay.parent_report = Some(report);
+                (Some(replay), None, None)
+            };
         Ok(ReportRead {
             bytes: length,
+            recording_failure,
             inspection: RunInspection {
                 review_uri: None,
                 report,
@@ -953,7 +970,7 @@ async fn read_report(
     .await
     .map_err(|_| {
         report_read_failed("deadline", ReportReadFailure::class("inspection_timeout"));
-        rejected("report inspection timed out")
+        EvidenceFailure::Indeterminate.tool("report inspection timed out")
     })?
 }
 
@@ -961,24 +978,24 @@ async fn authorize_nexus_recording<F, Fut>(
     document: &mut Value,
     task: &str,
     readable: F,
-) -> Result<Option<ArtifactId>, ToolError>
+) -> Result<(Option<ArtifactId>, Option<EvidenceFailure>), ToolError>
 where
     F: FnOnce(ArtifactId) -> Fut,
-    Fut: Future<Output = bool>,
+    Fut: Future<Output = Result<(), EvidenceFailure>>,
 {
     let Some(id) = inspect_nexus_report(document, task)? else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    if readable(id).await {
-        return Ok(Some(id));
-    }
+    let Err(failure) = readable(id).await else {
+        return Ok((Some(id), None));
+    };
     if let Some(recording) = document
         .pointer_mut("/outputs/recording")
         .and_then(Value::as_object_mut)
     {
         recording.remove("artifact");
     }
-    Ok(None)
+    Ok((None, Some(failure)))
 }
 
 fn inspect_nexus_report(document: &Value, task: &str) -> Result<Option<ArtifactId>, ToolError> {
@@ -1037,12 +1054,16 @@ pub(crate) async fn read_nexus_recording(
         let download = artifacts
             .download(artifact)
             .await
-            .map_err(|_| anyhow::anyhow!("the recording is unavailable"))?;
+            .map_err(|error| EvidenceFailure::artifact(&error))
+            .context("the recording is unavailable")?;
+        EvidenceFailure::member_size(&download.artifact, artifact)?;
         ensure!(
-            matches_recording_member(&download.artifact, artifact, run, length)
-                && download.length.is_none_or(|reported| reported == length),
+            matches_recording_member(&download.artifact, artifact, run, length),
             "the retained recording member disagrees"
         );
+        if download.length.is_some_and(|reported| reported != length) {
+            return Err(EvidenceFailure::Indeterminate).context("the recording length differs");
+        }
         let mut bytes = Vec::new();
         download
             .body
@@ -1050,14 +1071,19 @@ pub(crate) async fn read_nexus_recording(
             .take(length + 1)
             .read_to_end(&mut bytes)
             .await
-            .map_err(|_| anyhow::anyhow!("the retained recording bytes are unavailable"))?;
+            .map_err(|_| EvidenceFailure::Indeterminate)
+            .context("the retained recording bytes are unavailable")?;
+        if bytes.len() as u64 != length {
+            return Err(EvidenceFailure::Indeterminate).context("the recording length differs");
+        }
         ensure!(
-            bytes.len() as u64 == length && crate::admission::digest(&bytes) == hash,
+            crate::admission::digest(&bytes) == hash,
             "the retained recording bytes disagree"
         );
         Ok(bytes)
     })
     .await
+    .map_err(|_| EvidenceFailure::Indeterminate)
     .context("reading the retained recording timed out")?
 }
 
@@ -1123,7 +1149,7 @@ pub(crate) fn parse_nexus_recording(
     let task = report.document["taskId"]
         .as_str()
         .context("missing run ID")?;
-    let replay = crate::api::replay::Replay::read(bytes)?;
+    let replay = crate::api::replay::Replay::read(bytes).context(EvidenceFailure::Indeterminate)?;
     let ground = replay
         .ground
         .as_ref()
@@ -1236,20 +1262,36 @@ mod tests {
         let visible =
             super::authorize_nexus_recording(&mut authorized, &task.to_string(), |id| async move {
                 assert_eq!(id, recording);
-                true
+                Ok(())
             })
             .await
             .unwrap();
-        assert_eq!(visible, Some(recording));
+        assert_eq!(visible, (Some(recording), None));
         assert_eq!(authorized, original);
-        let mut revoked = original;
-        let hidden =
-            super::authorize_nexus_recording(&mut revoked, &task.to_string(), |_| async { false })
+        for class in [EvidenceFailure::Unavailable, EvidenceFailure::Indeterminate] {
+            let mut withheld = original.clone();
+            let hidden =
+                super::authorize_nexus_recording(&mut withheld, &task.to_string(), |_| async {
+                    Err(class)
+                })
                 .await
                 .unwrap();
-        assert!(hidden.is_none());
-        assert!(revoked.pointer("/outputs/recording/artifact").is_none());
-        assert!(!revoked.to_string().contains(&recording.to_string()));
+            assert_eq!(hidden, (None, Some(class)));
+            // Optional display redacts the locator in either case, while a
+            // required native proof can distinguish the failed access check.
+            assert!(withheld.pointer("/outputs/recording/artifact").is_none());
+            assert!(!withheld.to_string().contains(&recording.to_string()));
+        }
+        let mut restored = original.clone();
+        assert_eq!(
+            super::authorize_nexus_recording(&mut restored, &task.to_string(), |_| async {
+                Ok(())
+            })
+            .await
+            .unwrap(),
+            (Some(recording), None)
+        );
+        assert_eq!(restored, original);
     }
 
     #[test]
@@ -1545,6 +1587,28 @@ mod tests {
             "metadata":{"kind":"simulation","product":"report","taskId":"019a5b30-0000-7000-8000-000000000002"},
             "createdAt":"2026-11-23T00:00:00Z"
         })).unwrap()
+    }
+
+    #[test]
+    fn evidence_member_metadata_distinguishes_absence_and_malformed_success() {
+        let mut record = record();
+        let id = record.artifact_id;
+        assert_eq!(EvidenceFailure::member_size(&record, id).unwrap(), 100);
+        assert_eq!(
+            EvidenceFailure::member_size(&record, ArtifactId::new()),
+            Err(EvidenceFailure::Indeterminate)
+        );
+        record.state = ArtifactState::Deleting;
+        assert_eq!(
+            EvidenceFailure::member_size(&record, id),
+            Err(EvidenceFailure::Unavailable)
+        );
+        record.state = ArtifactState::Available;
+        record.size = None;
+        assert_eq!(
+            EvidenceFailure::member_size(&record, id),
+            Err(EvidenceFailure::Indeterminate)
+        );
     }
 
     #[test]

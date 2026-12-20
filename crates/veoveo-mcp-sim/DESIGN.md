@@ -742,6 +742,23 @@ separate from a physical fork. A link to a report does not give a
 caller the right to read the producing Task. Check each required
 ancestor as that caller and decline a partial proof.
 
+Distinguish a definitive refusal from an interrupted or indeterminate
+inspection at the native evidence boundary. Missing or denied Tasks,
+source reads and members, an inconsistent immutable binding and an
+invalid event origin give the same sanitized unavailable resource
+refusal. A successful dependency response which cannot be decoded,
+a provider or storage failure, credential or transport interruption,
+inspection contention, an interrupted blocking projection or exhausted
+deadline gives a generic internal error. Keep the typed distinction
+through the report, history and source reads. Do not use upstream
+error text to decide the class or return private failure details.
+The two inspection slots and all current deadlines remain bounded.
+There is no automatic retry or partial evidence result. An optional
+recording check for display or for an independently verified observation
+can still omit that member. A required recording in run evidence must
+preserve the actual result of its access check. An unavailable optional
+rerun predecessor does not prevent an independently verified execution.
+
 Include the admitted logical and immutable contributing source receipts,
 their roles, the bound model for each participant, observation meaning,
 actual execution and instrument identities, exact member references and

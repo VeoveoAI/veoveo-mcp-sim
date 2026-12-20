@@ -3,6 +3,7 @@ use super::economy::{AppliedMove, ApplyMove, InspectForkMoves, InspectMoves, Mov
 use super::{family, task};
 use crate::{
     api::{RunExecution, SimPermission, ground::GroundGrid, live::*},
+    history::EvidenceFailure,
     retention::{self, Access, ArtifactUpload, AuthorityUnavailable},
     work::RUN,
 };
@@ -560,6 +561,23 @@ impl LiveRoutes {
         task: &TaskSnapshot,
         context: &RequestContext<RoleServer>,
     ) -> Result<(Option<ArtifactId>, bool), ErrorData> {
+        self.terminal_candidate(task, context, false).await
+    }
+
+    pub(crate) async fn evidence_report_candidate(
+        &self,
+        task: &TaskSnapshot,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<(Option<ArtifactId>, bool), ErrorData> {
+        self.terminal_candidate(task, context, true).await
+    }
+
+    async fn terminal_candidate(
+        &self,
+        task: &TaskSnapshot,
+        context: &RequestContext<RoleServer>,
+        required: bool,
+    ) -> Result<(Option<ArtifactId>, bool), ErrorData> {
         if !task.is_terminal() {
             return Ok((None, false));
         }
@@ -567,15 +585,23 @@ impl LiveRoutes {
             return Ok((Some(candidate), false));
         }
         let parent = self.root.join(task.task_id.to_string());
-        if self.runs.active(task.task_id).is_none()
-            && task::retry_ready(&parent, task).await.unwrap_or(false)
-            && let Ok(receipt) = retention::receipt(&parent).await
-        {
-            let can_retry =
-                receipt.is_none() && hub_identity(context)?.grants(&SimPermission::RunsRun.name());
-            return Ok((receipt, can_retry));
+        if self.runs.active(task.task_id).is_some() {
+            return Ok((None, false));
         }
-        Ok((None, false))
+        match task::retry_ready(&parent, task).await {
+            Ok(true) => {}
+            Err(_) if required => return Err(EvidenceFailure::Indeterminate.rpc()),
+            _ => return Ok((None, false)),
+        }
+        match retention::receipt(&parent).await {
+            Ok(receipt) => {
+                let can_retry = receipt.is_none()
+                    && hub_identity(context)?.grants(&SimPermission::RunsRun.name());
+                Ok((receipt, can_retry))
+            }
+            Err(_) if required => Err(EvidenceFailure::Indeterminate.rpc()),
+            Err(_) => Ok((None, false)),
+        }
     }
 
     /// The current retained run binding and recording. All readers share the
