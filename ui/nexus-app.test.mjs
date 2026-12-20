@@ -5,7 +5,13 @@ import vm from 'node:vm';
 
 const html = fs.readFileSync(new URL('../crates/veoveo-mcp-sim/assets/runs.html', import.meta.url), 'utf8');
 const logic = html.split('/* nexus-navigation:start */')[1].split('/* nexus-navigation:end */')[0];
-const renderer = html.slice(html.indexOf('function renderNexus('), html.indexOf('\nfunction render(){'));
+const rendererStart = html.indexOf('function renderNexus(');
+const rendererEnd = html.indexOf('\nfunction render(){', rendererStart);
+const closeMovesStart = html.indexOf('\nfunction closeForkMoves(history){', rendererEnd);
+const closeMovesEnd = html.indexOf('\nasync function inspectForkMoves(', closeMovesStart);
+assert.ok(rendererStart >= 0 && rendererEnd > rendererStart && closeMovesStart > rendererEnd && closeMovesEnd > closeMovesStart,
+  'Runs renderer and move cleanup source boundaries must be present in order');
+const renderer = html.slice(rendererStart, rendererEnd) + html.slice(closeMovesStart, closeMovesEnd);
 const family = html.split('/* derived-runs:start */')[1].split('/* derived-runs:end */')[0];
 const nativePoint = 'function nativePointId(value)' + html.split('function nativePointId(value)')[1].split('\nfunction runResultSelection(')[0];
 const nativeRead = html.split('/* interactive-timeline:start */')[1].split('\nfunction updateNexusTick(')[0];

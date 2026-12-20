@@ -34,7 +34,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, appLocation = false, holdLocationReplace = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, projectScenarios = null, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusReportId = null, nexusRecording = null, nexusGeographic = undefined, nexusTaskInputReuse = {canApplyMove:true}, refuseFirstRerun = false, holdLaunch = false, liveFamily = null } = {}) {
+function fixture(family, { ownOrigin = true, appLocation = false, holdLocationReplace = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, projectScenarios = null, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusEconomy = undefined, nexusReportId = null, nexusRecording = null, nexusGeographic = undefined, nexusTaskInputReuse = {canApplyMove:true}, refuseFirstRerun = false, holdLaunch = false, liveFamily = null } = {}) {
   const heldTimelineReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
@@ -60,7 +60,8 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
    if(nexusTimeline.taskId)report.document.taskId=nexusTimeline.taskId;
    if(nexusTimeline.execution)report.document.execution=nexusTimeline.execution;
    if(nexusTimeline.continuationId)report.document.executables={nexusContinuation:nexusTimeline.continuationId};
-   if(nexusTimeline.moveOffers)report.document.physical.mission.nativeEconomy={name:'warehouse'};
+   if(nexusEconomy!==undefined)report.document.physical.mission.nativeEconomy=nexusEconomy;
+   else if(nexusTimeline.moveOffers)report.document.physical.mission.nativeEconomy={name:'warehouse',candidateSets:nexusTimeline.moveOffers.sets};
    if(nexusTimeline.forkOrigin)Object.assign(report.document,{forkOrigin:nexusTimeline.forkOrigin,parentReport:{artifact:nexusTimeline.parentReport}});
    Object.assign(history,{nexusMeaning:{label:"Delivery"}},nexusTimeline,{report:report.report});
   }
@@ -268,7 +269,12 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
      if(message.params.arguments.point!==liveFamily.offers.point){respond({isError:true,content:[{text:'native head advanced'}]});return;}
      respond({structuredContent:{request:message.params.arguments,point:liveFamily.appliedPoint,effectiveTick:52},content:[]});return;
     }
-    if(name==='inspect_fork_moves'){respond({structuredContent:nexusTimeline.moveOffers,content:[]});return;}
+    if(name==='inspect_fork_moves'){
+     const result={structuredContent:nexusTimeline.moveOffers,content:[]};
+     if(nexusTimeline.deferMoveOffers)nexusTimeline.deferMoveOffers.then(()=>respond(result));
+     else respond(result);
+     return;
+    }
     if(name==='run'){nativeCalls.push(message);if(refuseFirstRerun){
      refuseFirstRerun=false;respond({isError:true,content:[{text:'The original Task source is unavailable; supply a fresh scenario URL'}]});return;
     }
@@ -2864,7 +2870,7 @@ test('Timeline actions follow the inspected Task reuse and control grant',async(
  const root='run-'+'a'.repeat(32)+':0',head='run-'+'b'.repeat(32)+':1';
  const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],
   continuationId:'ab'.repeat(32),nexusObservations:[{entity:'cart',tick:551,point:head}],
-  document:{frames:[{}]},moveOffers:{}};
+  document:{frames:[{}]},moveOffers:{sets:['warehouse/choices']}};
  for(const [hint,canRun,expected] of [
   [null,true,['Run again with URL']],
   [{canApplyMove:'true'},true,['Run again with URL']],
@@ -2885,6 +2891,83 @@ test('Timeline actions follow the inspected Task reuse and control grant',async(
   assert.ok(panel.querySelectorAll('button').some(button=>button.textContent==='Open pose recording'));
   app.sendNotification('ui/resource-teardown',{});
  }
+});
+
+test('retained candidate-set declarations gate move invitation independently of forking',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const root='run-'+'a'.repeat(32)+':0',head='run-'+'b'.repeat(32)+':1';
+ const valid={name:'warehouse',candidateSets:['warehouse/dispatch','warehouse/storage']};
+ const declarations=[
+  [undefined,false], [null,false], [{name:'warehouse'},false],
+  [{name:'station',candidateSets:[]},false],
+  [{name:'warehouse',candidateSets:'warehouse/dispatch'},false],
+  [{name:'warehouse',candidateSets:['']},false],
+  [{name:'warehouse',candidateSets:['warehouse/dispatch',' ']},false],
+  [{name:'warehouse',candidateSets:['warehouse/dispatch',42]},false],
+  [{name:'warehouse',candidateSets:[' warehouse/dispatch']},false],
+  [valid,true],
+ ];
+ for(const [economy,available] of declarations){
+  const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],
+   continuationId:'ab'.repeat(32),nexusObservations:[{entity:'cart',tick:551,point:head}],
+   document:{frames:[{}]}};
+  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
+   nexusRecording:recording,nexusOrigin:'https://hub.example',nexusEconomy:economy});
+  await settle();
+  app.chooseNative(0,{point:root,step:0});
+  const panel=app.ids.get('inspection');
+  const visible=label=>panel.querySelectorAll('button').some(button=>button.textContent===label&&!button.hidden&&!button.disabled);
+  assert.equal(visible('Fork at this point'),true);
+  assert.equal(visible('Choose a move'),available,JSON.stringify(economy));
+  assert.equal(app.calls.includes('inspect_fork_moves'),false);
+  assert.equal(app.calls.includes('run'),false);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+test('changing retained selection clears visible and pending native move offers',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const root='run-'+'a'.repeat(32)+':0',head='run-'+'b'.repeat(32)+':1';
+ const set='warehouse/choices',program='exchange("scan", #{rover: "rover/cart"}, 1)';
+ const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],
+  continuationId:'ab'.repeat(32),nexusObservations:[{entity:'cart',tick:551,point:head}],
+  document:{frames:[{}]},moveOffers:{point:root,set,sets:[set],
+   moves:[{candidate:{program,proposal:{assessment:{status:'applicable'}}}}]}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
+  nexusRecording:recording,nexusOrigin:'https://hub.example'});
+ await settle();
+ app.chooseNative(0,{point:root,step:0});
+ const panel=app.ids.get('inspection');
+ const chooser=panel.querySelectorAll('button').find(button=>button.textContent==='Choose a move');
+ await chooser.onclick();
+ const old=app.moveOffers.at(-1);
+ assert.ok(old);
+ const oldPanel=panel.querySelectorAll('section').find(section=>section.querySelector('h3')?.textContent==='Moves');
+ assert.ok(oldPanel&&!oldPanel.hidden);
+ // A second native read is in flight when a new inspection of the same
+ // retained report supplies an empty candidate set declaration.
+ let release;
+ nexusTimeline.deferMoveOffers=new Promise(resolve=>{release=resolve});
+ const pending=chooser.onclick();
+ await settle();
+ app.report.document={...app.report.document,physical:{...app.report.document.physical,
+  mission:{...app.report.document.physical.mission,nativeEconomy:{name:'station',candidateSets:[]}}}};
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report,point:root}});
+ await settle();
+ release();
+ await pending;
+ await settle();
+ assert.equal(oldPanel.hidden,true);
+ assert.equal(oldPanel.textContent,'');
+ assert.equal(app.moveOffers.length,1,'late offers never reopen an obsolete panel');
+ assert.equal(panel.querySelectorAll('button').some(button=>button.textContent==='Choose a move'),false);
+ const fork=panel.querySelectorAll('button').find(button=>button.textContent==='Fork at this point');
+ assert.ok(fork&&!fork.hidden&&!fork.disabled);
+ await old.apply(program);
+ await chooser.onclick();
+ assert.equal(app.calls.filter(name=>name==='inspect_fork_moves').length,2);
+ assert.equal(app.calls.includes('run'),false);
+ app.sendNotification('ui/resource-teardown',{});
 });
 
 test('Run again with URL binds only the current report and never submits until the URL is entered',async()=>{

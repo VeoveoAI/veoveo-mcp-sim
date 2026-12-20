@@ -2227,8 +2227,10 @@ function renderNexus(value,comparisonTick){
  root.append(node('h2','Timeline'),events,forkPlacement,tick);
  if(!fullReview)root.append(nexusRecordingActions(value));
  root.append(history.status,history.element);
- if(value.document.physical?.mission?.nativeEconomy){
-  closeForkMoves(history);
+ closeForkMoves(history);
+ history.nexusMovePanel=null;
+ const sets=value.document.physical?.mission?.nativeEconomy?.candidateSets;
+ if(Array.isArray(sets)&&sets.length>0&&sets.every(set=>typeof set==='string'&&set.length>0&&set.trim()===set)){
   history.nexusMovePanel=node('section',undefined,'source-note');
   history.nexusMovePanel.hidden=true;
   root.append(history.nexusMovePanel);
@@ -2783,7 +2785,10 @@ function closeForkMoves(history){
  const selection=history.nexusMoveSelection;
  if(selection?.offers)window.SimNativeHistory.close(selection.offers);
  history.nexusMoveSelection=null;
- if(history.nexusMovePanel)history.nexusMovePanel.hidden=true;
+ if(history.nexusMovePanel){
+  history.nexusMovePanel.replaceChildren();
+  history.nexusMovePanel.hidden=true;
+ }
 }
 async function inspectForkMoves(value,history,set){
  if(closed||requestedProjects||activeHistory!==history||selected!==value||!history.nexusMoveButton||

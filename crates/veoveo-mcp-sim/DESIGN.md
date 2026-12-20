@@ -1331,6 +1331,16 @@ sources still resolve. When reuse is unavailable, the App can offer
 **Run again with URL** to a caller with run rights. Fresh authorization and
 input checks remain authoritative on every submission.
 
+Show **Choose a move** only at an eligible fork point with the control
+grant and a nonempty list of native candidate sets in the retained
+mission's `nativeEconomy.candidateSets`. The station inspection mission
+has no such sets. It still permits an unchanged fork at its opening.
+Use the declaration to decide whether to invite inspection. Read the
+actual offers from the native owner for the selected point before a
+choice. Changing reports or points clears any earlier offer. Do not
+infer available moves from the mission name, observation type or a
+permission alone.
+
 A fork uses [reconstruction](src/nexus/fork.rs), not a physical checkpoint.
 Fresh Wasm guests and Nexus state execute the normal fixed steps with retained
 caller changes at their observed effective ticks and the original Rhai
