@@ -11,7 +11,8 @@ const closeMovesStart = html.indexOf('\nfunction closeForkMoves(history){', rend
 const closeMovesEnd = html.indexOf('\nasync function inspectForkMoves(', closeMovesStart);
 assert.ok(rendererStart >= 0 && rendererEnd > rendererStart && closeMovesStart > rendererEnd && closeMovesEnd > closeMovesStart,
   'Runs renderer and move cleanup source boundaries must be present in order');
-const renderer = html.slice(rendererStart, rendererEnd) + html.slice(closeMovesStart, closeMovesEnd);
+const measured = html.split('/* measured-timeline:start */')[1].split('/* measured-timeline:end */')[0];
+const renderer = measured + html.slice(rendererStart, rendererEnd) + html.slice(closeMovesStart, closeMovesEnd);
 const family = html.split('/* derived-runs:start */')[1].split('/* derived-runs:end */')[0];
 const nativePoint = 'function nativePointId(value)' + html.split('function nativePointId(value)')[1].split('\nfunction runResultSelection(')[0];
 const nativeRead = html.split('/* interactive-timeline:start */')[1].split('\nfunction updateNexusTick(')[0];
@@ -21,9 +22,12 @@ const dashboard = () => ({
   children: [], append(...children) { this.children.push(...children); },
   replaceChildren(...children) { this.children = children; },
 });
-const node = (tag, text) => ({ tag, text, attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }, ...dashboard() });
+const node = (tag, text) => ({ tag, text, dataset: {}, attributes: {}, setAttribute(name, value) { this.attributes[name] = value; }, ...dashboard() });
+const descendants = root => root.children.flatMap(child=>[child,...descendants(child)]);
+const dashboardSelector = root => {const controls=new Map();return id=>{if(id==='inspection')return root;if(!controls.has(id))controls.set(id,node('section'));return controls.get(id);};};
 const timeline = {
   activeHistory: null,
+  controlsActive:false, nexusCanRunInBrowser:false, nexusCanRun:false,
   closed: false,
   hostAppLocation: false,
   requestedProjects: false,
@@ -39,7 +43,7 @@ const run = { report, document: { backend: 'nexus', physical: { mission: facts }
 test('a typed incompatible fork shows the parent rerun path without a child Timeline', () => {
   const root = dashboard();
   const app = vm.createContext({
-    URL, URLSearchParams, node, ...timeline, fullReview: false, nexusCanRun: false, $: () => root,
+    URL, URLSearchParams, node, ...timeline, fullReview: false, nexusCanRun: false, $: dashboardSelector(root),
     human: value => value,
     link: (text, href) => ({ ...node('button', text), href }),
     runsWorkspaceUrl: (id, point) => `/report/${id}?point=${point ?? ''}`,
@@ -55,7 +59,7 @@ test('a typed incompatible fork shows the parent rerun path without a child Time
   app.renderNexus(refusal);
   assert.ok(root.children.some(item => item.text === 'Fork refused'));
   assert.ok(root.children.some(item => item.text === 'This fork needs the parent run’s simulator build and GPU profile.'));
-  assert.equal(root.children.flatMap(item => item.children).find(item => item.text === 'Open parent run')?.href, `/report/${recording}?point=`);
+  assert.equal(descendants(root).find(item => item.text === 'Open parent run')?.href, `/report/${recording}?point=`);
   assert.ok(!root.children.some(item => ['Outcome unavailable', 'Timeline', 'Compare with parent'].includes(item.text)));
   assert.equal(app.nexusForkFailure({ message: 'peer-provided diagnostics' }), null);
 });
@@ -119,21 +123,22 @@ test('a read-authorized observer stays separate from both execution locations an
 
 test('report without authorized pose recording still displays measured delivery ticks', () => {
   const root = dashboard();
-  const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: () => root,
+  const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: dashboardSelector(root),
     human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}` });
   vm.runInContext(logic + renderer, app);
   const hidden = { ...run, document: { ...run.document, outputs: { recording: { artifact: recording } } } };
   app.renderNexus(hidden);
   assert.equal(app.nexusRecordingLink(hidden, 'artifact'), null);
-  assert.equal(root.children.flatMap(item => item.children).some(item =>
+  assert.equal(descendants(root).some(item =>
     ['Replay in 3D', 'Replay in Earth', 'Open pose recording'].includes(item.text)), false);
-  const observations = root.children.find(item => item.tag === 'ul');
-  assert.deepEqual(observations.children.map(item => item.text), ['Observation · rover · tick 299', 'Observation · cart · tick 551']);
+  assert.ok(descendants(root).some(value=>value.tag==='strong'&&value.text==='551'));
+  assert.ok(descendants(root).some(value=>value.tag==='strong'&&value.text==='2'));
+  assert.ok(descendants(root).some(item=>String(item.text).includes('measured history is unavailable')));
 });
 
 test('a local or unknown recording keeps Sim and Artifact actions, without an Earth destination', () => {
   const root = dashboard();
-  const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: () => root,
+  const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: dashboardSelector(root),
     human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}` });
   vm.runInContext(logic + renderer, app);
   const read = { ...run, poseRecording: recording, reviewUri: `https://sim.apps.example/review/${report}/3d` };
@@ -141,15 +146,15 @@ test('a local or unknown recording keeps Sim and Artifact actions, without an Ea
     const local = { ...read, recordingGeographic: geographic };
     assert.equal(app.nexusRecordingLink(local), null, 'the default Earth target also requires explicit eligibility');
     app.renderNexus(local);
-    const groups = root.children.filter(item => item.attributes?.['aria-label'] === 'Recording actions');
+    const groups = descendants(root).filter(item => item.attributes?.['aria-label'] === 'Recording actions');
     assert.equal(groups.length, 1);
     assert.deepEqual(groups[0].children.filter(item => item.tag === 'button').map(item => item.text), ['Replay in 3D', 'Open pose recording']);
-    assert.ok(root.children.some(item => item.text === 'Timeline'));
+    assert.ok(descendants(root).some(item => item.text === 'Selected native point'));
   }
   app.fullReview = true;
   app.renderNexus(read);
-  assert.ok(root.children.some(item => item.text === 'Timeline'));
-  assert.equal(root.children.flatMap(item => item.children).some(item => item.text === 'Replay in Earth'), false);
+  assert.ok(descendants(root).some(item => item.text === 'Selected native point'));
+  assert.equal(descendants(root).some(item => item.text === 'Replay in Earth'), false);
 });
 
 test('replay checks inspect_run again and only opens its same selected current poseRecording', async () => {
@@ -157,15 +162,14 @@ test('replay checks inspect_run again and only opens its same selected current p
   const visible = { ...run, poseRecording: recording, recordingGeographic: true,
     reviewUri: `https://sim.apps.example/review/${report}/3d` };
   let current = run;
-  const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: () => root,
+  const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, fullReview: false, $: dashboardSelector(root),
     human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}`, openGeneration: 1,
     selected: visible, render: () => app.renderNexus(app.selected),
     tool: async (...args) => { calls.push(args); return current; },
     request: async (...args) => calls.push(args),
   });
   vm.runInContext(logic + renderer, app);
-  const action = label => root.children.find(item => item.tag === 'div' && item.children.some(child => child.text === label))
-    ?.children.find(item => item.text === label);
+  const action = label => descendants(root).find(item => item.tag==='button'&&item.text===label);
   app.renderNexus(visible);
   await action('Replay in Earth').onclick();
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['inspect_run', { report }]]);
@@ -198,7 +202,7 @@ test('primary 3D replay uses the current bound App-origin link and actual native
     data: { ancestors: [initial, point], nexusObservations: [{ point, tick: 309 }] } };
   let finish, current = visible;
   const app = vm.createContext({ URL, URLSearchParams, ...timeline, activeHistory: history, fullReview: false,
-    $: () => root, human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}`,
+    $: dashboardSelector(root), human: text => text, link: node, runsWorkspaceUrl: id => `/report/${id}`,
     node: (tag, text, style) => ({ ...node(tag, text), style }), selected: visible, openGeneration: 1,
     render: () => app.renderNexus(app.selected), request: async (method, args) => {
       assert.equal(method, 'ui/open-link', 'hosts without the location capability only get the original link');
@@ -207,7 +211,7 @@ test('primary 3D replay uses the current bound App-origin link and actual native
     tool: (...args) => { reads.push(args); return new Promise(resolve => { finish = () => resolve(current); }); },
   });
   vm.runInContext(logic + renderer, app);
-  const action = () => root.children.flatMap(item => item.children).find(child => child.text === 'Replay in 3D');
+  const action = () => descendants(root).find(child => child.text === 'Replay in 3D');
   app.renderNexus(visible);
   assert.equal(action().style, 'primary');
   let click = action().onclick(); finish(); await click;
@@ -235,7 +239,7 @@ test('replay does not open after its selected point changes while the host is re
     data: { ancestors: [initial, point], nexusObservations: [{ point, tick: 309 }] } };
   let finishReplace;
   const app = vm.createContext({ URL, URLSearchParams, node, ...timeline, activeHistory: history,
-    hostAppLocation: true, fullReview: false, $: () => root, human: text => text, link: node,
+    hostAppLocation: true, fullReview: false, $: dashboardSelector(root), human: text => text, link: node,
     error: failure => errors.push(failure.message), selected: visible, openGeneration: 1,
     tool: async () => visible, request: async (method, args) => {
       requests.push([method, JSON.parse(JSON.stringify(args))]);
@@ -244,7 +248,7 @@ test('replay does not open after its selected point changes while the host is re
   });
   vm.runInContext(logic + nativePoint + renderer, app);
   app.renderNexus(visible);
-  const action = root.children.flatMap(item => item.children).find(child => child.text === 'Replay in Earth');
+  const action = descendants(root).find(child => child.text === 'Replay in Earth');
   let click = action.onclick();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(requests, [['ai.veoveo/app-location', { action: 'replace', arguments: {view: 'runs', report, point, compareTick: ''} }]]);
@@ -304,11 +308,11 @@ test('refusal of a selected retained fork parent point clears the previously sho
     fullReview: false, rowTitle: value => value.scenario, when: () => 'same date', updateNexusTick() {}, updateNexusTimeline() {},
     window: { SimNativeHistory: { close: element => historyCalls.push(element) } },
     tool: async (...args) => { calls.push(args); throw Error('not readable'); } });
-  vm.runInContext(logic + nativePoint + family + nativeRead, app);
+  vm.runInContext(logic + nativePoint + family + measured + nativeRead, app);
   app.drawDerivedRuns(state);
   await panel.children.find(item => item.text === 'Select parent point').onclick();
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['inspect_timeline', { report }]]);
-  assert.deepEqual(historyCalls, [history.element]);
+  assert.deepEqual(historyCalls, [history.element,history.element]);
   assert.equal(history.data, null);
   assert.equal(history.nexusSelectedPoint, null);
   assert.equal(history.retry.hidden, false);

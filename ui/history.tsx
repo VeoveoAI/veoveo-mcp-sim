@@ -16,7 +16,7 @@ type Evidence = {
   report: string; snapshot: string; snapshotSha256: string; snapshotBytes: number;
   engineRevision: string; producerEngineRevision: string; document: ViewDocument;
   package: PackageView; timelines: TimelinesView; point: string;
-  recordedPoint: string; ancestors: string[]; focusStep?: number;
+  recordedPoint: string; ancestors: string[]; focusStep?: number; measuredTimeline?: boolean;
 };
 const roots = new WeakMap<HTMLElement, Root>();
 const selectors = new WeakMap<HTMLElement, (step: number) => void>();
@@ -38,24 +38,27 @@ export function close(container: HTMLElement) {
 
 type MoveOffer = { candidate: Candidate; reroute?: { entity: string; destinationXzM: [number, number] } };
 
-export function showMoves(container: HTMLElement, offers: MoveOffer[], apply: (program: string) => Promise<void>, options = { label: 'Fork and apply', canApply: true }) {
+export function showMoves(container: HTMLElement, offers: MoveOffer[], apply?: (program: string) => Promise<void>, options = { label: 'Fork and apply', canApply: true }) {
   let root = roots.get(container);
   if (!root) { root = createRoot(container); roots.set(container, root); }
   root.render(<MoveOffers offers={offers} apply={apply} {...options} />);
 }
 
-function MoveOffers({ offers, apply, label, canApply }: { offers: MoveOffer[]; apply: (program: string) => Promise<void>; label: string; canApply: boolean }) {
+function MoveOffers({ offers, apply, label, canApply }: { offers: MoveOffer[]; apply?: (program: string) => Promise<void>; label: string; canApply: boolean }) {
   const [applying, setApplying] = useState(false);
+  const applyingRef = useRef(false);
   if (!offers.length) return <p>No moves are offered at this point.</p>;
   return <ul className="move-list">{offers.map(({candidate, reroute}, index) => {
     const { exchange, assessment } = candidate.proposal;
     return <li className={`move move-${assessment.status}`} key={index}>
       <ExchangeView exchange={exchange} assessment={assessment} />
       {reroute && <p>Reroute {reroute.entity} to [{reroute.destinationXzM.join(', ')}] m</p>}
-      <button type="button" className="primary" disabled={!canApply || applying || assessment.status !== 'applicable'} onClick={async () => {
-        setApplying(true);
-        try { await apply(candidate.program); } finally { setApplying(false); }
-      }}>{label}</button>
+      {apply && <button type="button" className="primary" disabled={!canApply || applying || assessment.status !== 'applicable'} onClick={async () => {
+        if (!apply || applyingRef.current || !canApply || assessment.status !== 'applicable') return;
+        applyingRef.current = true; setApplying(true);
+        try { await apply(candidate.program); } finally { applyingRef.current = false; setApplying(false); }
+      }}>{label}</button>}
+      <details><summary>Exact candidate program</summary><pre>{candidate.program}</pre></details>
     </li>;
   })}</ul>;
 }
@@ -116,8 +119,7 @@ export function TimelineReview({ evidence, choosePoint, onStep, register }: {
     return <code>{'path' in subject ? subject.path : ''}</code>;
   };
   const selectStep = (at: number) => setStep(at);
-  return <QuantityFormats.Provider value={doc.formats ?? {}}><InspectionProvider value={{ inspect, pin }}><div className="native-history">
-    <section className="native-timeline" aria-label="Timeline">
+  const nativeTimeline = <section className="native-timeline" aria-label="Timeline">
       <p>Selected step {step} of {head.step}. {frame ? frame.exchange.rate.label : 'Initial state.'}</p>
       <nav className="timeline-view-controls" aria-label="Timeline view">
         <button aria-pressed={overview} onClick={() => setOverview(true)}>Branch overview</button>
@@ -130,7 +132,9 @@ export function TimelineReview({ evidence, choosePoint, onStep, register }: {
         return <TimelineTooltip name={branch.title} step={at} event={event} />;
       }} />
       <p className="timeline-help">{overview ? 'Each line joins uninterrupted native segments. Forks, named points and the selected step remain visible. Select a step to inspect its exchange.' : 'Every native segment is shown. Return to Branch overview for the retained timelines and their forks.'}</p>
-    </section>
+    </section>;
+  return <QuantityFormats.Provider value={doc.formats ?? {}}><InspectionProvider value={{ inspect, pin }}><div className="native-history">
+    {evidence.measuredTimeline ? <details className="native-timeline-disclosure"><summary>Native branch and step view</summary>{nativeTimeline}</details> : nativeTimeline}
     <nav className="history-controls" aria-label="Timeline steps">
       <button onClick={() => selectStep(0)} disabled={step === 0}>Start</button>
       <button onClick={() => selectStep(step - 1)} disabled={step === 0}>Previous</button>

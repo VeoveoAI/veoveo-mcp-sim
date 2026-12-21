@@ -10,7 +10,7 @@ const script = html.match(/<script>([\s\S]*)<\/script>/)[1].replace('/* SIM_COMP
 // Small DOM/transport fixture executes the actual complete review controller.
 // It proves rendering and scopes, not browser layout, native physics, or encoding.
 class Element {
-  constructor(tag) { this.tagName = tag; this.children = []; this.style = {}; this.dataset = {}; this.attributes = {}; this.ownText = ''; this.paused = true; this.readyState = 1; this.duration = 30; this.currentTime = 0; this.scrollCalls = 0; }
+  constructor(tag) { this.tagName = tag; this.children = []; this.style = {}; this.dataset = {}; this.attributes = {}; this.ownText = ''; this.hidden=false; this.paused = true; this.readyState = 1; this.duration = 30; this.currentTime = 0; this.scrollCalls = 0; }
   set textContent(value) { this.ownText = String(value); this.children = []; }
   get textContent() { return this.ownText + this.children.map(child => child.textContent ?? String(child)).join(''); }
   get childNodes() { return this.children; }
@@ -19,6 +19,7 @@ class Element {
   remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(child=>child!==this);this.parentElement=null;}
   replaceChildren(...children) { this.removedVideoCount=(this.removedVideoCount||0)+this.querySelectorAll('video').length;this.children = []; this.ownText = ''; this.append(...children); }
   setAttribute(key, value) { this.attributes[key] = String(value); }
+  getAttribute(key) { return this.attributes[key]??null; }
   addEventListener(name,listener) { this.listeners??=new Map();const listeners=this.listeners.get(name)||[];listeners.push(listener);this.listeners.set(name,listeners); }
   emit(name) { for(const listener of this.listeners?.get(name)||[])listener({target:this}); }
   scrollIntoView() { this.scrollCalls++; }
@@ -34,8 +35,9 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, appLocation = false, holdLocationReplace = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, projectScenarios = null, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusEconomy = undefined, nexusReportId = null, nexusRecording = null, nexusGeographic = undefined, nexusTaskInputReuse = {canApplyMove:true}, refuseFirstRerun = false, holdLaunch = false, liveFamily = null } = {}) {
-  const heldTimelineReads = [], heldNativeAssetReads = [], assetFetches = [];
+function fixture(family, { ownOrigin = true, appLocation = false, holdLocationReplace = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, projectScenarios = null, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusEconomy = undefined, nexusReportId = null, nexusRecording = null, nexusGeographic = undefined, nexusTaskInputReuse = {canApplyMove:true}, refuseFirstRerun = false, holdLaunch = false, liveFamily = null, deferWorkspaceFrames = false } = {}) {
+  if(!ownOrigin&&!explicitReport&&!beforeInitialize.length&&(projectsFixture||holdProjectList))beforeInitialize=[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}}];
+  const heldTimelineReads = [], heldOriginReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
   const mission = family === 'training'
     ? { status: 'interrupted', completedIterations: '0', observations: [], unreportedLearnerTailKnown: false }
@@ -56,14 +58,16 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
    if(nexusTaskInputReuse!==null)report.taskInputReuse=nexusTaskInputReuse;
    const {nexusObservations,recordedPoint}=nexusTimeline;
    report.document={backend:'nexus',inputDigests:{world:{label:'Delivery'}},physical:{mission:{status:nexusObservations.length?'completed':'failed',
-    lastTick:551,observations:nexusObservations,point:recordedPoint}},outputs:{semanticSnapshot:{artifact:'fixture-snapshot'}}};
+    lastTick:nexusTimeline.lastTick??551,observations:nexusObservations,point:recordedPoint}},outputs:{semanticSnapshot:{artifact:'fixture-snapshot'}}};
    if(nexusTimeline.taskId)report.document.taskId=nexusTimeline.taskId;
+   if(nexusTimeline.reportSha256)report.sha256=nexusTimeline.reportSha256;
+   if(nexusTimeline.nexusMeaning?.label)report.document.inputDigests.world.label=nexusTimeline.nexusMeaning.label;
    if(nexusTimeline.execution)report.document.execution=nexusTimeline.execution;
    if(nexusTimeline.continuationId)report.document.executables={nexusContinuation:nexusTimeline.continuationId};
    if(nexusEconomy!==undefined)report.document.physical.mission.nativeEconomy=nexusEconomy;
    else if(nexusTimeline.moveOffers)report.document.physical.mission.nativeEconomy={name:'warehouse',candidateSets:nexusTimeline.moveOffers.sets};
    if(nexusTimeline.forkOrigin)Object.assign(report.document,{forkOrigin:nexusTimeline.forkOrigin,parentReport:{artifact:nexusTimeline.parentReport}});
-   Object.assign(history,{nexusMeaning:{label:"Delivery"}},nexusTimeline,{report:report.report});
+   Object.assign(history,{nexusMeaning:{label:"Delivery"}},nexusTimeline,{report:report.report});delete history.originReply;delete history.deferOrigin;delete history.denyOrigin;
   }
   assets.report=report.report;assets.unavailable=null;assets.trial=null;
   assets.relatedRuns=relatedRuns;
@@ -179,19 +183,20 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
   if(modelThumbnail)assets.selection.thumbnailDataUri=modelThumbnail;
   if(modelIdentity){assets.selection.robot={...assets.selection.robot,...modelIdentity};if(assets.participants)for(const role of ['red','blue'])assets.participants[role].robot={...assets.participants[role].robot,...modelIdentity};}
   const body = new Element('body'), ids = new Map();
-  for (const id of ['nexus-placement','nexus-execution','nexus-execution-guidance','nexus-launch','nexus-url','nexus-start','nexus-rerun-context','nexus-new-run','nexus-live','earth-live','task-ontology','refresh','library','error','task','cancel','task-status','task-parent','task-native','live-moves','live-moves-panel','retention-status','task-report','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
+  for (const id of ['sim-app','browse-toggle','run-filter','view-controls','control-view','control-context','control-back','scenario-entry-controls','retained-controls','control-warning','control-moves','nexus-placement','nexus-execution','nexus-execution-guidance','nexus-launch','nexus-url','nexus-start','nexus-rerun-context','nexus-new-run','nexus-live','earth-live','task-ontology','refresh','library','error','task','cancel','task-status','task-parent','task-native','live-moves','live-moves-panel','retention-status','task-report','task-detail','reports','page-status','more','report-id','open','inspection','view-projects','view-runs','project-repository','project-branch','project-scenarios','project-inspection','project-view','run-view']) { const n=new Element(id==='inspection'?'article':'div');n.id=id;ids.set(id,n); }
   ids.get('project-view').hidden=/<section id="project-view"[^>]*\shidden(?:\s|>)/.test(html);
-  Object.assign(ids.get('nexus-launch').dataset,{nexusOrigin,nexusAppOrigin,nexusRun:String(nexusCanRun),
+  Object.assign(ids.get('sim-app').dataset,{nexusOrigin,nexusAppOrigin,nexusRun:String(nexusCanRun),
     nexusBrowserRun:String(nexusBrowserRun)});
-  const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection'].includes(n.id)));
+  const nav = new Element('header');nav.className='app-nav';const sidebar=new Element('aside');sidebar.className='sidebar';sidebar.append(ids.get('browse-toggle'),ids.get('run-filter'),ids.get('reports'));const layout=new Element('div');layout.className='layout';layout.append(sidebar,ids.get('inspection'));body.append(nav,layout,...[...ids.values()].filter(n=>!['reports','inspection','browse-toggle','run-filter'].includes(n.id)));
   if(ownOrigin){const data=new Element('script');data.textContent=JSON.stringify(bootstrap);ids.set('sim-review-data',data);}
-  const document = { body,getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
+  let workspaceFocus=false;const documentEvents=new Map(),workspaceFrames=[];
+  const document = { body,hidden:false,hasFocus:()=>workspaceFocus,addEventListener:(name,listener)=>documentEvents.set(name,listener),documentElement:new Element('html'),getElementById:id=>ids.get(id)??null,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s) };
   const projectCalls=[],heldTaskReads=[],heldLocationReplaces=[],pageTasks=new Set(),scheduledTaskPolls=[];
   const heldProjectLists=[];
   const heldModelReads=[];
   const heldListingReads=[],heldLaunches=[];
   const moveOffers=[];
-  const nativeChoices=[], nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], historySelectionCallbacks=[], reloads=[], openedReports=[],openedWindows=[],navigations=[], heldRunReads=[], heldScenarioReads=[],heldAssetReads=[],heldDerivedReads=[],readRequests=[];let messageHandler;
+  const workspaceEvents=new Map(),nativeChoices=[], nativeCalls=[], calls=[], initialTitles=[], selectedHistories=[], historySelectionCallbacks=[], reloads=[], openedReports=[],openedWindows=[],navigations=[], heldRunReads=[], heldScenarioReads=[],heldAssetReads=[],heldDerivedReads=[],readRequests=[];let messageHandler;
   const parent={postMessage(message){
     if(message.id===undefined)return;
     const respond=result=>queueMicrotask(()=>messageHandler({source:parent,data:{jsonrpc:'2.0',id:message.id,result}}));
@@ -315,7 +320,10 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
      reply();return;
     }
     else if(name==='inspect_assets'){initialTitles.push(ids.get('inspection').querySelector('h1')?.textContent);if(deniedAssets){respond({isError:true,content:[{text:'Current source unavailable'}]});return;}const requested=message.params.arguments.trial??(family==='game'?defaultRecordingTrial:null),askedReport=message.params.arguments.report;value=family==='game'?{...assets,report:askedReport,trial:requested,video:noTrialMedia||partialTrialMedia&&requested!=='trial-0002'?null:assets.video,reviewUri:'https://sim.example/review/'+askedReport+'?trial='+requested}:{...assets,report:askedReport};if(holdAssetsRead){const held=value;heldAssetReads.push(()=>respond({structuredContent:held,content:[]}));return;}}
-    else if(name==='inspect_timeline'){if(holdTimelineRead){heldTimelineReads.push(()=>respond({structuredContent:history,content:[]}));return;}if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nexusTimeline&&message.params.arguments.point){
+    else if(name==='inspect_timeline'){if(message.params.arguments.includeEventOrigins&&nexusTimeline){
+     const response=nexusTimeline.denyOrigin?{isError:true,content:[{text:'private evidence refusal'}]}:{structuredContent:{...history,eventOrigins:nexusTimeline.originReply},content:[]};
+     if(nexusTimeline.deferOrigin)heldOriginReads.push(()=>respond(response));else respond(response);return;
+    }if(holdTimelineRead){heldTimelineReads.push(()=>respond({structuredContent:history,content:[]}));return;}if(historyFailures-->0){respond({isError:true,content:[{text:'temporary provider-specific failure'}]});return;}value=history;if(nexusTimeline&&message.params.arguments.point){
      const point=message.params.arguments.point,index=history.ancestors.indexOf(point);
      value={...history,point,ancestors:history.ancestors.slice(0,index+1),
       document:{...history.document,frames:history.document.frames.slice(0,index)}};
@@ -329,15 +337,15 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
       const response={ok:!deniedNativeAssets,json:async()=>({...assets,report:report.report,trial:family==='game'?trial:null})};
       if(holdNativeAssets)return new Promise(resolve=>heldNativeAssetReads.push(()=>resolve(response)));
       return response;
-    },queueMicrotask,setTimeout:liveFamily?.manualPoll?((callback,ms)=>{if(ms>=500&&ms<=10000)scheduledTaskPolls.push(callback);return 1;}):taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>callback(),ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report'+(locationPoint?'?point='+encodeURIComponent(locationPoint):''),assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{showMoves(_element,offers,apply,options){moveOffers.push({offers,apply,options})},close(element){nativeSelections.delete(element)},show:(element,data,_next,onSelect)=>{selectedHistories.push(data);nativeSelections.set(element,{step:data.focusStep??0});historySelectionCallbacks.push(onSelect)},choose(element,step){nativeChoices.push({element,step});const selection=nativeSelections.get(element);if(selection)selection.step=step}}} });
+    },queueMicrotask,setTimeout:liveFamily?.manualPoll?((callback,ms)=>{if(ms>=500&&ms<=10000)scheduledTaskPolls.push(callback);return 1;}):taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>{if(deferWorkspaceFrames)workspaceFrames.push(callback);else callback();},ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;else workspaceEvents.set(name,callback);},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report'+(locationPoint?'?point='+encodeURIComponent(locationPoint):''),assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{showMoves(_element,offers,apply,options){moveOffers.push({offers,apply,options})},close(element){nativeSelections.delete(element)},show:(element,data,_next,onSelect)=>{selectedHistories.push(data);nativeSelections.set(element,{step:data.focusStep??0,data,onSelect});historySelectionCallbacks.push(onSelect)},choose(element,step){nativeChoices.push({element,step});const selection=nativeSelections.get(element);if(selection){selection.step=step;if(selection.data.measuredTimeline)selection.onSelect?.({step,point:selection.data.ancestors[step]});}}}} });
   vm.runInContext(script,context);
   // Most rendering cases request Recent runs explicitly; bare-entry cases
-  // exercise the production Projects default without that host input.
+  // exercise the production Recent runs default without that host input.
   if(!ownOrigin&&!bareEntry&&!projectsFixture&&!beforeInitialize.length&&!explicitReport){
    messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{view:'runs'}}}});
   }
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report,...(canonicalReview?{}:{view:'runs'})}}}});
-  return {ids,body,calls,moveOffers,releaseLocationReplace:()=>heldLocationReplaces.shift()?.(),pollTask:()=>scheduledTaskPolls.shift()?.(),releaseLaunch:()=>heldLaunches.shift()?.(),releaseTaskReads:()=>heldTaskReads.splice(0).forEach(reply=>reply()),nativeChoices,assetFetches,releaseNativeAssets:()=>heldNativeAssetReads.splice(0).forEach(reply=>reply()),currentNativeStep:element=>nativeSelections.get(element)?.step,currentNativeSteps:()=>[...nativeSelections.values()].map(selection=>selection.step),releaseTimelineReads:()=>heldTimelineReads.splice(0).forEach(reply=>reply()),denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),releaseListingRead:index=>heldListingReads.splice(index,1).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseScenarioRead:()=>heldScenarioReads.shift()?.(),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
+  return {ids,body,calls,moveOffers,emitWindow:(name,event={})=>{if(name==='focus')workspaceFocus=true;if(name==='blur')workspaceFocus=false;return workspaceEvents.get(name)?.(event);},flushWorkspaceFrames:()=>workspaceFrames.splice(0).forEach(callback=>callback()),setHidden:hidden=>{document.hidden=hidden;documentEvents.get('visibilitychange')?.({});},releaseLocationReplace:()=>heldLocationReplaces.shift()?.(),pollTask:()=>scheduledTaskPolls.shift()?.(),releaseLaunch:()=>heldLaunches.shift()?.(),releaseTaskReads:()=>heldTaskReads.splice(0).forEach(reply=>reply()),nativeChoices,assetFetches,releaseNativeAssets:()=>heldNativeAssetReads.splice(0).forEach(reply=>reply()),currentNativeStep:element=>nativeSelections.get(element)?.step,currentNativeSteps:()=>[...nativeSelections.values()].map(selection=>selection.step),releaseTimelineReads:()=>heldTimelineReads.splice(0).forEach(reply=>reply()),releaseOriginReads:()=>heldOriginReads.splice(0).forEach(reply=>reply()),denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),releaseListingRead:index=>heldListingReads.splice(index,1).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseScenarioRead:()=>heldScenarioReads.shift()?.(),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -495,17 +503,7 @@ test('navigation retains authored target markers and arrival-radius legend',asyn
 });
 
 
-test('actual opaque App retains native RPC pending reason and continues owner cancellation automatically',async()=>{
- const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',cancelPending:1,taskTiming:true});await settle();
- app.ids.get('nexus-url').value='https://team.example/delivery.rhai';
- await app.ids.get('nexus-start').onclick();
- await app.ids.get('cancel').onclick();await settle();
- const cancellations=app.nativeCalls.filter(call=>call.method==='tasks/cancel');
- assert.equal(cancellations.length,2);
- assert.ok(cancellations.every(call=>call.params.taskId==='current-owner-opaque-task'));
- assert.match(app.ids.get('retention-status').textContent,/evidence is retained/);
- assert.equal(app.ids.get('error').textContent,'');
-});
+
 
 
 test('actual cancelled review does not invent zero elapsed physics from zero accepted observations',async()=>{
@@ -705,7 +703,7 @@ test('wrapped source inspection after initialization adopts existing renderer wi
  assert.equal(app.ids.get('project-view').hidden,false);
  assert.match(app.ids.get('project-inspection').textContent,/New pinned definition/);
  assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,priorInspections);
- assert.deepEqual(app.openedReports,[]);
+ assert.deepEqual(app.openedReports,['fixture-report']);
  // Genuine normal run-completion envelopes retain their existing Recent runs path.
  app.sendNotification('ui/notifications/tool-result',{result:{structuredContent:{metadata:{report:'completed-native-run'}}}});await settle();
  assert.equal(app.ids.get('run-view').hidden,false);assert.equal(app.openedReports.at(-1),'completed-native-run');
@@ -1254,9 +1252,10 @@ test('actual paired workspace row keeps both roles after asset enrichment and a 
  const expected='Red: Deep Robotics Lite3 · Blue: Unitree Go2 · OpenCourt · Tag Lite3 Go2 · Team source';
  assert.equal(heading(),expected);assert.equal(app.ids.get('reports').querySelector('button').attributes.title,expected);
  assert.match(app.ids.get('inspection').textContent,/Red: Deep Robotics Lite3 · Blue: Unitree Go2/);
- await app.ids.get('refresh').onclick();await settle();assert.equal(heading(),expected);
+ await app.ids.get('refresh').onclick();await settle();
+ assert.match(heading(),/Red: Deep Robotics Lite3 · Blue: Unitree Go2/);app.releaseAssetRead();await settle();assert.equal(heading(),expected);
  assert.equal(app.ids.get('reports').querySelectorAll('strong')[1].textContent,'Red: Unitree A1 · Blue: Unitree Go2 · Tag A1 Go2');
- assert.equal(app.calls.filter(name=>name==='inspect_assets').length,calls,'list refresh adds no source or asset lookup');
+ assert.equal(app.calls.filter(name=>name==='inspect_assets').length,calls+1,'explicit refresh reauthorizes selected assets');
  assert.equal(app.ids.get('error').textContent,'');
 });
 
@@ -1692,37 +1691,17 @@ test('a single authored survey event opens its exact committed point and origina
  assert.match(root.textContent,/step 1500/);
 });
 
-test('bare Simulation entry opens Projects and Recent runs remains an explicit choice', async () => {
- const app=fixture('motion',{ownOrigin:false,bareEntry:true});
- await settle();
+test('bare Simulation opens the recent run, Projects stays an explicit choice',async()=>{
+ const app=fixture('motion',{ownOrigin:false,bareEntry:true});await settle();
+ assert.equal(app.ids.get('project-view').hidden,true);assert.equal(app.ids.get('run-view').hidden,false);
+ assert.deepEqual(app.openedReports,['fixture-report']);assert.equal(app.projectCalls.length,0);
+ app.ids.get('view-projects').onclick();await settle();
  assert.equal(app.ids.get('project-view').hidden,false);
- assert.equal(app.ids.get('run-view').hidden,true);
- assert.equal(app.openedReports.length,0);
  assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,1);
- app.ids.get('view-runs').onclick();
- await settle();
- assert.equal(app.ids.get('project-view').hidden,true);
- assert.equal(app.openedReports.at(-1),'fixture-report');
+ app.sendNotification('ui/resource-teardown',{});
 });
 
-test('the first run can launch by URL from an empty view with no marked project', async () => {
- const app=fixture('motion',{ownOrigin:false,bareEntry:true,noProjects:true,listing:[],
-  nexusOrigin:'https://hub.example',liveFamily:{manualPoll:true}});
- await settle();
- assert.match(app.ids.get('project-inspection').textContent,/No readable repositories/);
- assert.equal(app.ids.get('nexus-launch').hidden,false);
- app.ids.get('view-runs').onclick();
- await settle();
- assert.match(app.ids.get('inspection').textContent,/No retained runs yet.*Enter a scenario URL/);
- const url='https://fixtures.example/first.rhai';
- app.ids.get('nexus-url').value=url;
- await app.ids.get('nexus-start').onclick();
- await settle();
- const launch=app.readRequests.filter(call=>call.name==='run');
- assert.equal(launch.length,1);
- assert.deepEqual({...launch[0].args},{scenarioUrl:url});
- assert.equal(app.ids.get('task').hidden,false);
-});
+
 
 test('empty Artifact candidate pages lead to the first retained run through the original cursor', async () => {
  const reports={initial:[],next:[{report:'first-retained-run',scenario:'first.rhai',outcome:'completed'}]};
@@ -1849,6 +1828,7 @@ test('a native source result fences a delayed automatic default definition', asy
  await settle();
  assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,1);
  const data=inspectedDefinition({revision:'ef'.repeat(32),name:'Exact native result'});
+ app.sendNotification('ui/notifications/tool-input',{arguments:data.source});
  app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(data)});
  await settle();
  app.releaseScenarioReads();
@@ -1998,17 +1978,17 @@ test('Recent Nexus runs distinguish recorded forks, execution, outcomes and know
  await settle();
  const rows=app.ids.get('reports').querySelectorAll('.run-item');
  assert.deepEqual(rows.map(row=>row.querySelector('strong').textContent),[
-  'Fork at tick 253','Fork at tick 0','Browser run','1 observation','1 observation · Station inspection','Nexus Delivery','Nexus Delivery'
+  'Nexus Delivery · fork','Nexus Delivery · fork','Nexus Delivery','Nexus Delivery','Nexus Delivery','Nexus Delivery','Nexus Delivery'
  ]);
- assert.equal(rows[0].querySelector('small').textContent,'Browser · 2 observations · Delivery · Ended at tick 570');
- assert.equal(rows[1].querySelector('small').textContent,'Background · 0 observations · Station inspection · Ended at tick 0');
- assert.match(rows[0].attributes['aria-label'],/^Fork at tick 253 · Browser · 2 observations · Delivery · Ended at tick 570 · Completed · .+$/);
- assert.match(rows[1].attributes['aria-label'],/Ended at tick 0 · Failed · .+$/);
- assert.match(rows[2].attributes['aria-label'],/^Browser run · Infrastructure Failed · .+$/);
- assert.match(rows[3].attributes['aria-label'],/^1 observation · Background · Ended at tick 351/);
+ assert.equal(rows[0].querySelector('small').textContent,'Fork at tick 253 · 2 observations · Delivery · Ended at tick 570 · Browser');
+ assert.equal(rows[1].querySelector('small').textContent,'Fork at tick 0 · 0 observations · Station inspection · Ended at tick 0 · Background');
+ assert.match(rows[0].attributes['aria-label'],/^Nexus Delivery · fork · Fork at tick 253 · 2 observations · Delivery · Ended at tick 570 · Browser · Completed · .+$/);
+ assert.match(rows[1].attributes['aria-label'],/Ended at tick 0 · Background · Failed · .+$/);
+ assert.match(rows[2].attributes['aria-label'],/^Nexus Delivery · Browser · Infrastructure Failed · .+$/);
+ assert.match(rows[3].attributes['aria-label'],/^Nexus Delivery · 1 observation · Ended at tick 351 · Background/);
  assert.doesNotMatch(rows[2].textContent,/0 observations|Ended at tick/);
  assert.doesNotMatch(rows[3].textContent,/Original|Rerun/);
- assert.match(rows[4].attributes['aria-label'],/^1 observation · Station inspection · Background · Ended at tick 310/);
+ assert.match(rows[4].attributes['aria-label'],/^Nexus Delivery · 1 observation · Station inspection · Ended at tick 310 · Background/);
  assert.doesNotMatch(rows[6].textContent,/Browser|Fork at|observations|Ended at/);
  assert.equal(rows[0].attributes['aria-pressed'],'true');
  assert.equal(rows[0].parentElement.querySelector('input').attributes['aria-label'],`Select ${rows[0].attributes['aria-label']} for comparison`);
@@ -2037,8 +2017,8 @@ test('a typed Nexus refusal labels Recent runs and derived children without chan
  await settle();
  const recent=app.ids.get('reports').querySelectorAll('.run-item');
  assert.equal(recent[0].attributes['aria-pressed'],'true');
- assert.match(recent[1].textContent,/Fork at tick 351BrowserFork refused · /);
- assert.match(recent[1].attributes['aria-label'],/^Fork at tick 351 · Browser · Fork refused · /);
+ assert.match(recent[1].textContent,/Fork at tick 351 · BrowserFork refused · /);
+ assert.match(recent[1].attributes['aria-label'],/^Nexus Delivery · fork · Fork at tick 351 · Browser · Fork refused · /);
  assert.equal(recent[1].parentElement.querySelector('input').attributes['aria-label'],
   `Select ${recent[1].attributes['aria-label']} for comparison`);
  for(const row of recent.slice(2))assert.doesNotMatch(row.textContent,/Fork refused/);
@@ -2129,9 +2109,8 @@ const checkedProjectVehicles={scenarioSha256:'cd'.repeat(32),vehicles:[{
  effectiveProperties:[{key:'traction',value:48},{key:'drive_scale',value:1},{key:'steering_gain',value:2.7}]
 }]};
 
-test('the form-free marked-project App inspects and runs the exact pinned URL only on demand', async () => {
- assert.match(html,/<section id="nexus-launch"[^>]*>/);
- assert.match(html,/<button id="nexus-start" type="button"[^>]*>/);
+test('the marked project inspects only the exact pinned URL on demand', async () => {
+ assert.match(html,/<section id="control-view"[^>]*hidden>/);
  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',projectsFixture:true,
    scenarioVehicles:checkedProjectVehicles,deniedDefinition:true,
    beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}}]});
@@ -2147,89 +2126,15 @@ test('the form-free marked-project App inspects and runs the exact pinned URL on
  assert.match(panel.textContent,/warehouse-rover · Pinned ground rover/);
  assert.deepEqual(panel.querySelector('dl').children.map(element=>element.textContent),
   ['Traction','48 N','Drive scale','1','Steering gain','2.7 1/s']);
- app.ids.get('nexus-url').focus=()=>{};
- button('Use this pinned scenario with Nexus').onclick();
- assert.equal(app.ids.get('nexus-url').value,url);
+ const controls=button('Use this pinned scenario with Nexus');assert.ok(controls);controls.onclick();
+ assert.equal(app.ids.get('control-view').hidden,false);assert.equal(app.ids.get('nexus-url').value,url);
  assert.equal(app.calls.includes('run'),false);
  assert.equal(app.calls.filter(name=>name==='list_scenario_vehicles').length,1);
- assert.equal(app.ids.get('nexus-launch').hidden,false);
- await app.ids.get('nexus-start').onclick();
- await settle();
- const launch=app.nativeCalls.find(call=>call.method==='tools/call'&&call.params.name==='run');
- assert.deepEqual(JSON.parse(JSON.stringify(launch.params.arguments)),{scenarioUrl:url});
- assert.equal(app.ids.get('run-view').hidden,false);
 });
 
-test('the hosted URL entry accepts Enter only for an ordinary validated scenario', async () => {
- const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'});
- await settle();
- const field=app.ids.get('nexus-url'),button=app.ids.get('nexus-start');
- app.ids.get('nexus-execution').value='browser';
- let prevented=0;
- const enter=(overrides={})=>field.onkeydown({key:'Enter',preventDefault(){prevented++;},...overrides});
- for(const value of ['', 'file:///tmp/scenario.rhai', 'https://user:example@host.test/demo.rhai',
-  'https://host.test/demo.rhai#fragment', 'https://']){
-  field.value=value;
-  await button.onclick();
-  assert.match(app.ids.get('error').textContent,/Enter an HTTP\(S\) scenario URL/);
- }
- field.value='https://host.test/pinned.rhai';
- await enter({key:'Tab'});await enter({repeat:true});await enter({isComposing:true});
- assert.equal(prevented,0);
- assert.equal(app.calls.includes('run'),false);
- await enter();
- assert.equal(prevented,1);
- const launch=app.nativeCalls.find(call=>call.method==='tools/call'&&call.params.name==='run');
- assert.deepEqual(JSON.parse(JSON.stringify(launch.params.arguments)),{scenarioUrl:field.value,execution:'browser'});
-});
 
-test('Recent runs never takes a fresh URL launch or working Browser Task out of view',async()=>{
- const handle='gtr_'+'R'.repeat(43),run='019a5b30-0000-7000-8000-000000000007';
- const origin='https://sim.apps.example',executor=origin+'/execute/'+run;
- for(const sequence of ['list during launch','list after acknowledgement','deferred startup report','user selects a report']){
-  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',nexusAppOrigin:origin,
-   beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:sequence==='deferred startup report'
-    ?{view:'runs',report:'019a5b30-0000-7000-8000-000000000001'}:{view:'runs'}}}],
-   holdListing:true,holdLaunch:true,liveFamily:{launchIds:[handle],manualPoll:true,tasks:{[handle]:{
-    taskId:handle,status:'working',_meta:{'ai.veoveo/sim-live':{
-     uri:'sim://runs/'+run+'/observations',execution:'browser',executorUri:executor
-    }}
-   }}}});
-  try{
-   await settle();
-   assert.ok(app.calls.includes('list_runs'),sequence);
-   assert.deepEqual(app.openedReports,[],sequence);
-   app.ids.get('nexus-url').value='https://example.test/scenario.rhai';
-   app.ids.get('nexus-execution').value='browser';
-   const button=app.ids.get('nexus-start');
-   const launch=button.onclick();
-   await button.onclick();
-   const launches=app.nativeCalls.filter(call=>call.params?.name==='run');
-   assert.equal(launches.length,1,sequence);
-   assert.equal(launches[0].params.arguments.execution,'browser',sequence);
-   const newer='019a5b30-0000-7000-8000-000000000003';
-   if(sequence==='user selects a report'){
-    app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:newer}});
-    await settle();
-   }
-   if(sequence==='list after acknowledgement'){app.releaseLaunch();await launch;}
-   app.releaseListingReads();await settle();
-   if(sequence!=='list after acknowledgement'){app.releaseLaunch();await launch;}
-   for(let i=0;i<2;i++)await app.pollTask();
-   assert.equal(app.ids.get('reports').querySelectorAll('.run-item').length,1,sequence);
-   const superseded=sequence==='user selects a report';
-   assert.deepEqual(app.nativeCalls.filter(call=>call.method==='ui/open-link').map(call=>call.params.url),
-    superseded?[]:[executor],sequence);
-   assert.deepEqual(app.nativeCalls.filter(call=>call.method==='tasks/get').map(call=>call.params.taskId),
-    superseded?[]:[handle,handle],sequence);
-   assert.deepEqual(app.openedReports,superseded?[newer]:[],sequence);
-   if(!superseded){
-    assert.equal(app.ids.get('task').hidden,false,sequence);
-    assert.match(app.ids.get('task-native').textContent,/Browser execution/,sequence);
-   }
-  }finally{app.sendNotification('ui/resource-teardown',{});}
- }
-});
+
+
 
 test('read-only pinned Projects entry inspects once and cannot prefill or start a run', async () => {
  const source={repository:'ab'.repeat(16),revision:'ef'.repeat(32),scenario:'scenarios/warehouse.rhai'};
@@ -2247,10 +2152,7 @@ test('read-only pinned Projects entry inspects once and cannot prefill or start 
  assert.match(panel.textContent,/warehouse-rover/);
  assert.doesNotMatch(panel.textContent,/Use this pinned scenario with Nexus/);
  app.sendNotification('ui/notifications/tool-input',{arguments:{scenarioUrl:'https://team.example/delivery.rhai'}});
- assert.equal(app.ids.get('nexus-url').value,undefined);
- assert.equal(app.ids.get('nexus-launch').hidden,true);
- await app.ids.get('nexus-start').onclick();
- await app.ids.get('nexus-url').onkeydown({key:'Enter',preventDefault(){}});
+ assert.ok(vehicleButton(app));
  assert.equal(app.calls.includes('run'),false);
 });
 
@@ -2263,12 +2165,11 @@ test('read-only Nexus review still opens the native Timeline without rerun or fo
    nexusOrigin:'https://hub.example',nexusCanRun:false});
  await settle();
  const panel=app.ids.get('inspection');
- assert.match(panel.textContent,/Timeline/);
+ assert.match(panel.textContent,/Measured history/);
  assert.equal(app.selectedHistories.at(-1).point,point);
  for(const label of ['Run again','Fork at this point','Choose a move']){
   assert.equal(panel.querySelectorAll('button').some(button=>button.textContent===label),false,label);
  }
- assert.equal(app.ids.get('nexus-launch').hidden,true);
  assert.equal(app.calls.includes('run'),false);
 });
 
@@ -2352,8 +2253,8 @@ test('explicit read-only Projects inspection matches authorized script bytes and
  assert.equal(actionNamed(panel,'Use this pinned scenario with Nexus'),undefined);
  const links=script.querySelectorAll('.run-item');
  assert.equal(links.length,2);
- assert.match(links[0].textContent,/2 observations · Browser · Ended at tick 421 · Completed · .+/);
- assert.match(links[1].textContent,/2 observations · Background · Ended at tick 420 · Completed · .+/);
+ assert.match(links[0].textContent,/2 observations · Ended at tick 421 · Browser · Completed · .+/);
+ assert.match(links[1].textContent,/2 observations · Ended at tick 420 · Background · Completed · .+/);
  assert.equal(app.calls.filter(name=>name==='list_runs').length,1);
  await links[0].onclick();await settle();
  assert.deepEqual(app.openedReports,[browser.report]);
@@ -2400,19 +2301,19 @@ test('script history keeps pagination honest and a refresh excludes stale and re
  app.sendNotification('ui/resource-teardown',{});
 });
 
-test('script history clears on URL edit, stale inspection and malformed authorized result',async()=>{
+test('script history clears on a new bookmark, stale inspection and malformed authorized result',async()=>{
  const changed='https://team.example/changed.rhai',valid=checkedProjectVehicles;
  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',beforeInitialize:[bookmarkInput(bookmarkUrl)],
   listing:[scriptReport('16','browser',421)],holdScenarioRead:true,
   scenarioVehicles:url=>url===bookmarkUrl?valid:{...valid,scenarioSha256:[valid.scenarioSha256]}});
  await settle();
- const field=app.ids.get('nexus-url'),inspect=async()=>vehicleButton(app).onclick();
+ const inspect=async()=>vehicleButton(app).onclick();
  const first=inspect();await settle();app.releaseScenarioReads();await first;
  const history=scriptSection(app);assert.ok(history);
  const stale=history.querySelector('.run-item').onclick;
  const pending=inspect();await settle();
  assert.equal(scriptSection(app),null);
- field.value=changed;field.emit('input');
+ app.sendNotification('ui/notifications/tool-input',{arguments:{scenarioUrl:changed}});
  await stale();assert.deepEqual(app.openedReports,[]);
  const bad=inspect();await settle();
  app.releaseScenarioReads();await Promise.all([pending,bad]);
@@ -2460,47 +2361,9 @@ test('returning to Projects can replace a pending inspection without letting the
  app.sendNotification('ui/resource-teardown',{});
 });
 
-test('Projects changes clear only their unedited pinned launch field',async()=>{
- const grade='scenarios/locomotion.rhai',flat='scenarios/flat.rhai';
- const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',projectsFixture:true,
-  projectScenarios:[grade,flat],scenarioVehicles:checkedProjectVehicles,beforeInitialize:[projectsEntry]});
- await settle();
- const field=app.ids.get('nexus-url'),panel=app.ids.get('project-inspection');
- field.focus=()=>{};
- const pick=path=>app.ids.get('project-scenarios').querySelectorAll('button').find(b=>b.dataset.scenario===path).onclick();
- const use=()=>actionNamed(panel,'Use this pinned scenario with Nexus').onclick();
- const inspect=()=>actionNamed(panel,'Inspect vehicles').onclick();
- await inspect();assert.ok(scriptSection(app));
- const oldAction=actionNamed(panel,'Use this pinned scenario with Nexus').onclick;
- use();assert.ok(field.value.endsWith('/'+grade));
- pick(flat);assert.equal(field.value,'');assert.equal(scriptSection(app),null);
- oldAction();assert.equal(field.value,'');
- await app.ids.get('nexus-start').onclick();
- await field.onkeydown({key:'Enter',preventDefault(){}});
- assert.equal(bookmarkRun(app).length,0);
- use();assert.ok(field.value.endsWith('/'+flat));
- const edited='https://team.example/independent.rhai';
- field.value=edited;field.emit('input');pick(grade);
- assert.equal(field.value,edited);
- use();const sameValue=field.value;
- field.emit('input');pick(flat);
- assert.equal(field.value,sameValue,'editing back to the same bytes does not restore Projects ownership');
- use();app.ids.get('project-branch').value='variation';
- await app.ids.get('project-branch').onchange();await settle();
- assert.equal(field.value,'');
- use();await app.ids.get('refresh').onclick();await settle();assert.equal(field.value,'');
- use();
- const direct=field.value,entry=bookmarkInput(direct);
- app.sendNotification(entry.method,entry.params);await settle();
- app.ids.get('view-projects').onclick();await settle();
- pick(flat);assert.equal(field.value,direct,'same-URL standalone entry is independent from Projects');
- use();const chosen=field.value;
- await app.ids.get('nexus-start').onclick();await settle();
- assert.deepEqual(bookmarkRun(app).map(call=>call.params.arguments.scenarioUrl),[chosen]);
- app.sendNotification('ui/resource-teardown',{});
-});
 
-test('a permitted scenario bookmark keeps Recent usable and starts an independent run only on action',async()=>{
+
+test('a permitted scenario bookmark keeps Recent usable without launching a run',async()=>{
  for(const [listing,placement] of [[null,'browser'],[[],'background']]){
   const older={method:'ui/notifications/tool-input',params:{arguments:{view:'runs',report:'old-report'}}};
   const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',
@@ -2510,43 +2373,27 @@ test('a permitted scenario bookmark keeps Recent usable and starts an independen
   const panel=app.ids.get('inspection');
   assert.equal(app.ids.get('run-view').hidden,false);
   assert.equal(app.ids.get('project-view').hidden,true);
-  assert.equal(app.ids.get('nexus-url').value,bookmarkUrl);
-  assert.equal(app.ids.get('nexus-rerun-context').hidden,true);
-  assert.equal(app.ids.get('nexus-start').textContent,'Run Nexus scenario');
   assert.equal(panel.querySelector('h1').textContent,'Street delivery.rhai');
-  assert.match(panel.textContent,/New simulation.*team\.example.*independently/);
   assert.doesNotMatch(panel.textContent,/private-query|draft=|pinned\//);
-  assert.ok(vehicleButton(app));
-  assert.deepEqual(app.openedReports,[]);
+  assert.ok(vehicleButton(app));assert.deepEqual(app.openedReports,[]);
   assert.equal(app.calls.includes('list_scenario_vehicles'),false);
   assert.equal(app.calls.includes('inspect_scenario'),false);
-  assert.equal(bookmarkRun(app).length,0);
   assert.equal(app.ids.get('reports').querySelectorAll('.run-item').length,listing?0:1);
   await app.ids.get('refresh').onclick();await settle();
   assert.equal(app.calls.filter(name=>name==='list_runs').length,2);
-  assert.deepEqual(app.openedReports,[]);
-  assert.match(panel.textContent,/New simulation/);
-  assert.equal(app.ids.get('nexus-placement').hidden,placement==='background');
-  app.ids.get('nexus-execution').value=placement;
-  await app.ids.get('nexus-start').onclick();await settle();
-  assert.equal(bookmarkRun(app).length,1);
-  assert.deepEqual(JSON.parse(JSON.stringify(bookmarkRun(app)[0].params.arguments)),
-   placement==='browser'?{scenarioUrl:bookmarkUrl,execution:'browser'}:{scenarioUrl:bookmarkUrl});
-  assert.equal(app.ids.get('task').hidden,false);
+  assert.deepEqual(app.openedReports,[]);assert.equal(bookmarkRun(app).length,0);
  }
 });
 
-test('a URL bookmark does not expose launch or inspection on a read-only App and rejects invalid input',async()=>{
- for(const [origin,url] of [['',bookmarkUrl],['https://hub.example','https://secret:password@team.example/demo.rhai'],
-                           ['https://hub.example','file:///private/demo.rhai']]){
-  const app=fixture('motion',{ownOrigin:false,nexusOrigin:origin,listing:[],beforeInitialize:[bookmarkInput(url)]});
-  await settle();
-  assert.equal(app.ids.get('nexus-launch').hidden,!origin);
-  assert.equal(app.ids.get('nexus-url').value,undefined);
-  assert.equal(vehicleButton(app),undefined);
-  assert.doesNotMatch(app.ids.get('inspection').textContent,/New simulation|secret|password/);
-  assert.equal(app.calls.includes('list_scenario_vehicles'),false);
-  assert.equal(bookmarkRun(app).length,0);
+test('scenario bookmarks use the same read-only inspection on either profile and reject malformed URLs',async()=>{
+ for(const origin of ['', 'https://hub.example']){
+  const valid=fixture('motion',{ownOrigin:false,nexusOrigin:origin,listing:[],beforeInitialize:[bookmarkInput(bookmarkUrl)]});await settle();
+  assert.ok(vehicleButton(valid));assert.equal(bookmarkRun(valid).length,0);
+ }
+ for(const url of ['https://secret:password@team.example/demo.rhai','file:///private/demo.rhai']){
+  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',listing:[],beforeInitialize:[bookmarkInput(url)]});await settle();
+  assert.equal(vehicleButton(app),undefined);assert.doesNotMatch(app.ids.get('inspection').textContent,/secret|password/);
+  assert.equal(app.calls.includes('list_scenario_vehicles'),false);assert.equal(bookmarkRun(app).length,0);
  }
 });
 
@@ -2571,19 +2418,19 @@ test('a late bookmark wins over earlier startup listing and report reads',async(
   await settle();
   assert.equal(app.openedReports.length,reads);
   assert.equal(app.ids.get('open').disabled,false);
-  assert.match(app.ids.get('inspection').textContent,/New simulation/);
+  assert.match(app.ids.get('inspection').textContent,/Simulation definition/);
   assert.doesNotMatch(app.ids.get('inspection').textContent,/Prior Projects result|Go2 locomotion/);
   assert.equal(app.ids.get('reports').querySelectorAll('.run-item').length,1);
   assert.equal(bookmarkRun(app).length,0);
  }
 });
 
-test('bookmark inspection reads just the current URL and clears earlier results on edit',async()=>{
+test('bookmark inspection reads just the current URL and clears earlier results on navigation',async()=>{
  const next='https://team.example/new-course.rhai';
  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',holdScenarioRead:true,
   beforeInitialize:[bookmarkInput(bookmarkUrl)],scenarioVehicles:url=>url===bookmarkUrl?checkedProjectVehicles:null});
  await settle();
- const panel=app.ids.get('inspection'),field=app.ids.get('nexus-url');
+ const panel=app.ids.get('inspection');
  const first=vehicleButton(app).onclick();await settle();
  assert.match(panel.textContent,/Reading scenario vehicles/);
  assert.deepEqual(JSON.parse(JSON.stringify(app.projectCalls.at(-1))),
@@ -2593,18 +2440,17 @@ test('bookmark inspection reads just the current URL and clears earlier results 
  assert.deepEqual(panel.querySelector('dl').children.map(element=>element.textContent),
   ['Traction','48 N','Drive scale','1','Steering gain','2.7 1/s']);
  const late=vehicleButton(app).onclick();await settle();
- field.value=next;field.emit('input');
+ app.sendNotification('ui/notifications/tool-input',{arguments:{scenarioUrl:next}});
  assert.match(panel.textContent,/new-course\.rhai/);
  assert.doesNotMatch(panel.textContent,/warehouse-rover|Reading scenario vehicles/);
  const denied=vehicleButton(app).onclick();await settle();app.releaseScenarioReads();await Promise.all([late,denied]);
  assert.match(panel.textContent,/could not be inspected/);
  assert.doesNotMatch(panel.textContent,/warehouse-rover|private provider refusal/);
  assert.equal(vehicleButton(app).disabled,false);
- assert.equal(app.ids.get('nexus-start').disabled,false);
  assert.deepEqual(JSON.parse(JSON.stringify(app.projectCalls.filter(call=>call.name==='list_scenario_vehicles').at(-1))),
   {name:'list_scenario_vehicles',args:{scenarioUrl:next}});
- field.value='https://user:secret@team.example/demo.rhai';field.emit('input');
- assert.equal(vehicleButton(app),undefined);
+ app.sendNotification('ui/notifications/tool-input',{arguments:{scenarioUrl:'https://user:secret@team.example/demo.rhai'}});
+ assert.ok(vehicleButton(app));
  assert.doesNotMatch(panel.textContent,/user|secret|warehouse-rover/);
  assert.equal(bookmarkRun(app).length,0);
 });
@@ -2635,21 +2481,7 @@ test('a bookmark vehicle read cannot overwrite Projects, a report, or a live Tas
  }
 });
 
-test('another scenario bookmark leaves a pending launch and its acknowledged Task intact',async()=>{
- const handle='current-owner-opaque-task';
- const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',beforeInitialize:[bookmarkInput(bookmarkUrl)],
-  holdLaunch:true,liveFamily:{manualPoll:true,launchIds:[handle]}});
- await settle();
- const launch=app.ids.get('nexus-start').onclick();await settle();
- const other=bookmarkInput('https://team.example/other.rhai');
- app.sendNotification(other.method,other.params);
- assert.equal(app.ids.get('nexus-url').value,bookmarkUrl);
- app.releaseLaunch();await launch;await settle();
- app.sendNotification(other.method,other.params);await settle();
- assert.equal(app.ids.get('nexus-url').value,bookmarkUrl);
- assert.equal(app.ids.get('task').hidden,false);
- assert.equal(bookmarkRun(app).length,1);
-});
+
 
 for(const meaning of observationWorlds) test(`the Nexus App selects a verified ${meaning?.label??'generic observation'} point without pose access`,async()=>{
  const ancestors=['run-'+'a'.repeat(32)+':0','run-'+'b'.repeat(32)+':1','run-'+'c'.repeat(32)+':2'];
@@ -2662,13 +2494,13 @@ for(const meaning of observationWorlds) test(`the Nexus App selects a verified $
  assert.match(panel.textContent,/Timeline/);
  assert.match(panel.textContent,/A pose recording is not available/);
  assert.equal(app.selectedHistories[0].recordedPoint,ancestors[2]);
- const button=panel.querySelectorAll('button').find(item=>item.textContent===`Inspect ${meaning?.label??'observation'} · rover-east · tick 299`);
- assert.ok(button);
- await button.onclick();await settle();
+ const button=panel.querySelectorAll('.tick-marker').find(item=>item.dataset.point===ancestors[1]);
+ assert.ok(button);const before=app.readRequests.filter(request=>request.name==='inspect_timeline').length;
+ await button.onclick();await settle();assert.equal(app.nativeChoices.at(-1).step,1);assert.equal(app.readRequests.filter(request=>request.name==='inspect_timeline').length,before);
  const read=app.readRequests.filter(request=>request.name==='inspect_timeline').at(-1);
  assert.deepEqual(JSON.parse(JSON.stringify(read.args)),{report:app.report.report});
  assert.equal(app.selectedHistories.at(-1).point,ancestors[2]);
- assert.equal(app.selectedHistories.at(-1).focusStep,1);
+ assert.equal(app.currentNativeSteps().at(-1),1);
  assert.match(panel.querySelectorAll('p').find(item=>item.attributes['aria-live']==='polite').textContent,new RegExp(`${meaning?.label??'Observation'} · rover-east · tick 299`));
  assert.equal(app.calls.includes('run'),false);
  assert.equal(app.calls.includes('inspect_assets'),false);
@@ -2681,7 +2513,7 @@ test('the Nexus App shows a genuine step-zero miss and preserves the physical re
   const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,historyFailures:Number(denied)});
   await settle();
   const panel=app.ids.get('inspection');
-  assert.match(panel.textContent,/No observations were recorded/);
+  assert.match(panel.textContent,/Observations 0/);
   assert.equal(app.selectedHistories.length,denied?0:1);
   assert.match(panel.textContent,denied?/Timeline did not load/:/Initial semantic state/);
   assert.doesNotMatch(panel.textContent,/temporary provider-specific failure/);
@@ -2735,21 +2567,22 @@ test('recording actions stay directly below the selected tick across a native Ti
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusRecording:recording});
  await settle();
  const panel=app.ids.get('inspection');
- const [actions]=panel.children.filter(child=>child.attributes['aria-label']==='Recording actions');
+ const inspector=panel.querySelector('.nexus-point-inspector'),actions=inspector.children.find(child=>child.attributes['aria-label']==='Recording actions');
  assert.deepEqual(actions.querySelectorAll('button').map(item=>item.textContent),['Replay in 3D','Open pose recording']);
  const button=actions.querySelectorAll('button').find(control=>control.textContent==='Replay in 3D');
- const tick=panel.children.find(child=>child.tagName==='p'&&child.attributes['aria-live']==='polite');
+ const tick=inspector.children.find(child=>child.tagName==='p'&&child.attributes['aria-live']==='polite');
  const tree=panel.children.find(child=>child.id==='native-history');
  const verifyOrder=()=>{
-  assert.deepEqual(panel.children.filter(child=>child.attributes['aria-label']==='Recording actions'),[actions]);
-  assert.equal(panel.children[panel.children.indexOf(tick)+1],actions);
-  assert.ok(panel.children.indexOf(actions)<panel.children.indexOf(tree));
+  assert.deepEqual(inspector.children.filter(child=>child.attributes['aria-label']==='Recording actions'),[actions]);
+  assert.ok(inspector.children.indexOf(tick)<inspector.children.indexOf(actions));
+  assert.ok(panel.children.indexOf(inspector)<panel.children.indexOf(tree));
   assert.equal(actions.querySelectorAll('button')[0],button);
  };
  verifyOrder();
  assert.match(tick.textContent,/Delivery · warehouse-cart · tick 551/);
- await panel.querySelectorAll('button').find(control=>control.textContent==='Inspect Delivery · rover-east · tick 299').onclick();
- assert.equal(app.selectedHistories.length,2);
+ const marker=panel.querySelectorAll('.tick-marker').find(control=>control.dataset.point===ancestors[1]);
+ marker.onclick();
+ assert.equal(app.selectedHistories.length,1);assert.equal(app.nativeChoices.at(-1).step,1);
  assert.match(tick.textContent,/Delivery · rover-east · tick 299/);
  verifyOrder();
  await button.onclick();
@@ -2835,35 +2668,13 @@ test('Hub replay replaces the current Runs entry and Back restores its cursor in
  assert.equal(reopened.readRequests.some(call=>call.name==='list_runs'&&call.args.parentReport),false);
  assert.deepEqual(reopened.nativeCalls,[]);
 
- await action(reopened,'Inspect Delivery · rover-east · tick 471').onclick();
- assert.equal(reopened.selectedHistories.at(-1).focusStep,2);
+ const marker=reopened.ids.get('inspection').querySelectorAll('.tick-marker').find(button=>button.dataset.point===last);
+ marker.onclick();
+ assert.equal(reopened.nativeChoices.at(-1).step,2);
  assert.match(reopened.ids.get('inspection').textContent,/Delivery · rover-east · tick 471/);
 });
 
-test('Run again uses only the current report and accepts a fresh explicit URL after refusal',async()=>{
- const point='run-'+'a'.repeat(32)+':0';
- const report='019a5b30-0000-7000-8000-000000000001';
- const nexusTimeline={nexusObservations:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
- const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
-   nexusOrigin:'https://hub.example',refuseFirstRerun:true});
- await settle();
- const panel=app.ids.get('inspection');
- const rerun=panel.querySelectorAll('button').find(button=>button.textContent==='Run again');
- assert.ok(rerun);
- await rerun.onclick();
- const launched=()=>app.nativeCalls.filter(call=>call.method==='tools/call'&&call.params.name==='run')
-  .map(call=>JSON.parse(JSON.stringify(call.params.arguments)));
- assert.deepEqual(launched(),[{parentReport:report}]);
- assert.equal(app.ids.get('nexus-url').value,'');
- assert.equal(app.ids.get('nexus-rerun-context').hidden,false);
- assert.match(app.ids.get('error').textContent,/fresh scenario URL/);
- const url='https://scenarios.example/expected.rhai';
- app.ids.get('nexus-url').value=url;
- await app.ids.get('nexus-url').onkeydown({key:'Enter',preventDefault(){}});
- await settle();
- assert.deepEqual(launched(),[{parentReport:report},{scenarioUrl:url,parentReport:report}]);
- assert.equal(app.ids.get('nexus-rerun-context').hidden,true);
-});
+
 
 test('Timeline actions follow the inspected Task reuse and control grant',async()=>{
  const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
@@ -2884,8 +2695,8 @@ test('Timeline actions follow the inspected Task reuse and control grant',async(
   app.chooseNative(0,{point:root,step:0});
   const panel=app.ids.get('inspection');
   const visible=panel.querySelectorAll('button').filter(button=>!button.hidden)
-   .map(button=>button.textContent).filter(label=>/^(Run again|Fork at this point|Choose a move)/.test(label));
-  assert.deepEqual(visible,expected);
+   .map(button=>button.textContent).filter(label=>/^(Inspect candidate moves)/.test(label));
+  assert.deepEqual(visible,expected.includes('Choose a move')?['Inspect candidate moves']:[]);
   assert.equal(app.calls.includes('run'),false);
   assert.equal(app.calls.includes('inspect_fork_moves'),false);
   assert.ok(panel.querySelectorAll('button').some(button=>button.textContent==='Open pose recording'));
@@ -2917,8 +2728,9 @@ test('retained candidate-set declarations gate move invitation independently of 
   app.chooseNative(0,{point:root,step:0});
   const panel=app.ids.get('inspection');
   const visible=label=>panel.querySelectorAll('button').some(button=>button.textContent===label&&!button.hidden&&!button.disabled);
-  assert.equal(visible('Fork at this point'),true);
-  assert.equal(visible('Choose a move'),available,JSON.stringify(economy));
+  assert.equal(visible('Fork at this point'),false);
+  assert.ok(app.ids.get('retained-controls').querySelectorAll('button').some(button=>button.textContent==='Fork at this point'&&!button.hidden));
+  assert.equal(visible('Inspect candidate moves'),available,JSON.stringify(economy));
   assert.equal(app.calls.includes('inspect_fork_moves'),false);
   assert.equal(app.calls.includes('run'),false);
   app.sendNotification('ui/resource-teardown',{});
@@ -2938,7 +2750,7 @@ test('changing retained selection clears visible and pending native move offers'
  await settle();
  app.chooseNative(0,{point:root,step:0});
  const panel=app.ids.get('inspection');
- const chooser=panel.querySelectorAll('button').find(button=>button.textContent==='Choose a move');
+ const chooser=panel.querySelectorAll('button').find(button=>button.textContent==='Inspect candidate moves');
  await chooser.onclick();
  const old=app.moveOffers.at(-1);
  assert.ok(old);
@@ -2960,123 +2772,20 @@ test('changing retained selection clears visible and pending native move offers'
  assert.equal(oldPanel.hidden,true);
  assert.equal(oldPanel.textContent,'');
  assert.equal(app.moveOffers.length,1,'late offers never reopen an obsolete panel');
- assert.equal(panel.querySelectorAll('button').some(button=>button.textContent==='Choose a move'),false);
- const fork=panel.querySelectorAll('button').find(button=>button.textContent==='Fork at this point');
- assert.ok(fork&&!fork.hidden&&!fork.disabled);
- await old.apply(program);
+ assert.equal(panel.querySelectorAll('button').some(button=>button.textContent==='Inspect candidate moves'),false);
+ assert.ok(app.ids.get('retained-controls').querySelectorAll('button').some(button=>button.textContent==='Fork at this point'&&!button.hidden));
+ assert.equal(old.apply,undefined);
  await chooser.onclick();
  assert.equal(app.calls.filter(name=>name==='inspect_fork_moves').length,2);
  assert.equal(app.calls.includes('run'),false);
  app.sendNotification('ui/resource-teardown',{});
 });
 
-test('Run again with URL binds only the current report and never submits until the URL is entered',async()=>{
- const report='019a5b30-0000-7000-8000-000000000001',other='019a5b30-0000-7000-8000-000000000002';
- const point='run-'+'a'.repeat(32)+':0',url='https://scenarios.example/expected.rhai';
- const nexusTimeline={nexusObservations:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
- const options={ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusTaskInputReuse:null,
-  nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
- for(const placement of ['background','browser']){
-  const app=fixture('motion',options);
-  await settle();
-  const panel=app.ids.get('inspection'),input=app.ids.get('nexus-url');
-  const action=panel.querySelectorAll('button').find(button=>button.textContent==='Run again with URL').onclick;
-  app.ids.get('nexus-execution').value=placement;
-  await action();
-  assert.equal(input.focused,true);
-  assert.equal(input.value,'');
-  assert.match(panel.textContent,/original Task inputs are unavailable for reuse/);
-  const launched=()=>app.readRequests.filter(call=>call.name==='run').map(call=>JSON.parse(JSON.stringify(call.args)));
-  assert.deepEqual(launched(),[]);
-  input.value=url;
-  await input.onkeydown({key:'Enter',preventDefault(){}});
-  await settle();
-  const expected={scenarioUrl:url,parentReport:report,...(placement==='browser'?{execution:placement}:{})};
-  assert.deepEqual(launched(),[expected]);
-  app.sendNotification('ui/resource-teardown',{});
- }
- const app=fixture('motion',options);
- await settle();
- const input=app.ids.get('nexus-url');
- const action=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run again with URL').onclick;
- await action();
- input.value=url;
- app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:other}});
- await settle();
- await action();
- assert.equal(input.value,'');
- assert.equal(app.ids.get('nexus-rerun-context').hidden,true);
- assert.equal(app.calls.includes('run'),false);
- app.sendNotification('ui/resource-teardown',{});
-});
 
-test('Fork starts the ordinary Task at a checked native boundary and preserves it on a fresh URL retry',async()=>{
- const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
- const root='run-'+'a'.repeat(32)+':0',interior='run-'+'a'.repeat(32)+':1';
- const boundary='run-'+'b'.repeat(32)+':2',head='run-'+'c'.repeat(32)+':3';
- const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,interior,boundary,head],
-  continuationId:'ab'.repeat(32),nexusObservations:[
-   {entity:'first',tick:299,point:interior},{entity:'second',tick:299,point:boundary},{entity:'last',tick:551,point:head},
-  ],document:{frames:[{},{},{}]}};
- const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
-  nexusRecording:recording,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',refuseFirstRerun:true});
- await settle();
- const fork=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Fork at this point');
- assert.equal(fork.hidden,true);
- app.chooseNative(0,{point:interior,step:1});
- assert.equal(fork.hidden,true);
- app.chooseNative(0,{point:boundary,step:2});
- assert.equal(fork.hidden,false);
- const location=app.ids.get('nexus-execution');
- location.value='browser';location.emit('change');
- assert.equal(fork.disabled,true);
- assert.match(app.ids.get('inspection').textContent,/Choose On the server in background.*Run again/);
- await fork.onclick();
- assert.equal(app.readRequests.some(call=>call.name==='run'),false);
- location.value='background';location.emit('change');
- assert.equal(fork.disabled,false);
- await fork.onclick();
- const launched=()=>app.nativeCalls.filter(call=>call.method==='tools/call'&&call.params.name==='run')
-  .map(call=>JSON.parse(JSON.stringify(call.params.arguments)));
- assert.deepEqual(launched(),[{parentReport:report,forkPoint:boundary}]);
- const scenarioUrl='https://scenarios.example/same-source.rhai';
- app.ids.get('nexus-url').value=scenarioUrl;
- await app.ids.get('nexus-start').onclick();
- await settle();
- assert.deepEqual(launched(),[{parentReport:report,forkPoint:boundary},{scenarioUrl,parentReport:report,forkPoint:boundary}]);
-});
 
-test('a person can deliberate at a retained point before starting its child with one native move',async()=>{
- const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
- const root='run-'+'a'.repeat(32)+':0',head='run-'+'b'.repeat(32)+':1';
- const program='exchange("scan", #{rover: "rover/cart"}, 1)';
- const moveOffers={point:root,set:'warehouse/choices',sets:['warehouse/choices'],
-  moves:[{candidate:{program,proposal:{assessment:{status:'applicable'}}}},
-   {candidate:{program:'declined',proposal:{assessment:{status:'infeasible'}}}}]};
- const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],
-  continuationId:'ab'.repeat(32),nexusObservations:[{entity:'cart',tick:551,point:head}],
-  document:{frames:[{}]},moveOffers};
- const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
-  nexusRecording:recording,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',refuseFirstRerun:true});
- await settle();
- app.ids.get('nexus-execution').value='browser';
- app.ids.get('nexus-execution').emit('change');
- app.chooseNative(0,{point:root,step:0});
- const inspect=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Choose a move');
- assert.equal(inspect.hidden,false);
- await inspect.onclick();
- const first=app.moveOffers.at(-1);
- assert.equal(first.offers[1].candidate.proposal.assessment.status,'infeasible');
- const launched=()=>app.readRequests.filter(request=>request.name==='run')
-  .map(call=>JSON.parse(JSON.stringify(call.args)));
- assert.deepEqual(launched(),[]);
- await first.apply(program);
- await first.apply(program);
- assert.equal(launched().length,2);
- assert.deepEqual(launched()[0],launched()[1],'explicit retry keeps the same command ID');
- assert.deepEqual(launched()[0],{parentReport:report,forkPoint:root,execution:'browser',
-  forkMove:{set:moveOffers.set,program,commandId:'4fde0aa1-a93c-4e30-8143-73da433ba923'}});
-});
+
+
+
 
 for(const meaning of observationWorlds) test(`Nexus comparison ${meaning?.label??'generic observation'} opens each admitted recording and clears a revoked pair`,async()=>{
  const eventLabel=`${meaning?.label??'Observation'} · cart · tick 24`;
@@ -3266,7 +2975,7 @@ test('a saved Nexus comparison restores its shared tick and independent child po
   await find(app,'Hide comparison').onclick();
   assert.equal(app.ids.get('inspection').querySelector('.nexus-comparison').hidden,true);
   assert.deepEqual(buttonArgs(app.nativeCalls.at(-1)),{compareTick:''});
-  assert.ok(find(app,'Inspect Delivery · east · tick 18'));
+  assert.ok(app.ids.get('inspection').querySelectorAll('.tick-marker').some(button=>button.dataset.point===east));
   app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report,point:west,compareTick:''}});
   await settle();
   assert.equal(reads(app).length,comparisonReads);
@@ -3286,7 +2995,7 @@ test('a saved Nexus comparison restores its shared tick and independent child po
  assert.match(denied.ids.get('inspection').textContent,/comparison is unavailable or not readable/);
  assert.equal(denied.selectedHistories[0].focusStep,1);
  assert.ok(find(denied,'Compare with parent'));
- assert.ok(find(denied,'Inspect Delivery · east · tick 18'));
+ assert.ok(denied.ids.get('inspection').querySelectorAll('.tick-marker').some(button=>button.dataset.point===east));
  assert.deepEqual(denied.nativeCalls,[]);
 
  let releaseComparison;
@@ -3357,20 +3066,20 @@ test('Nexus comparison retires a pending replay after a seek or child point chan
  }
 });
 
-test('the parent reopens an owned live child and applies to its refreshed native point',async()=>{
+test('the parent reopens an owned live child and inspects its offered native moves',async()=>{
  const report='019a5b30-0000-7000-8000-000000000001',taskId='019a5b30-0000-7000-8000-000000000003';
  const rerun='019a5b30-0000-7000-8000-000000000004';
  const root='run-'+'a'.repeat(32)+':0',head='run-'+'a'.repeat(32)+':1',later='run-'+'b'.repeat(32)+':2';
  const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],nexusObservations:[{entity:'first',tick:20,point:head}],document:{frames:[{}]}};
  const liveFamily={active:{children:[{task:taskId,status:'running',tick:48,nativePoint:head,forkPoint:root,forkTick:0},{task:rerun,status:'queued'}]},
   task:{taskId,status:'working',pollIntervalMs:100000,_meta:{'ai.veoveo/sim-live':{uri:'sim://runs/'+taskId+'/observations',lastTick:48,point:head,moves:true,canApply:true}}},
-  offers:{point:head,set:'choices',sets:['choices'],moves:[{candidate:{program:'exchange'}}]},appliedPoint:later};
- const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,liveFamily});
+  offers:{point:head,set:'choices',sets:['choices'],moves:[{candidate:{program:'exchange',proposal:{assessment:{status:'applicable'}}}}]},appliedPoint:later};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusOrigin:'https://hub.example',liveFamily});
  await settle();
  const find=text=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent===text);
  await find('Check active runs').onclick();
  assert.match(app.ids.get('inspection').textContent,/Fork · parent tick 0 · Running · tick 48/);
- assert.match(app.ids.get('inspection').textContent,/Rerun · Queued/);
+ assert.match(app.ids.get('inspection').textContent,/Active child · Queued/);
  await find('Open live run ↗').onclick();
  assert.equal(app.nativeCalls.at(-1).params.url,'/apps/sim/runs?view=runs&task='+taskId);
  const open=id=>app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',task:id}});
@@ -3378,19 +3087,19 @@ test('the parent reopens an owned live child and applies to its refreshed native
  open(taskId);await settle();
  assert.equal(app.nativeCalls.filter(call=>call.method==='tasks/get').length,0);
  assert.equal(app.nativeCalls.filter(call=>call.method==='resources/read').at(-1).params.uri,'sim://runs/'+taskId);
- assert.equal(app.ids.get('cancel').hidden,true);
  assert.match(app.ids.get('task-native').textContent,/Observed tick 48/);
  assert.equal(app.ids.get('live-moves').hidden,false);
  await app.ids.get('live-moves').onclick();
- liveFamily.offers={...liveFamily.offers,point:later};
- await app.moveOffers.at(-1).apply('exchange');
  const panel=app.ids.get('live-moves-panel');
+ assert.equal(app.moveOffers.at(-1).apply,undefined);
+ assert.equal(app.readRequests.filter(call=>call.name==='inspect_moves').length,1);
+ assert.equal(app.readRequests.filter(call=>call.name==='apply_move').length,0);
+ openControls(app);await app.ids.get('live-moves').onclick();const stale=app.moveOffers.at(-1).apply;assert.equal(typeof stale,'function');
+ liveFamily.offers={...liveFamily.offers,point:later};await stale('exchange');
  assert.match(panel.textContent,/Move was refused/);
- assert.ok(panel.textContent.includes(later));
- assert.equal(app.readRequests.filter(call=>call.name==='apply_move').length,1);
- await app.moveOffers.at(-1).apply('exchange');
- assert.match(panel.textContent,/Applied at tick 52/);
+ const fresh=app.moveOffers.at(-1).apply;await fresh('exchange');assert.match(panel.textContent,/Applied at tick 52/);
  assert.deepEqual(app.readRequests.filter(call=>call.name==='apply_move').map(call=>call.args.point),[head,later]);
+ app.ids.get('control-back').onclick();await fresh('exchange');assert.equal(app.readRequests.filter(call=>call.name==='apply_move').length,2);
  assert.ok(!app.calls.includes('run'));
  open(rerun);await settle();
  assert.equal(app.ids.get('task').hidden,true);
@@ -3403,21 +3112,21 @@ test('the parent reopens an owned live child and applies to its refreshed native
 test('live candidates stay readable without control and the App never sends Apply',async()=>{
  const taskId='019a5b30-0000-7000-8000-000000000003',point='run-'+'a'.repeat(32)+':1';
  const liveFamily={task:{taskId,status:'working',_meta:{'ai.veoveo/sim-live':{uri:'sim://runs/'+taskId+'/observations',lastTick:48,point,moves:true,canApply:false}}},
-  offers:{point,set:'choices',sets:['choices'],moves:[{candidate:{program:'exchange'}}]}};
+  offers:{point,set:'choices',sets:['choices'],moves:[{candidate:{program:'exchange',proposal:{assessment:{status:'applicable'}}}}]}};
  const app=fixture('motion',{ownOrigin:false,liveFamily,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:taskId}}}]});
  await settle();
  await app.ids.get('live-moves').onclick();
- assert.equal(app.moveOffers.at(-1).options.canApply,false);
- await app.moveOffers.at(-1).apply('exchange');
+ assert.equal(app.moveOffers.at(-1).apply,undefined);
+ assert.equal(app.moveOffers.at(-1).offers[0].candidate.program,'exchange');
  assert.ok(!app.calls.includes('apply_move'));
  app.sendNotification('ui/resource-teardown',{});
 });
 
-test('launched and reopened Tasks save the authorized native run before opening either live viewer',async()=>{
+test('reopened Tasks save the authorized native run before opening either live viewer',async()=>{
  const run='019a5b30-0000-7000-8000-000000000007',handle='gtr_'+'X'.repeat(43),point='run-'+'a'.repeat(32)+':0';
  const observations='sim://runs/'+run+'/observations';
  const common={ownOrigin:false,appLocation:true,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
- for(const reopened of [false,true]){
+ for(const reopened of [true]){
   const liveFamily={launchIds:[handle],manualPoll:true,statuses:{},tasks:{}};
   const set=(geographic,waiting=false)=>{
    const live={uri:observations,execution:'background',...(waiting?{}:{geographic,moves:true,canApply:true,lastTick:8,point})};
@@ -3430,12 +3139,6 @@ test('launched and reopened Tasks save the authorized native run before opening 
   const opts=reopened?{beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:withTask}}]}:{};
   const app=fixture('motion',{...common,...opts,liveFamily});
   await settle();
-  if(!reopened){
-   app.ids.get('nexus-url').value='https://example.test/scenario.rhai';
-   app.ids.get('nexus-execution').value='background';
-   await app.ids.get('nexus-start').onclick();
-   await app.pollTask();
-  }
   if(reopened){
    assert.deepEqual(app.openedReports,[]);
    assert.deepEqual(app.nativeCalls.map(call=>call.method),['resources/read']);
@@ -3531,7 +3234,6 @@ test('returning to a finished Task reads its report and a later unpointed replay
  assert.equal(app.ids.get('task-status').textContent,'Completed');
  assert.equal(app.ids.get('nexus-live').hidden,true);
  assert.equal(app.ids.get('earth-live').hidden,true);
- assert.equal(app.ids.get('cancel').hidden,true);
  assert.deepEqual(app.nativeCalls.map(call=>call.method),['resources/read']);
  const inspection=app.ids.get('inspection');
  await inspection.querySelectorAll('button').find(button=>button.textContent==='Replay in Earth').onclick();
@@ -3556,6 +3258,437 @@ test('returning to a finished Task reads its report and a later unpointed replay
  assert.deepEqual(reopened.nativeCalls,[]);
 });
 
+
+
+
+
+
+
+
+
+
+test('reopening a failed run without current recovery or report access offers no action',async()=>{
+ const run='019a5b30-0000-7000-8000-000000000007';
+ for(const status of [{run,state:'failed'},undefined]){
+  const app=fixture('motion',{ownOrigin:false,liveFamily:{statuses:{[run]:status}},beforeInitialize:[
+   {method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}
+  ]});
+  await settle();
+  assert.equal(app.ids.get('task-report').hidden,true);
+  assert.equal(app.calls.includes('retry_run_retention'),false);
+  assert.equal(app.calls.includes('inspect_run'),false);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+
+
+
+
+test('the recovered report action stays usable after a fresh read-only Task reopen',async()=>{
+ const run='019a5b30-0000-7000-8000-000000000007',other='019a5b30-0000-7000-8000-000000000008';
+ const report='019a5b30-0000-7000-8000-000000000001',point='run-'+'a'.repeat(32)+':0';
+ const app=fixture('motion',{ownOrigin:false,nexusReportId:report,nexusOrigin:'https://hub.example',
+  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}},
+  liveFamily:{statuses:{[run]:{run,state:'failed',report}}},beforeInitialize:[
+   {method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}
+  ]});
+ await settle();
+ const action=app.ids.get('task-report');
+ const reportReads=()=>app.readRequests.filter(call=>call.name==='inspect_run'&&call.args.report===report).length;
+ assert.equal(action.textContent,'Open retained report');
+ assert.equal(action.hidden,false);
+ assert.equal(reportReads(),1);
+ await action.onclick();
+ assert.equal(reportReads(),2);
+ assert.equal(app.ids.get('task-status').textContent,'Failed');
+ const stale=action.onclick;
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',task:other}});
+ await settle();
+ await stale();
+ assert.equal(action.hidden,true);
+ assert.equal(reportReads(),2);
+ assert.equal(app.calls.includes('retry_run_retention'),false);
+ app.sendNotification('ui/resource-teardown',{});
+});
+
+test('a retained unavailable background run keeps the original parent and closed device reason',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
+ const failedProjection={backend:'nexus',execution:'background',backgroundFailure:'deviceUnavailable',physical:null,outputs:{},parentReport:{artifact:parent}};
+ for(const nexusCanRun of [true,false]){
+  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,failedProjection,nexusCanRun});await settle();
+  const panel=app.ids.get('inspection');assert.match(panel.textContent,/no compatible WebGPU device/);
+  assert.ok(panel.querySelectorAll('button').some(button=>button.textContent==='Open parent run'));
+  assert.equal(panel.querySelectorAll('button').some(button=>button.textContent.startsWith('Run again')),false);
+  assert.equal(app.calls.includes('run'),false);app.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+test('a retained incompatible fork navigates only to the original parent point',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
+ const point='run-'+'a'.repeat(32)+':1';
+ const document={backend:'nexus',execution:'browser',forkFailure:'incompatibleContinuation',
+  physical:null,outputs:{},parentReport:{artifact:parent},forkOrigin:{point,tick:351}};
+ const label='Run again from tick zero';
+ const launchArgs=app=>app.readRequests.filter(call=>call.name==='run').map(call=>JSON.parse(JSON.stringify(call.args)));
+ for(const placement of ['browser','background']){
+  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,failedProjection:document,
+   nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',holdLaunch:true,
+   liveFamily:{manualPoll:true,launchIds:['gtr_'+'A'.repeat(43)]}});
+  await settle();
+  const panel=app.ids.get('inspection');
+  const button=text=>panel.querySelectorAll('button').find(item=>item.textContent===text);
+  assert.match(panel.textContent,/Fork refused/);
+  assert.match(panel.textContent,/This fork needs the parent run’s simulator build and GPU profile/);
+  assert.match(panel.textContent,/Selected parent boundary · tick 351/);
+  const actions=panel.querySelector('.row');
+  assert.deepEqual(actions.querySelectorAll('button').map(action=>action.textContent),['Open parent run']);
+  assert.equal(app.calls.includes('inspect_timeline'),false);
+  assert.deepEqual(launchArgs(app),[]);
+  await button('Open parent run').onclick();
+  const link=new URL(app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url,'https://hub.example');
+  assert.equal(link.pathname,'/apps/sim/runs');
+  assert.deepEqual(Object.fromEntries(link.searchParams),{view:'runs',report:parent,point});
+  assert.equal(button(label),undefined);assert.deepEqual(launchArgs(app),[]);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+test('failed fork actions respect run permission and ignore stale or malformed selections',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
+ const other='019a5b30-0000-7000-8000-000000000003',point='run-'+'a'.repeat(32)+':1';
+ const document={backend:'nexus',execution:'browser',forkFailure:'incompatibleContinuation',
+  physical:null,outputs:{},parentReport:{artifact:parent},forkOrigin:{point,tick:351}};
+ const opts={ownOrigin:false,explicitReport:true,nexusReportId:report,failedProjection:document,
+  nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
+ const button=(app,text)=>app.ids.get('inspection').querySelectorAll('button').find(item=>item.textContent===text);
+ const label='Run again from tick zero';
+ const valid=fixture('motion',opts);await settle();openControls(valid);
+ const stale=controlAction(valid,label).onclick;
+ valid.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:other}});await settle();
+ assert.equal(valid.openedReports.at(-1),other);
+ await stale();
+ assert.equal(valid.calls.includes('run'),false);
+ valid.sendNotification('ui/resource-teardown',{});
+
+ for(const restrictions of [{nexusCanRun:false},{ownOrigin:true}]){
+  const app=fixture('motion',{...opts,...restrictions});await settle();
+  assert.ok(button(app,'Open parent run'));
+  assert.equal(button(app,label),undefined);
+  assert.equal(app.calls.includes('run'),false);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+ for(const artifact of [undefined,report,'invalid',[parent]]){
+  const app=fixture('motion',{...opts,failedProjection:{...document,parentReport:{artifact}}});await settle();
+  assert.equal(button(app,'Open parent run'),undefined);
+  assert.equal(button(app,label),undefined);
+  assert.equal(app.calls.includes('run'),false);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+ const fallback=fixture('motion',{...opts,failedProjection:{...document,forkOrigin:{point:'invalid',tick:-1}}});await settle();
+ await button(fallback,'Open parent run').onclick();
+ const link=new URL(fallback.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url,'https://hub.example');
+ assert.deepEqual(Object.fromEntries(link.searchParams),{view:'runs',report:parent});
+ assert.doesNotMatch(fallback.ids.get('inspection').textContent,/Selected parent boundary/);
+ assert.equal(button(fallback,label),undefined);
+ fallback.sendNotification('ui/resource-teardown',{});
+});
+
+test('retained execution remains descriptive and replay available without launch placement',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002',point='run-'+'a'.repeat(32)+':0';
+ for(const execution of ['background','browser']){
+  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusRecording:recording,nexusOrigin:'https://hub.example',nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]},execution}});await settle();
+  const panel=app.ids.get('inspection'),label=execution==='browser'?'Browser execution · caller-supplied physics measurements':'Background execution';
+  assert.ok(panel.querySelectorAll('p').some(line=>line.textContent===label));
+  assert.ok(panel.querySelectorAll('button').some(button=>button.textContent==='Replay in 3D'));
+  assert.equal(app.calls.includes('run'),false);app.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+test('Task summaries distinguish a typed Nexus refusal from generic failures',async()=>{
+ const run='019a5b30-0000-7000-8000-000000000007',report='019a5b30-0000-7000-8000-000000000008';
+ const title='Fork refused',forkFailure='incompatibleContinuation';
+ const options={ownOrigin:false,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
+ const beforeInitialize=[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}];
+ for(const [diagnostic,label] of [[forkFailure,title],['unknown','Failed'],[undefined,'Failed']]){
+  const status={run,report,state:'failed',execution:'browser',forkFailure:diagnostic};
+  const app=fixture('motion',{...options,beforeInitialize,liveFamily:{statuses:{[run]:status}}});
+  await settle();
+  assert.equal(app.ids.get('task-status').textContent,label);
+  assert.equal(app.ids.get('task-report').textContent,'Open retained report');
+  assert.equal(app.ids.get('task-report').hidden,false);
+  assert.equal(app.calls.includes('run'),false);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+});
+test('a current background Task shows slot wait and closed device reason without publication or cancel actions',async()=>{
+ const run='019a5b30-0000-7000-8000-000000000007',observations='sim://runs/'+run+'/observations';
+ const navigate=[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}];
+ for(const [status,expected] of [
+  [{run,state:'running',execution:'background',observations,serverGpu:'busy'},'Waiting for a server GPU slot'],
+  [{run,state:'failed',execution:'background',canRetryRetention:true,backgroundFailure:'deviceUnavailable'},'no compatible WebGPU device'],
+  [{run,state:'failed',execution:'background',backgroundFailure:'unexpected raw message'},''],
+ ]){
+  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',liveFamily:{statuses:{[run]:status}},beforeInitialize:navigate});await settle();
+  if(expected)assert.ok(app.ids.get('task-native').textContent.includes(expected));else assert.equal(app.ids.get('task-native').hidden,true);
+  assert.equal(app.ids.get('task-report').hidden,true);assert.equal(app.calls.includes('retry_run_retention'),false);
+  if(status.canRetryRetention)assert.match(app.ids.get('retention-status').textContent,/Simulation controls/);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+});
+
+test('measured child history opens the exact recorded points while independent origins are pending',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
+ const task='019a5b30-0000-7000-8000-000000000003',parentTask='019a5b30-0000-7000-8000-000000000004';
+ const snapshot='019a5b30-0000-7000-8000-000000000005',parentSnapshot='019a5b30-0000-7000-8000-000000000006';
+ const root='run-'+'a'.repeat(32)+':0',west='run-'+'a'.repeat(32)+':1',move='run-'+'b'.repeat(32)+':2',east='run-'+'b'.repeat(32)+':3';
+ const meaning={label:'Delivery',eventType:'https://veoveo.ai/vocab/Delivery',definition:'sha384:'+'1'.repeat(96),interpretation:'sha384:'+'2'.repeat(96)};
+ const source=(task,report,snapshot,letter)=>({task,report,snapshot,reportSha256:letter.repeat(64),snapshotSha256:letter.repeat(64)});
+ const event=(originTask,entity,point)=>({originTask,point,eventRef:`runs/${originTask}/observation/${entity}`});
+ const sourceChild=source(task,report,snapshot,'1'),sourceParent=source(parentTask,parent,parentSnapshot,'2');
+ const nexusTimeline={point:east,recordedPoint:east,ancestors:[root,west,move,east],taskId:task,reportSha256:sourceChild.reportSha256,snapshot,snapshotSha256:sourceChild.snapshotSha256,
+  lastTick:550,nexusMeaning:meaning,nexusObservations:[{point:west,tick:309,entity:'rover-west'},{point:east,tick:449,entity:'rover-east'}],nexusMoves:[{point:move,tick:310}],
+  document:{frames:[{exchange:{rate:{label:'West delivery'}}},{exchange:{rate:{label:'Spend route permit'}}},{exchange:{rate:{label:'East delivery'}}}]},
+  forkOrigin:{point:west,tick:309},parentReport:parent,deferOrigin:true,
+  originReply:{meaning,definitionSource:{digest:meaning.definition},historyTask:task,sources:[sourceParent,sourceChild],events:[event(parentTask,'rover-west',west),event(task,'rover-east',east)]}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusTimeline});await settle();
+ const panel=app.ids.get('inspection'),findPoint=point=>panel.querySelectorAll('.tick-marker').find(button=>button.dataset.point===point);
+ assert.equal(app.selectedHistories[0].measuredTimeline,true);
+ assert.equal(panel.querySelectorAll('.tick-segment').length,2);assert.equal(panel.querySelectorAll('.tick-marker').length,4);
+ assert.match(findPoint(move).attributes['aria-label'],/Spend route permit · tick 310 · native step 2/);
+ assert.equal(findPoint(west).attributes.style,`--tick-x:${309/550*100}%`);
+ assert.equal(findPoint(east).attributes['aria-pressed'],'true');
+ assert.match(panel.textContent,/Checking observation origins/);
+ findPoint(west).onclick();assert.equal(app.nativeChoices.at(-1).step,1);assert.equal(findPoint(west).attributes['aria-pressed'],'true');
+ assert.match(panel.textContent,/Tick 309 · native step 1/);
+ app.releaseOriginReads();await settle();
+ assert.equal(findPoint(west).attributes['aria-pressed'],'true');assert.match(findPoint(west).attributes['aria-label'],/inherited/);
+ assert.match(panel.textContent,/Inherited observation · exact parent event verified/);
+ const graph=panel.querySelectorAll('button').find(button=>button.textContent==='Open observation graph ↗');await graph.onclick();
+ assert.equal(app.nativeCalls.at(-1).params.url,'/catalog#record='+encodeURIComponent(`sim://runs/${parentTask}/events/${west}`));
+ findPoint(move).onclick();assert.equal(graph.hidden,true);assert.match(panel.textContent,/Native move applied at tick 310/);
+ const readArgs=app.readRequests.filter(call=>call.name==='inspect_timeline').map(call=>call.args);
+ assert.deepEqual(JSON.parse(JSON.stringify(readArgs)),[{report},{report,point:east,includeEventOrigins:true}]);
+ assert.equal(app.calls.includes('run'),false);assert.equal(app.calls.includes('apply_move'),false);
+ // A new selection is never painted with late origin evidence from the prior one.
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report,point:west}});await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:parent}});await settle();
+ app.releaseOriginReads();await settle();
+ assert.doesNotMatch(panel.textContent,/Inherited observation|Spend route permit/);assert.match(panel.textContent,/Timeline did not load/);
+ app.sendNotification('ui/resource-teardown',{});
+});
+
+test('station observation uses its own tick, has no candidate invitation and no fabricated move',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const root='run-'+'a'.repeat(32)+':0',point='run-'+'a'.repeat(32)+':1';
+ const nexusTimeline={point,recordedPoint:point,ancestors:[root,point],lastTick:311,nexusMeaning:{label:'Station inspection'},
+  nexusObservations:[{point,tick:310,entity:'inspection-rover'}],nexusMoves:[],document:{frames:[{}]},continuationId:'a'.repeat(64)};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusRecording:recording,nexusTimeline,nexusOrigin:'https://hub.example',nexusEconomy:{name:'station',candidateSets:[]}});await settle();
+ const panel=app.ids.get('inspection');assert.match(panel.querySelector('h1').textContent,/Station inspection/);
+ const marker=panel.querySelectorAll('.tick-marker').find(control=>control.dataset.point===point);
+ assert.match(marker.attributes['aria-label'],/Station inspection · inspection-rover · tick 310/);
+ assert.equal(panel.querySelectorAll('.tick-marker').length,2);
+ panel.querySelectorAll('.tick-marker').find(control=>control.dataset.point===root).onclick();
+ assert.match(panel.textContent,/Initial semantic state · tick 0/);
+ assert.equal(panel.querySelectorAll('button').some(control=>control.textContent==='Inspect candidate moves'),false);
+ assert.equal(app.calls.includes('inspect_fork_moves'),false);app.sendNotification('ui/resource-teardown',{});
+});
+
+// Native mutations use exactly this explicit entry point. The view switch has no
+// effect on the current run, branch or Task.
+function openControls(app){
+ const mutations=app.readRequests.filter(call=>['run','apply_move','retry_run_retention'].includes(call.name)).length,cancels=app.nativeCalls.filter(call=>call.method==='tasks/cancel').length;
+ app.ids.get('view-controls').onclick();
+ assert.equal(app.ids.get('control-view').hidden,false);assert.equal(app.ids.get('run-view').hidden,true);assert.equal(app.ids.get('project-view').hidden,true);
+ assert.equal(app.readRequests.filter(call=>['run','apply_move','retry_run_retention'].includes(call.name)).length,mutations);assert.equal(app.nativeCalls.filter(call=>call.method==='tasks/cancel').length,cancels);
+}
+const controlButtons=app=>app.ids.get('retained-controls').querySelectorAll('button');
+const controlAction=(app,label)=>controlButtons(app).find(button=>button.textContent===label);
+
+test('actual opaque App retains native RPC pending reason and continues owner cancellation automatically',async()=>{
+ const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',cancelPending:1,taskTiming:true});await settle();openControls(app);
+ app.ids.get('nexus-url').value='https://team.example/delivery.rhai';
+ await app.ids.get('nexus-start').onclick();
+ await app.ids.get('cancel').onclick();await settle();
+ const cancellations=app.nativeCalls.filter(call=>call.method==='tasks/cancel');
+ assert.equal(cancellations.length,2);
+ assert.ok(cancellations.every(call=>call.params.taskId==='current-owner-opaque-task'));
+ assert.match(app.ids.get('retention-status').textContent,/evidence is retained/);
+ assert.equal(app.ids.get('error').textContent,'');
+});
+
+test('the hosted URL entry accepts Enter only for an ordinary validated scenario', async () => {
+ const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'});
+ await settle();openControls(app);
+ const field=app.ids.get('nexus-url'),button=app.ids.get('nexus-start');
+ app.ids.get('nexus-execution').value='browser';
+ let prevented=0;
+ const enter=(overrides={})=>field.onkeydown({key:'Enter',preventDefault(){prevented++;},...overrides});
+ for(const value of ['', 'file:///tmp/scenario.rhai', 'https://user:example@host.test/demo.rhai',
+  'https://host.test/demo.rhai#fragment', 'https://']){
+  field.value=value;
+  await button.onclick();
+  assert.match(app.ids.get('error').textContent,/Enter an HTTP\(S\) scenario URL/);
+ }
+ field.value='https://host.test/pinned.rhai';
+ await enter({key:'Tab'});await enter({repeat:true});await enter({isComposing:true});
+ assert.equal(prevented,0);
+ assert.equal(app.calls.includes('run'),false);
+ await enter();
+ assert.equal(prevented,1);
+ const launch=app.nativeCalls.find(call=>call.method==='tools/call'&&call.params.name==='run');
+ assert.deepEqual(JSON.parse(JSON.stringify(launch.params.arguments)),{scenarioUrl:field.value,execution:'browser'});
+});
+
+test('another scenario bookmark leaves a pending launch and its acknowledged Task intact',async()=>{
+ const handle='current-owner-opaque-task';
+ const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',beforeInitialize:[bookmarkInput(bookmarkUrl)],
+  holdLaunch:true,liveFamily:{manualPoll:true,launchIds:[handle]}});
+ await settle();openControls(app);
+ const launch=app.ids.get('nexus-start').onclick();await settle();
+ const other=bookmarkInput('https://team.example/other.rhai');
+ app.sendNotification(other.method,other.params);
+ assert.equal(app.ids.get('nexus-url').value,bookmarkUrl);
+ app.releaseLaunch();await launch;await settle();
+ app.sendNotification(other.method,other.params);await settle();
+ assert.equal(app.ids.get('nexus-url').value,bookmarkUrl);
+ assert.equal(app.ids.get('task').hidden,false);
+ assert.equal(bookmarkRun(app).length,1);
+});
+
+test('Run again uses only the current report and accepts a fresh explicit URL after refusal',async()=>{
+ const point='run-'+'a'.repeat(32)+':0';
+ const report='019a5b30-0000-7000-8000-000000000001';
+ const nexusTimeline={nexusObservations:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
+   nexusOrigin:'https://hub.example',refuseFirstRerun:true});
+ await settle();openControls(app);
+ const panel=app.ids.get('retained-controls');
+ const rerun=panel.querySelectorAll('button').find(button=>button.textContent==='Run again');
+ assert.ok(rerun);
+ await rerun.onclick();
+ const launched=()=>app.nativeCalls.filter(call=>call.method==='tools/call'&&call.params.name==='run')
+  .map(call=>JSON.parse(JSON.stringify(call.params.arguments)));
+ assert.deepEqual(launched(),[{parentReport:report}]);
+ assert.equal(app.ids.get('nexus-url').value,'');
+ assert.equal(app.ids.get('nexus-rerun-context').hidden,false);
+ assert.match(app.ids.get('error').textContent,/fresh scenario URL/);
+ const url='https://scenarios.example/expected.rhai';
+ app.ids.get('nexus-url').value=url;
+ await app.ids.get('nexus-url').onkeydown({key:'Enter',preventDefault(){}});
+ await settle();
+ assert.deepEqual(launched(),[{parentReport:report},{scenarioUrl:url,parentReport:report}]);
+ assert.equal(app.ids.get('nexus-rerun-context').hidden,true);
+});
+
+test('Run again with URL binds only the current report and never submits until the URL is entered',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',other='019a5b30-0000-7000-8000-000000000002';
+ const point='run-'+'a'.repeat(32)+':0',url='https://scenarios.example/expected.rhai';
+ const nexusTimeline={nexusObservations:[],point,recordedPoint:point,ancestors:[point],document:{frames:[]}};
+ const options={ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusTaskInputReuse:null,
+  nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
+ for(const placement of ['background','browser']){
+  const app=fixture('motion',options);
+  await settle();openControls(app);
+  const panel=app.ids.get('retained-controls'),input=app.ids.get('nexus-url');
+  const action=panel.querySelectorAll('button').find(button=>button.textContent==='Run again with URL').onclick;
+  app.ids.get('nexus-execution').value=placement;
+  await action();
+  assert.equal(input.focused,true);
+  assert.equal(input.value,'');
+  assert.match(panel.textContent,/original Task inputs are unavailable for reuse/);
+  const launched=()=>app.readRequests.filter(call=>call.name==='run').map(call=>JSON.parse(JSON.stringify(call.args)));
+  assert.deepEqual(launched(),[]);
+  input.value=url;
+  await input.onkeydown({key:'Enter',preventDefault(){}});
+  await settle();
+  const expected={scenarioUrl:url,parentReport:report,...(placement==='browser'?{execution:placement}:{})};
+  assert.deepEqual(launched(),[expected]);
+  app.sendNotification('ui/resource-teardown',{});
+ }
+ const app=fixture('motion',options);
+ await settle();openControls(app);
+ const input=app.ids.get('nexus-url');
+ const action=controlButtons(app).find(button=>button.textContent==='Run again with URL').onclick;
+ await action();
+ input.value=url;
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:other}});
+ await settle();
+ await action();
+ assert.equal(input.value,'');
+ assert.equal(app.ids.get('nexus-rerun-context').hidden,true);
+ assert.equal(app.calls.includes('run'),false);
+ app.sendNotification('ui/resource-teardown',{});
+});
+
+test('Fork starts the ordinary Task at a checked native boundary and preserves it on a fresh URL retry',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const root='run-'+'a'.repeat(32)+':0',interior='run-'+'a'.repeat(32)+':1';
+ const boundary='run-'+'b'.repeat(32)+':2',head='run-'+'c'.repeat(32)+':3';
+ const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,interior,boundary,head],
+  continuationId:'ab'.repeat(32),nexusObservations:[
+   {entity:'first',tick:299,point:interior},{entity:'second',tick:299,point:boundary},{entity:'last',tick:551,point:head},
+  ],document:{frames:[{},{},{}]}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
+  nexusRecording:recording,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',refuseFirstRerun:true});
+ await settle();openControls(app);
+ const fork=controlButtons(app).find(button=>button.textContent==='Fork at this point');
+ assert.equal(fork.hidden,true);
+ app.chooseNative(0,{point:interior,step:1});
+ assert.equal(fork.hidden,true);
+ app.chooseNative(0,{point:boundary,step:2});
+ assert.equal(fork.hidden,false);
+ const location=app.ids.get('nexus-execution');
+ location.value='browser';location.emit('change');
+ assert.equal(fork.disabled,true);
+ assert.match(app.ids.get('control-warning').textContent,/Choose On the server in background.*Run again/);
+ await fork.onclick();
+ assert.equal(app.readRequests.some(call=>call.name==='run'),false);
+ location.value='background';location.emit('change');
+ assert.equal(fork.disabled,false);
+ await fork.onclick();
+ const launched=()=>app.nativeCalls.filter(call=>call.method==='tools/call'&&call.params.name==='run')
+  .map(call=>JSON.parse(JSON.stringify(call.params.arguments)));
+ assert.deepEqual(launched(),[{parentReport:report,forkPoint:boundary}]);
+ const scenarioUrl='https://scenarios.example/same-source.rhai';
+ app.ids.get('nexus-url').value=scenarioUrl;
+ await app.ids.get('nexus-start').onclick();
+ await settle();
+ assert.deepEqual(launched(),[{parentReport:report,forkPoint:boundary},{scenarioUrl,parentReport:report,forkPoint:boundary}]);
+});
+
+test('a person can deliberate at a retained point before starting its child with one native move',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
+ const root='run-'+'a'.repeat(32)+':0',head='run-'+'b'.repeat(32)+':1';
+ const program='exchange("scan", #{rover: "rover/cart"}, 1)';
+ const moveOffers={point:root,set:'warehouse/choices',sets:['warehouse/choices'],
+  moves:[{candidate:{program,proposal:{assessment:{status:'applicable'}}}},
+   {candidate:{program:'declined',proposal:{assessment:{status:'infeasible'}}}}]};
+ const nexusTimeline={point:head,recordedPoint:head,ancestors:[root,head],
+  continuationId:'ab'.repeat(32),nexusObservations:[{entity:'cart',tick:551,point:head}],
+  document:{frames:[{}]},moveOffers};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,
+  nexusRecording:recording,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',refuseFirstRerun:true});
+ await settle();openControls(app);
+ app.ids.get('nexus-execution').value='browser';
+ app.ids.get('nexus-execution').emit('change');
+ app.chooseNative(0,{point:root,step:0});
+ const inspect=controlButtons(app).find(button=>button.textContent==='Choose a move');
+ assert.equal(inspect.hidden,false);
+ await inspect.onclick();
+ const first=app.moveOffers.at(-1);
+ assert.equal(first.offers[1].candidate.proposal.assessment.status,'infeasible');
+ const launched=()=>app.readRequests.filter(request=>request.name==='run')
+  .map(call=>JSON.parse(JSON.stringify(call.args)));
+ assert.deepEqual(launched(),[]);
+ await first.apply(program);
+ await first.apply(program);
+ assert.equal(launched().length,2);
+ assert.deepEqual(launched()[0],launched()[1],'explicit retry keeps the same command ID');
+ assert.deepEqual(launched()[0],{parentReport:report,forkPoint:root,execution:'browser',
+  forkMove:{set:moveOffers.set,program,commandId:'4fde0aa1-a93c-4e30-8143-73da433ba923'}});
+});
+
 test('Nexus success opens its report while Recent runs waits and keeps a newer selection',async()=>{
  const parent='019a5b30-0000-7000-8000-000000000001',report='019a5b30-0000-7000-8000-000000000002';
  const newer='019a5b30-0000-7000-8000-000000000003',run='019a5b30-0000-7000-8000-000000000007';
@@ -3568,8 +3701,8 @@ test('Nexus success opens its report while Recent runs waits and keeps a newer s
    nexusRecording:recording,nexusGeographic:true,holdListing:true,holdRunRead:true,liveFamily,
    nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}}});
   const inspection=app.ids.get('inspection');
-  const action=label=>inspection.querySelectorAll('button').find(item=>item.textContent===label);
-  await settle();app.releaseListingReads();await settle();app.releaseRunReads();await settle();
+  const action=label=>label==='Run again'?controlAction(app,label):inspection.querySelectorAll('button').find(item=>item.textContent===label);
+  await settle();app.releaseListingReads();await settle();app.releaseRunReads();await settle();openControls(app);
   assert.ok(action('Replay in Earth'));
   if(reopened){
    app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',task:run}});
@@ -3605,14 +3738,14 @@ test('returning to the parent can launch a second child while the first keeps ru
  const task=(id,tick)=>({taskId:id,status:'working',pollIntervalMs:500,_meta:{'ai.veoveo/sim-live':{uri:'sim://runs/'+id+'/observations',lastTick:tick,point:head}}});
  const liveFamily={launchIds:[a,b],launchDelay:1000,holdTaskReads:true,tasks:{[a]:task(a,48),[b]:task(b,2)}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusTimeline,nexusReportId:report,nexusRecording:'019a5b30-0000-7000-8000-000000000002',taskTiming:true,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',liveFamily});
- const find=text=>app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent===text);
- await settle();
+ const find=text=>controlButtons(app).find(button=>button.textContent===text);
+ await settle();openControls(app);
  app.ids.get('nexus-execution').value='browser';
  await find('Run again').onclick();await settle();
  assert.equal(app.readRequests.find(call=>call.name==='run').args.execution,'browser');
  assert.ok(app.nativeCalls.some(call=>call.method==='tasks/get'&&call.params.taskId===a));
  assert.equal(app.ids.get('task-parent').hidden,false);
- app.ids.get('task-parent').onclick();await settle();
+ app.ids.get('task-parent').onclick();await settle();openControls(app);
  assert.equal(app.ids.get('task').hidden,true);
  app.ids.get('nexus-execution').value='background';
  app.ids.get('nexus-execution').emit('change');
@@ -3637,10 +3770,10 @@ test('a page-created opaque Task handle never becomes a native control ID',async
  const nexusTimeline={point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}};
  const snapshot=uri=>({taskId,status:'working',pollIntervalMs:1000,_meta:{'ai.veoveo/sim-live':{uri,lastTick:48,point,moves:true,canApply:true}}});
  const liveFamily={launchIds:[taskId],manualPoll:true,launchDelay:1000,tasks:{[taskId]:snapshot('sim://runs/'+run+'/observations')},
-  offers:{point,set:'choices',sets:['choices'],moves:[{candidate:{program:'exchange'}}]},appliedPoint:point};
+  offers:{point,set:'choices',sets:['choices'],moves:[{candidate:{program:'exchange',proposal:{assessment:{status:'applicable'}}}}]},appliedPoint:point};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusTimeline,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',liveFamily});
- await settle();
- const start=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run again');
+ await settle();openControls(app);
+ const start=controlButtons(app).find(button=>button.textContent==='Run again');
  await start.onclick();await app.pollTask();
  assert.equal(app.nativeCalls.filter(call=>call.method==='tasks/get').at(-1).params.taskId,taskId);
  assert.match(app.ids.get('task-native').textContent,/tick 48/);
@@ -3678,7 +3811,6 @@ test('a page-created opaque Task handle never becomes a native control ID',async
  app.sendNotification('ui/resource-teardown',{});
 });
 
-
 test('an authorized retry from a failed Task opens only its freshly readable retained report',async()=>{
  const report='019a5b30-0000-7000-8000-000000000001';
  const run='019a5b30-0000-7000-8000-000000000007',handle='gtr_'+'X'.repeat(43);
@@ -3693,9 +3825,9 @@ test('an authorized retry from a failed Task opens only its freshly readable ret
   }};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusOrigin:'https://hub.example',
   nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}},liveFamily});
- await settle();
+ await settle();openControls(app);
  const before=app.calls.filter(name=>name==='inspect_run').length;
- const start=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run again');
+ const start=controlButtons(app).find(button=>button.textContent==='Run again');
  await start.onclick();await app.pollTask();
  const action=app.ids.get('task-report');
  assert.equal(action.hidden,false);
@@ -3713,21 +3845,6 @@ test('an authorized retry from a failed Task opens only its freshly readable ret
  app.sendNotification('ui/resource-teardown',{});
 });
 
-test('reopening a failed run without current recovery or report access offers no action',async()=>{
- const run='019a5b30-0000-7000-8000-000000000007';
- for(const status of [{run,state:'failed'},undefined]){
-  const app=fixture('motion',{ownOrigin:false,liveFamily:{statuses:{[run]:status}},beforeInitialize:[
-   {method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}
-  ]});
-  await settle();
-  assert.equal(app.ids.get('task-report').hidden,true);
-  assert.equal(app.calls.includes('retry_run_retention'),false);
-  assert.equal(app.calls.includes('inspect_run'),false);
-  app.sendNotification('ui/resource-teardown',{});
- }
-});
-
-
 test('a normal mission failure still opens its report when the run status resource is unavailable',async()=>{
  const report='019a5b30-0000-7000-8000-000000000001';
  const run='019a5b30-0000-7000-8000-000000000007',handle='gtr_'+'X'.repeat(43);
@@ -3737,9 +3854,9 @@ test('a normal mission failure still opens its report when the run status resour
  }}};
  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusOrigin:'https://hub.example',
   nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}},liveFamily});
- await settle();
+ await settle();openControls(app);
  const before=app.calls.filter(name=>name==='inspect_run').length;
- const start=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Run again');
+ const start=controlButtons(app).find(button=>button.textContent==='Run again');
  await start.onclick();await app.pollTask();
  liveFamily.tasks[handle]={taskId:handle,status:'failed',error:{data:{
   taskCode:'mission_failed',details:{report:'artifact://artifacts/'+report}
@@ -3752,256 +3869,84 @@ test('a normal mission failure still opens its report when the run status resour
  app.sendNotification('ui/resource-teardown',{});
 });
 
+test('startup and an immediate Recent runs click share one native list request',async()=>{
+ const app=fixture('motion',{ownOrigin:false,bareEntry:true,holdListing:true});await settle();
+ assert.equal(app.readRequests.filter(call=>call.name==='list_runs').length,1);
+ app.ids.get('view-runs').onclick();await settle();assert.equal(app.readRequests.filter(call=>call.name==='list_runs').length,1);
+ app.releaseListingReads();await settle();assert.deepEqual(app.openedReports,['fixture-report']);app.sendNotification('ui/resource-teardown',{});
+});
+test('a hidden control never submits, an explicit independent launch is single-use while its Task is pending',async()=>{
+ const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',holdLaunch:true,liveFamily:{manualPoll:true,launchIds:['gtr_'+'X'.repeat(43)]}});await settle();
+ assert.equal(app.ids.get('control-view').hidden,true);const launch=app.ids.get('nexus-start');app.ids.get('nexus-url').value='https://example.test/scenario.rhai';
+ await launch.onclick();assert.equal(app.calls.includes('run'),false);
+ openControls(app);const sent=launch.onclick();await settle();await launch.onclick();assert.equal(app.readRequests.filter(call=>call.name==='run').length,1);
+ app.ids.get('control-back').onclick();assert.equal(app.ids.get('run-view').hidden,false);await launch.onclick();assert.equal(app.readRequests.filter(call=>call.name==='run').length,1);
+ app.releaseLaunch();await sent;await settle();assert.equal(app.ids.get('task').hidden,false);assert.equal(app.ids.get('cancel').hidden,true);
+ app.sendNotification('ui/resource-teardown',{});
+});
+test('initial focus is passive; a return from blur does not supersede a pending newer report',async()=>{
+ const app=fixture('motion',{ownOrigin:false,holdRunRead:true});await settle();app.releaseRunReads();await settle();
+ const before=app.openedReports.length;app.emitWindow('focus');assert.equal(app.openedReports.length,before);
+ const other='019a5b30-0000-7000-8000-000000000099';app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:other}});await settle();
+ app.emitWindow('blur');app.emitWindow('focus');assert.deepEqual(app.openedReports.slice(before),[other]);app.releaseRunReads();await settle();assert.equal(app.ids.get('report-id').value,other);app.sendNotification('ui/resource-teardown',{});
+});
 
-test('the recovered report action stays usable after a fresh read-only Task reopen',async()=>{
- const run='019a5b30-0000-7000-8000-000000000007',other='019a5b30-0000-7000-8000-000000000008';
+test('a pinned Project selection opens controls explicitly and leaving clears only the untouched prefill',async()=>{
+ const app=fixture('motion',{ownOrigin:false,projectsFixture:true,nexusOrigin:'https://hub.example'});await settle();
+ const project=app.ids.get('project-inspection'),choose=()=>project.querySelectorAll('button').find(button=>button.textContent==='Use this pinned scenario with Nexus');
+ assert.ok(choose());choose().onclick();const field=app.ids.get('nexus-url');
+ assert.match(field.value,/\/files\/@[a-f0-9]{64}\/scenarios\/locomotion\.rhai$/);assert.equal(app.ids.get('control-view').hidden,false);assert.equal(app.ids.get('scenario-entry-controls').open,true);assert.ok(field.focused);assert.equal(app.calls.includes('run'),false);
+ app.ids.get('control-back').onclick();assert.equal(field.value,'');assert.equal(app.ids.get('project-view').hidden,false);
+ choose().onclick();field.value='https://example.test/edited.rhai';field.emit('input');app.ids.get('control-back').onclick();assert.equal(field.value,'https://example.test/edited.rhai');
+ assert.equal(app.calls.includes('run'),false);app.sendNotification('ui/resource-teardown',{});
+});
+
+
+test('trusted iframe pointer focus bounce preserves the actual measured point with no new native reads',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',opening='run-'+'a'.repeat(32)+':0',west='run-'+'a'.repeat(32)+':1',east='run-'+'a'.repeat(32)+':2';
+ const nexusTimeline={point:east,recordedPoint:east,ancestors:[opening,west,east],lastTick:348,nexusObservations:[{point:west,tick:309,entity:'west'},{point:east,tick:348,entity:'east'}],document:{frames:[{},{}]}};
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusTimeline,deferWorkspaceFrames:true});await settle();app.emitWindow('focus');
+ const panel=app.ids.get('inspection'),marker=point=>panel.querySelectorAll('.tick-marker').find(control=>control.dataset.point===point);
+ const pointer={isTrusted:true,isPrimary:true,pointerId:1};
+ const reads=()=>app.readRequests.filter(call=>['inspect_run','inspect_timeline','list_runs'].includes(call.name)).length;
+ const baseline=reads(),pressed=marker(west);assert.match(pressed.className,/tick-observation/);assert.ok(!pressed.className.split(' ').includes('observation'));
+ // Actual Chrome ordering: window blur, in-frame pointerdown, focus, pointerup, click.
+ app.emitWindow('blur');app.flushWorkspaceFrames();app.emitWindow('pointerdown',pointer);app.emitWindow('focus');
+ assert.equal(marker(west),pressed);assert.equal(reads(),baseline);
+ app.emitWindow('pointerup',pointer);pressed.onclick();app.flushWorkspaceFrames();await settle();
+ assert.equal(marker(west),pressed);assert.equal(marker(west).attributes['aria-pressed'],'true');assert.match(panel.textContent,/Tick 309 · native step 1/);assert.equal(reads(),baseline);
+ // This one really departs: the blur persists through the render checkpoint.
+ app.emitWindow('blur');app.flushWorkspaceFrames();app.flushWorkspaceFrames();app.emitWindow('pointerdown',pointer);app.emitWindow('focus');
+ const second=marker(east);assert.equal(reads(),baseline);app.emitWindow('pointerup',pointer);second.onclick();assert.equal(reads(),baseline);
+ app.flushWorkspaceFrames();await settle();assert.match(panel.textContent,/Tick 348 · native step 2/);
+ assert.equal(reads(),baseline+3);assert.equal(marker(east).attributes['aria-pressed'],'true');app.sendNotification('ui/resource-teardown',{});
+});
+
+test('genuine hidden or non-pointer focus return reauthorizes the exact current point and removes denied content',async()=>{
+ const report='019a5b30-0000-7000-8000-000000000001',opening='run-'+'a'.repeat(32)+':0',west='run-'+'a'.repeat(32)+':1',head='run-'+'a'.repeat(32)+':2';
+ const nexusTimeline={point:head,recordedPoint:head,ancestors:[opening,west,head],lastTick:348,nexusObservations:[{point:west,tick:309,entity:'west'},{point:head,tick:348,entity:'east'}],document:{frames:[{},{}]}};
+ const denied=[],app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,nexusTimeline,reportFailureIds:denied,deferWorkspaceFrames:true});await settle();app.emitWindow('focus');
+ const panel=app.ids.get('inspection'),find=point=>panel.querySelectorAll('.tick-marker').find(control=>control.dataset.point===point);
+ find(west).onclick();const count=app.openedReports.length;
+ // Keyboard or programmatic real refocus need not wait for a rendering checkpoint.
+ app.emitWindow('blur');app.emitWindow('focus');await settle();app.flushWorkspaceFrames();
+ assert.equal(app.openedReports.length,count+1);assert.match(panel.textContent,/Tick 309 · native step 1/);
+ denied.push(report);app.setHidden(true);app.setHidden(false);await settle();
+ assert.equal(app.openedReports.length,count+2);assert.equal(panel.querySelectorAll('.tick-marker').length,0);assert.match(panel.textContent,/selected run could not be opened/);assert.doesNotMatch(panel.textContent,/west · tick 309|private provider diagnostic/);
+ app.emitWindow('focus');await settle();assert.equal(app.openedReports.length,count+2);app.sendNotification('ui/resource-teardown',{});
+});
+
+test('a genuine return after activating a newer report does not replace its in-flight selection',async()=>{
+ const app=fixture('motion',{ownOrigin:false,holdRunRead:true,deferWorkspaceFrames:true});await settle();app.releaseRunReads();await settle();app.emitWindow('focus');
+ const other='019a5b30-0000-7000-8000-000000000099',pointer={isTrusted:true,isPrimary:true,pointerId:1},before=app.openedReports.length;
+ app.emitWindow('blur');app.flushWorkspaceFrames();app.flushWorkspaceFrames();app.emitWindow('pointerdown',pointer);app.emitWindow('focus');app.emitWindow('pointerup',pointer);
+ app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:other}});await settle();app.flushWorkspaceFrames();await settle();
+ assert.deepEqual(app.openedReports.slice(before),[other]);app.releaseRunReads();await settle();assert.equal(app.ids.get('report-id').value,other);app.sendNotification('ui/resource-teardown',{});
+});
+
+test('retained control context keeps the raw independent launch form collapsed until chosen',async()=>{
  const report='019a5b30-0000-7000-8000-000000000001',point='run-'+'a'.repeat(32)+':0';
- const app=fixture('motion',{ownOrigin:false,nexusReportId:report,nexusOrigin:'https://hub.example',
-  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}},
-  liveFamily:{statuses:{[run]:{run,state:'failed',report}}},beforeInitialize:[
-   {method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}
-  ]});
- await settle();
- const action=app.ids.get('task-report');
- const reportReads=()=>app.readRequests.filter(call=>call.name==='inspect_run'&&call.args.report===report).length;
- assert.equal(action.textContent,'Open retained report');
- assert.equal(action.hidden,false);
- assert.equal(reportReads(),1);
- await action.onclick();
- assert.equal(reportReads(),2);
- assert.equal(app.ids.get('task-status').textContent,'Failed');
- const stale=action.onclick;
- app.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',task:other}});
- await settle();
- await stale();
- assert.equal(action.hidden,true);
- assert.equal(reportReads(),2);
- assert.equal(app.calls.includes('retry_run_retention'),false);
- app.sendNotification('ui/resource-teardown',{});
-});
-
-test('a retained unavailable background run can rerun pinned inputs in a capable browser without continuing the fork',async()=>{
- const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
- const failedProjection={backend:'nexus',execution:'background',backgroundFailure:'deviceUnavailable',
-  physical:null,outputs:{},parentReport:{artifact:parent},
-  forkOrigin:{point:'run-'+'a'.repeat(32)+':1',tick:350}};
- const options={ownOrigin:false,explicitReport:true,nexusReportId:report,nexusOrigin:'https://hub.example',
-  nexusAppOrigin:'https://sim.apps.example',failedProjection};
- const button=(app,label)=>app.ids.get('inspection').querySelectorAll('button').find(item=>item.textContent===label);
- const launchArgs=app=>app.readRequests.filter(call=>call.name==='run').map(call=>JSON.parse(JSON.stringify(call.args)));
- const capable=fixture('motion',{...options,refuseFirstRerun:true});
- await settle();
- const panel=capable.ids.get('inspection');
- assert.match(panel.textContent,/Background device unavailable/);
- assert.match(panel.textContent,/Starts a new run from tick zero using the pinned inputs/);
- assert.ok(button(capable,'Open parent run'));
- assert.match(panel.textContent,/Derived runs/);
- assert.equal(button(capable,'Compare with parent'),undefined);
- assert.doesNotMatch(panel.textContent,/Outcome unavailable|Timeline|Replay in 3D|Replay in Earth/);
- assert.equal(capable.calls.includes('inspect_timeline'),false);
- assert.deepEqual(launchArgs(capable),[]);
- capable.ids.get('nexus-execution').value='background';
- await button(capable,'Run again in browser').onclick();
- assert.deepEqual(launchArgs(capable),[{parentReport:report,execution:'browser'}]);
- assert.match(capable.ids.get('error').textContent,/The browser rerun could not start/);
- assert.doesNotMatch(capable.ids.get('error').textContent,/supply a fresh scenario URL/);
- assert.equal(capable.ids.get('nexus-execution').value,'background');
- capable.sendNotification('ui/resource-teardown',{});
-
- for(const permission of [true,false]){
-  const restricted=fixture('motion',{...options,nexusCanRun:permission,nexusBrowserRun:false});
-  await settle();
-  assert.match(restricted.ids.get('inspection').textContent,/The server has no compatible WebGPU device/);
-  assert.equal(button(restricted,'Run again in browser'),undefined);
-  assert.ok(button(restricted,'Open parent run'));
-  assert.equal(restricted.ids.get('nexus-placement').hidden,true);
-  assert.equal(restricted.ids.get('nexus-execution').value,'background');
-  assert.deepEqual(launchArgs(restricted),[]);
-  restricted.sendNotification('ui/resource-teardown',{});
- }
-});
-
-test('a retained incompatible fork navigates to the original point and can rerun the parent at the chosen location',async()=>{
- const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
- const point='run-'+'a'.repeat(32)+':1';
- const document={backend:'nexus',execution:'browser',forkFailure:'incompatibleContinuation',
-  physical:null,outputs:{},parentReport:{artifact:parent},forkOrigin:{point,tick:351}};
- const label='Run again from tick zero';
- const launchArgs=app=>app.readRequests.filter(call=>call.name==='run').map(call=>JSON.parse(JSON.stringify(call.args)));
- for(const placement of ['browser','background']){
-  const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusReportId:report,failedProjection:document,
-   nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',holdLaunch:true,
-   liveFamily:{manualPoll:true,launchIds:['gtr_'+'A'.repeat(43)]}});
-  await settle();
-  const panel=app.ids.get('inspection');
-  const button=text=>panel.querySelectorAll('button').find(item=>item.textContent===text);
-  assert.match(panel.textContent,/Fork refused/);
-  assert.match(panel.textContent,/This fork needs the parent run’s simulator build and GPU profile/);
-  assert.match(panel.textContent,/Selected parent boundary · tick 351/);
-  assert.match(panel.textContent,/Uses the parent’s pinned inputs and the selected run location/);
-  const actions=panel.querySelector('.row');
-  assert.deepEqual(actions.querySelectorAll('button').map(action=>action.textContent),['Open parent run',label]);
-  assert.equal(app.calls.includes('inspect_timeline'),false);
-  assert.deepEqual(launchArgs(app),[]);
-  await button('Open parent run').onclick();
-  const link=new URL(app.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url,'https://hub.example');
-  assert.equal(link.pathname,'/apps/sim/runs');
-  assert.deepEqual(Object.fromEntries(link.searchParams),{view:'runs',report:parent,point});
-  app.ids.get('nexus-execution').value=placement;
-  const recover=button(label).onclick;
-  const sent=recover();
-  await settle();
-  await recover();
-  const expected=placement==='browser'?{parentReport:parent,execution:'browser'}:{parentReport:parent};
-  assert.deepEqual(launchArgs(app),[expected]);
-  app.releaseLaunch();await sent;await settle();
-  await recover();
-  assert.deepEqual(launchArgs(app),[expected]);
-  assert.equal(app.ids.get('nexus-execution').value,placement);
-  app.sendNotification('ui/resource-teardown',{});
- }
-});
-
-test('failed fork actions respect run permission and ignore stale or malformed selections',async()=>{
- const report='019a5b30-0000-7000-8000-000000000001',parent='019a5b30-0000-7000-8000-000000000002';
- const other='019a5b30-0000-7000-8000-000000000003',point='run-'+'a'.repeat(32)+':1';
- const document={backend:'nexus',execution:'browser',forkFailure:'incompatibleContinuation',
-  physical:null,outputs:{},parentReport:{artifact:parent},forkOrigin:{point,tick:351}};
- const opts={ownOrigin:false,explicitReport:true,nexusReportId:report,failedProjection:document,
-  nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
- const button=(app,text)=>app.ids.get('inspection').querySelectorAll('button').find(item=>item.textContent===text);
- const label='Run again from tick zero';
- const valid=fixture('motion',opts);await settle();
- const stale=button(valid,label).onclick;
- valid.sendNotification('ui/notifications/tool-input',{arguments:{view:'runs',report:other}});await settle();
- assert.equal(valid.openedReports.at(-1),other);
- await stale();
- assert.equal(valid.calls.includes('run'),false);
- valid.sendNotification('ui/resource-teardown',{});
-
- for(const restrictions of [{nexusCanRun:false},{ownOrigin:true}]){
-  const app=fixture('motion',{...opts,...restrictions});await settle();
-  assert.ok(button(app,'Open parent run'));
-  assert.equal(button(app,label),undefined);
-  assert.equal(app.calls.includes('run'),false);
-  app.sendNotification('ui/resource-teardown',{});
- }
- for(const artifact of [undefined,report,'invalid',[parent]]){
-  const app=fixture('motion',{...opts,failedProjection:{...document,parentReport:{artifact}}});await settle();
-  assert.equal(button(app,'Open parent run'),undefined);
-  assert.equal(button(app,label),undefined);
-  assert.equal(app.calls.includes('run'),false);
-  app.sendNotification('ui/resource-teardown',{});
- }
- const fallback=fixture('motion',{...opts,failedProjection:{...document,forkOrigin:{point:'invalid',tick:-1}}});await settle();
- await button(fallback,'Open parent run').onclick();
- const link=new URL(fallback.nativeCalls.filter(call=>call.method==='ui/open-link').at(-1).params.url,'https://hub.example');
- assert.deepEqual(Object.fromEntries(link.searchParams),{view:'runs',report:parent});
- assert.doesNotMatch(fallback.ids.get('inspection').textContent,/Selected parent boundary/);
- assert.ok(button(fallback,label));
- fallback.sendNotification('ui/resource-teardown',{});
-});
-
-test('the next launch placement stays separate from retained execution and replay',async()=>{
- const report='019a5b30-0000-7000-8000-000000000001',recording='019a5b30-0000-7000-8000-000000000002';
- const point='run-'+'a'.repeat(32)+':0';
- const options={ownOrigin:false,explicitReport:true,nexusReportId:report,nexusRecording:recording,
-  nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',
-  nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}}};
- assert.match(html,/<label>Next run location <select id="nexus-execution" aria-describedby="nexus-execution-guidance">/);
- for(const [execution,capable] of [['background',true],['browser',true],['background',false]]){
-  const app=fixture('motion',{...options,nexusTimeline:{...options.nexusTimeline,execution},nexusBrowserRun:capable});
-  await settle();
-  assert.equal(app.ids.get('nexus-placement').hidden,!capable);
-  const panel=app.ids.get('inspection'),placement=app.ids.get('nexus-execution');
-  const guidance=app.ids.get('nexus-execution-guidance');
-  const historicalExecution=execution==='browser'?'Browser execution · caller-supplied physics measurements':'Background execution';
-  const assertHistory=()=>assert.ok(panel.querySelectorAll('p').some(line=>line.textContent===historicalExecution));
-  assertHistory();
-  if(capable){
-   placement.value='browser';placement.emit('change');
-   assert.match(guidance.textContent,/^For the next run, rerun, or fork\..*Keep the execution tab open.*WebGPU device/);
-   assertHistory();
-  }else assert.equal(placement.value,'background');
-  placement.value='background';placement.emit('change');
-  assert.match(guidance.textContent,/^For the next run, rerun, or fork\..*close this page.*server runs/);
-  assertHistory();
-  assert.ok(panel.querySelectorAll('button').some(button=>button.textContent==='Replay in 3D'));
-  assert.equal(app.readRequests.some(call=>call.name==='run'),false);
-  app.sendNotification('ui/resource-teardown',{});
- }
-});
-
-test('Task summaries distinguish a typed Nexus refusal from generic failures',async()=>{
- const run='019a5b30-0000-7000-8000-000000000007',report='019a5b30-0000-7000-8000-000000000008';
- const title='Fork refused',forkFailure='incompatibleContinuation';
- const options={ownOrigin:false,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example'};
- const beforeInitialize=[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}];
- for(const [diagnostic,label] of [[forkFailure,title],['unknown','Failed'],[undefined,'Failed']]){
-  const status={run,report,state:'failed',execution:'browser',forkFailure:diagnostic};
-  const app=fixture('motion',{...options,beforeInitialize,liveFamily:{statuses:{[run]:status}}});
-  await settle();
-  assert.equal(app.ids.get('task-status').textContent,label);
-  assert.equal(app.ids.get('task-report').textContent,'Open retained report');
-  assert.equal(app.ids.get('task-report').hidden,false);
-  assert.equal(app.calls.includes('run'),false);
-  app.sendNotification('ui/resource-teardown',{});
- }
- const handle='gtr_'+'X'.repeat(43);
- const liveFamily={launchIds:[handle],manualPoll:true,tasks:{[handle]:{
-  taskId:handle,status:'failed',error:{data:{taskCode:'mission_failed',details:{forkFailure}}}
- }}};
- const app=fixture('motion',{...options,liveFamily});await settle();
- app.ids.get('nexus-url').value='https://example.test/scenario.rhai';
- app.ids.get('nexus-execution').value='browser';
- await app.ids.get('nexus-start').onclick();
- await app.pollTask();
- assert.equal(app.ids.get('task-status').textContent,title);
- assert.equal(app.ids.get('task-report').hidden,true);
- assert.equal(app.readRequests.filter(call=>call.name==='run').length,1);
- app.sendNotification('ui/resource-teardown',{});
-});
-test('a running background Task shows the slot wait and a failed Task keeps its device reason and publication retry',async()=>{
- const run='019a5b30-0000-7000-8000-000000000007',handle='gtr_'+'X'.repeat(43);
- const observations='sim://runs/'+run+'/observations';
- const liveFamily={launchIds:[handle],manualPoll:true,tasks:{[handle]:{
-  taskId:handle,status:'working',_meta:{'ai.veoveo/sim-live':{uri:observations,execution:'background',serverGpu:'busy'}}
- }},statuses:{[run]:{run,state:'running',execution:'background',observations,serverGpu:'busy'}}};
- const options={ownOrigin:false,nexusOrigin:'https://hub.example',nexusAppOrigin:'https://sim.apps.example',liveFamily};
- const launched=fixture('motion',options);
- await settle();
- launched.ids.get('nexus-url').value='https://example.test/scenario.rhai';
- launched.ids.get('nexus-execution').value='background';
- await launched.ids.get('nexus-start').onclick();
- await launched.pollTask();
- assert.match(launched.ids.get('task-native').textContent,/Waiting for a server GPU slot/);
- liveFamily.tasks[handle]={taskId:handle,status:'failed',error:{data:{
-  taskCode:'simulation_retention_pending',details:{run,backgroundFailure:'deviceUnavailable'}
- }}};
- liveFamily.statuses[run]={run,state:'failed',execution:'background',canRetryRetention:true,backgroundFailure:'deviceUnavailable'};
- await launched.pollTask();
- assert.equal(launched.ids.get('task-status').textContent,'Background device unavailable');
- assert.match(launched.ids.get('task-native').textContent,/no compatible WebGPU device/);
- assert.doesNotMatch(launched.ids.get('task-native').textContent,/GPU slot/);
- assert.equal(launched.ids.get('task-report').textContent,'Retry report publication');
- for(const id of ['cancel','live-moves','nexus-live','earth-live'])assert.equal(launched.ids.get(id).hidden,true);
- assert.equal(launched.calls.includes('retry_run_retention'),false);
- launched.sendNotification('ui/resource-teardown',{});
-
- const navigate=[{method:'ui/notifications/tool-input',params:{arguments:{view:'runs',task:run}}}];
- for(const [status,expected] of [
-  [{run,state:'running',execution:'background',observations,serverGpu:'busy'},'Waiting for a server GPU slot'],
-  [liveFamily.statuses[run],'no compatible WebGPU device'],
-  [{run,state:'failed',execution:'background',backgroundFailure:'unexpected raw message'},''],
- ]){
-  const reopened=fixture('motion',{...options,liveFamily:{statuses:{[run]:status}},beforeInitialize:navigate});
-  await settle();
-  if(expected)assert.ok(reopened.ids.get('task-native').textContent.includes(expected));
-  else {
-   assert.equal(reopened.ids.get('task-status').textContent,'Failed');
-   assert.equal(reopened.ids.get('task-native').hidden,true);
-   assert.equal(reopened.ids.get('task-report').hidden,true);
-  }
-  reopened.sendNotification('ui/resource-teardown',{});
- }
+ const app=fixture('motion',{ownOrigin:false,explicitReport:true,nexusOrigin:'https://hub.example',nexusReportId:report,nexusTimeline:{point,recordedPoint:point,ancestors:[point],nexusObservations:[],document:{frames:[]}},nexusTaskInputReuse:null});await settle();
+ openControls(app);assert.equal(app.ids.get('scenario-entry-controls').open,false);assert.equal(app.calls.includes('run'),false);
+ await controlAction(app,'Run again with URL').onclick();assert.equal(app.ids.get('scenario-entry-controls').open,true);assert.equal(app.ids.get('nexus-url').focused,true);assert.equal(app.calls.includes('run'),false);app.sendNotification('ui/resource-teardown',{});
 });

@@ -6,7 +6,7 @@ const html=fs.readFileSync(new URL('../crates/veoveo-mcp-sim/assets/runs.html',i
 const source=html.split('/* cancelled-retention:start */')[1].split('/* cancelled-retention:end */')[0];
 function fixture({pending=0,permanent=false,changeSelection=false,close=false}={}){
  const task={id:'current-owner-opaque-task'},calls=[],opened=[],messages=[],failures=[],buttons={cancel:{}};
- const context=vm.createContext({closed:false,currentTask:task,openGeneration:7,retentionEpoch:0,retentionTimer:null,
+ const context=vm.createContext({closed:false,controlsActive:true,cancelBusy:false,currentTask:task,openGeneration:7,retentionEpoch:0,retentionTimer:null,
   performance:{now:()=>0},$:id=>buttons[id]??null,rows:new Map(),
   request:async(method,args)=>{
    calls.push({method,args});
@@ -45,4 +45,11 @@ test('retention continuation is bounded and never retries another or uncaptured 
  assert.match(app.messages.at(-1),/has not finished loading/);
  const unrelated=fixture();await unrelated.context.cancelAndRetain({id:'not-the-owned-task'});
  assert.deepEqual(unrelated.calls,[]);
+});
+
+test('browsing, a reopened Task and a second simultaneous cancellation cannot issue another mutation',async()=>{
+ const browse=fixture();browse.context.controlsActive=false;await browse.context.cancelAndRetain(browse.task);assert.deepEqual(browse.calls,[]);
+ const reopened=fixture();reopened.task.reopened=true;await reopened.context.cancelAndRetain(reopened.task);assert.deepEqual(reopened.calls,[]);
+ const app=fixture({pending:1});const one=app.context.cancelAndRetain(app.task),two=app.context.cancelAndRetain(app.task);await Promise.all([one,two]);
+ assert.equal(app.calls.filter(call=>call.method==='tasks/cancel').length,2);
 });

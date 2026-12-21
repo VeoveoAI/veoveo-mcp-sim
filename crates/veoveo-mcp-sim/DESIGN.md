@@ -1209,13 +1209,28 @@ collider.
 ## Simulation Runs App
 
 Hub hosts the [Runs controller](assets/runs.html) in its authenticated App
-shell. It provides **Projects**, **Recent runs**, Run again and the eligible
-Task actions. The embedded bridge accepts only tools bound to this App.
-It scopes `tasks/get`, `tasks/update` and `tasks/cancel` to handles created
-by the current page. Reopened Tasks use the ordinary status resource and
-history links. Report, task, scenario and selected-point changes fence stale
-reads, launch prompts and offers. A no-longer-authorized selection can't
-inherit earlier controls.
+shell. **Recent runs** and **Projects** are the default browsing views. An
+explicit **Simulation controls** view contains native launch, placement,
+rerun, fork and move controls, plus cancellation and retry for the current
+admitted Task. Opening that view or selecting its report, point, script or
+Task context performs no mutation. Browsing the same report, inspecting
+candidate offers, comparing or replaying its history remains read-only.
+Agents and the controls view use the same ordinary native MCP operations.
+A control operation must still pass current caller and native admission.
+Only the Task handle of the page-created invocation authorizes its native
+Task cancellation; reopening a run uses its current authorized status.
+Browser execution uses the independent executor URI returned to the
+original authorized caller. Report, Task, scenario and selected-point
+changes, departure from controls and access loss fence stale actions and
+offers. Keep the selected context and the live run's status when switching
+between browsing and controls.
+A return after a hidden page or a sustained window departure rechecks
+current access. A trusted in-frame pointer gesture can transiently shift
+window focus. Preserve its target through activation and avoid another
+read for the same-frame focus bounce. If a genuine departure precedes
+the gesture, recheck after activation and retain its current selection.
+Keep the raw scenario URL form secondary to a selected run's native
+controls. Bring it forward for an explicit pinned-source or URL operation.
 
 For a selected native run the **View ontology** action opens the
 [Hub catalog](https://github.com/VeoveoAI/veoveo-hub/blob/main/crates/veoveo-hub/DESIGN.md#live-catalog)
@@ -1227,6 +1242,39 @@ names only its own record. A report is not authority to read a Task or a
 recording. The catalog resolves each description again as the current
 reader. The action uses top-level navigation through the existing App
 host and preserves the selected report or Task when returning.
+
+### Exploring a run
+
+A person should be able to start with a run, see when its observations
+occurred, and follow a point to its location in the family, its effects
+and its evidence. Start with the caller’s recent runs. A selection in an
+authorized link or an explicit project choice takes precedence. Use the
+retained title, observation types, timing and parent point to distinguish
+runs. Expose filtering and the run's family without requiring a launch URL.
+Group or link runs only by verified parent and point identities. A shared
+scenario, title, tick or receipt alone cannot establish ancestry. Identify
+when more children may be available. Respect the caller's current access
+when traversing or revisiting a branch.
+
+Give the timeline the full width of the selected history. Represent elapsed
+ticks on a labeled axis whenever their native mapping is available. Draw
+separate tracks for simultaneous observations and for branching segments,
+with a visible selection marker, meaningful labels and a keyboard equivalent
+for pointer actions. Preserve an explicit native step view for histories
+without a complete measured time axis. Distinguish an event inherited from
+a parent, an accepted event in this run and a point that serves only for
+navigation. Do not infer a tick or an origin from the order of events.
+
+Selecting a point updates the inspection panel in place. Show the
+participant, measured time, observation or command and the actual changes
+to accounts or assets. Keep precision and units from the native projection.
+Use labels and signs as well as color. Offer the available recording and
+graph at this point. Keep source receipts, identifiers and raw details behind
+explicit disclosure. Preserve the selection during resizing and late
+independent reads. Report and access changes clear dependent data promptly.
+Every path through history, comparison, evidence and playback is for
+inspection and leaves the run unchanged. The explicit controls view may
+use the admitted report and selected point as its native operation context.
 
 ### Native project discovery and immutable review
 
@@ -1241,11 +1289,9 @@ or incomplete listing must not be treated as proof of an empty library.
 
 Selecting an entry in the project's `scenarios/` directory displays the
 revision and source. **Inspect vehicles** explicitly asks
-`sim__list_scenario_vehicles` for the pinned URL. **Use this pinned scenario
-with Nexus** can populate the ordinary launch form with run permission.
-Selection and prefill do not create a Task. Explicitly typed URLs and
-retained run actions carry their own launch state. An edited source field or
-new selection clears obsolete preflight results.
+`sim__list_scenario_vehicles` for the pinned URL. The selected definition remains a pinned source. The explicit Simulation
+controls action carries that exact URL into the controls view. A separate
+start action or native agent call submits `sim__run`. A new selection clears obsolete inspection results.
 
 **Runs with this script** matches a successful current inspection's scenario
 digest against already readable Recent runs pages. This does not establish
@@ -1337,7 +1383,7 @@ mission's `nativeEconomy.candidateSets`. The station inspection mission
 has no such sets. It still permits an unchanged fork at its opening.
 Use the declaration to decide whether to invite inspection. Read the
 actual offers from the native owner for the selected point before a
-choice. Changing reports or points clears any earlier offer. Do not
+choice. Changing reports, points or leaving controls clears any earlier offer. Browsing may inspect the same offered set without an Apply action. Do not
 infer available moves from the mission name, observation type or a
 permission alone.
 
