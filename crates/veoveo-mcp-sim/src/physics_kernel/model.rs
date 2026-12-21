@@ -1,8 +1,8 @@
 //! Static and bounded model preparation shared by the two execution locations.
 use super::{assembly, vehicle};
 use crate::api::vehicle::{
-    ModelDescriptor, ModelSkillReference, PropertyAccess, PropertyValue, VehicleControl,
-    VehicleModel, VehicleObservation,
+    ModelDescriptor, PropertyAccess, PropertyValue, VehicleControl, VehicleModel,
+    VehicleObservation,
 };
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest as _, Sha256};
@@ -66,14 +66,7 @@ pub(crate) fn compile(bytes: &[u8]) -> Result<Compiled> {
             assembly::parse(section.data(), bindings)
         })
         .transpose()?;
-    let skill_uris = descriptor
-        .skills
-        .iter()
-        .filter_map(|reference| match reference {
-            ModelSkillReference::Published(uri) => Some(uri.clone()),
-            ModelSkillReference::Relative { .. } => None,
-        })
-        .collect();
+    let skill_uris = descriptor.skills.clone();
     Ok(Compiled {
         info: VehicleModel {
             sha256: hex::encode(Sha256::digest(bytes))
@@ -205,26 +198,11 @@ fn check_metadata(descriptor: &ModelDescriptor, module: &Module) -> Result<()> {
     );
     ensure!(
         descriptor.skills.len() <= 8
-            && descriptor.skills.iter().all(|reference| match reference {
-                ModelSkillReference::Published(uri) =>
-                    url::Url::parse(uri.as_str()).is_ok_and(|url| {
-                        url.scheme() == "skill"
-                            && url.host_str().is_some()
-                            && url.username().is_empty()
-                            && url.password().is_none()
-                            && url.query().is_none()
-                            && url.fragment().is_none()
-                            && url.path().ends_with("/SKILL.md")
-                    }),
-                ModelSkillReference::Relative { path } => {
-                    crate::source_path::safe_relative(path).is_ok()
-                        && path
-                            .strip_suffix("/SKILL.md")
-                            .and_then(|parent| parent.rsplit('/').next())
-                            .is_some_and(veoveo_skills::valid_skill_name)
-                }
+            && descriptor.skills.iter().all(|uri| {
+                veoveo_hub_sdk::skills::SkillUri::parse(uri.as_str())
+                    .is_ok_and(|skill| skill.path() == "SKILL.md")
             }),
-        "declared skills must be native skill addresses or relative skill files"
+        "declared skills must name MCP skill manifests"
     );
     Ok(())
 }

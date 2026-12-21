@@ -69,7 +69,7 @@ flowchart LR
    bindings. Send the script to `sim__validate_scenario_script`, then give its
    URL to `sim__list_scenario_vehicles` to inspect the actual models and
    properties. Syntax validation alone does not admit runtime inputs.
-3. In the signed Simulation App, fill **Scenario URL**. A marked Lore project
+3. In the signed Simulation App, fill **Scenario URL**. An active scenario provider
    also offers **Use this pinned scenario with Nexus**. Select **In this
    browser** or **On the server in background** and use **Run Nexus scenario**.
    An MCP client with native Tasks can call `sim__run` with `scenarioUrl`
@@ -117,9 +117,9 @@ resource, caller or Task checks.
 | --- | --- | --- |
 | `sim__run` | `scenarioUrl?`, `parentReport?`, `forkPoint?`, `forkMove?`, `execution?` | Run. Returns an owner-scoped Task. Browser also requires read and an available signed executor. A fork needs the caller's retained Task, and `forkMove` also needs control. Completion returns a typed Artifact product with `report`, `reportUri`, `members`, `missionOutcome` and optional `poseRecording`. |
 | `sim__validate_scenario_script` | `script` | Read. Bounded compile and entry-point diagnostics without evaluation, source access or physics. |
-| `sim__inspect_vehicle` | `modelUrl` | Read and current package access. Returns the descriptor, available skill URIs and optional assembly. |
+| `sim__inspect_vehicle` | `modelUrl` | Read and current package access. Returns the descriptor, declared MCP skill URIs and optional assembly. |
 | `sim__list_scenario_vehicles` | `scenarioUrl` | Read and current scenario and model access. Returns vehicle entries with source pins, descriptors and effective properties. It evaluates bounded setup without starting physics. |
-| `sim__list_projects` | `repository?`, `branch?` | Read. Lists caller-readable marked projects, or resolves branch, revision and definitions in a selected project. |
+| `sim__list_projects` | `repository?` | Read. Lists selected scenario providers or opens one exact serving revision. |
 | `sim__inspect_scenario` | `repository`, `revision`, `scenario` | Read and exact pinned source access. Projects a stored definition with its verified selected models and stage and any authorized previews. Use `sim__list_scenario_vehicles` to inspect inputs for a Nexus launch. |
 | `sim__list_runs` | `cursor?`, `parentReport?`, `model?` | Read. Returns one Artifact-backed page of readable retained reports and `nextCursor`. The optional exact model selector contains `repository`, `revision`, `path` and `sha256`. Each page reauthorizes the selected parent or model. An empty page with a cursor can continue. |
 | `sim__inspect_run` | `report` | Read and current report access. Returns the verified document, digest, output availability and optional review URI. `poseRecording` and the geographic flag also need recording access. `taskInputReuse` is present only when the caller can run and owns the matching terminal Task at this deployment. |
@@ -154,7 +154,7 @@ sequence.
 | `sim://runs/{run}/description` | No-store JSON-LD description of the caller's Task and any verified, currently readable pose recording. |
 | `sim://runs/{run}/observations` | No-store bounded current or terminal observation window. Run ownership, labels, profile and deployment are checked for reads and subscriptions. |
 | `sim://runs/{run}/visuals/{sha256}` | No-store typed GLB response. The Task and digest must be admitted and the source must remain readable. The app-origin viewer has the same guarded binary lookup. |
-| `skill://sim/run-delivery/SKILL.md` and package skills | The installed guide and caller-scoped package guides use SDK skill discovery and ordinary resource reads. Each package manifest and selected file has its own access check. |
+| Embedded delivery and navigation guides | SDK skill discovery and ordinary resource reads follow the selected deployment. |
 | Task methods and Artifact product resources | Native `tasks/get`, `tasks/update` and `tasks/cancel` use the Hub Task handle. An Artifact URI is a locator. Report and member reads still need current grants. |
 
 The [Task adapter](src/mcp/tasks.rs) validates grants and inputs before allocating
@@ -624,16 +624,12 @@ collider's render layers. The collider remains visible while a visual loads
 or after an unavailable or withdrawn visual. Sim and Earth can still replay
 an independently readable recording in that case.
 
-### Published vehicle-package skills
+### Vehicle guidance
 
-A descriptor can refer to an existing Veoveo skill or describe a
-package-relative `SKILL.md`. The [package skill reader](src/package_skills.rs)
-discovers caller-readable repositories with the exact text metadata
-`veoveo.sim.skills` set to `true`. It pins each admitted default branch and
-derives the scoped skill address from the publisher, revision and authored
-directory. Each exact skill or file read verifies the pinned source again.
-An externally hosted module can provide its own documentation, and a
-descriptor does not create a global tool, package catalog or grant.
+A descriptor can cite a native MCP skill URI. Only the selected provider serves
+that skill and admits its files. Sim returns the authored reference. It does not
+scan repositories, synthesize skill addresses or activate content from a model.
+The delivery example refers to an embedded guide served with this MCP.
 
 ## Run descriptions
 
@@ -1284,12 +1280,14 @@ use the admitted report and selected point as its native operation context.
 
 ### Native project discovery and immutable review
 
-[Project discovery](src/projects.rs) uses the caller's native Lore repository
-metadata through Hub. It requires the exact text key `veoveo.sim.project`
-with text value `true`. The initial project branch is the native repository
-default. An explicit branch selects its exact revision once. Definitions and
-their source links remain pinned without following a later head. An unreadable
-or incomplete listing must not be treated as proof of an empty library.
+[Project discovery](src/projects.rs) reads the platform's
+[selected Factory sources](https://github.com/VeoveoAI/veoveo-hub/blob/main/crates/veoveo-hub/DESIGN.md#selected-factory-sources).
+Only a selected MCP declaring `scenarios` contributes a project. Show the
+serving branch and immutable revision. To change branches use Hub selection.
+Read the exact served tree and recheck the binding. A repository tag cannot
+activate it. A retained definition can still open at its exact authorized
+revision. An optional display refresh also requires a selected, authorized
+source and cannot move execution inputs.
 
 ### Browse a simulation before it runs
 

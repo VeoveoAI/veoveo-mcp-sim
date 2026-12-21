@@ -22,13 +22,9 @@ an immutable caller-readable Lore revision. Use its exact scenario URL.
 rover's selected properties before launch. `sim__run` takes the same
 `scenarioUrl` as a native Task.
 
-To publish the package's skill, keep `field-navigation/` beside the model and
-mark the publishing Lore repository's `veoveo.sim.skills` metadata as `true`.
-The caller needs access to that repository, including when a different
-scenario repository links to it. Model inspection of a native Hub file returns the qualified skill URI. Use native
-`skills/list` to discover the package, `skills/get` for its manifest and
-`resources/read` for a manifest file. The publisher's grant is checked on
-every request.
+The model cites the selected Sim MCP's [field navigation guide](../../crates/veoveo-mcp-sim/skills/field-navigation/SKILL.md).
+Use `skills/list` to discover available guides, `skills/get` for a manifest
+and `resources/read` for its declared files. A model reference cannot publish a skill.
 
 Both rovers have the same commanded cruise speed and route length. Each rover
 gets a private model instance with a different traction gain. The run report

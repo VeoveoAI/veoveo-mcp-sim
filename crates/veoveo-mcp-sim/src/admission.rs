@@ -1279,63 +1279,58 @@ pub(crate) fn scenario_projection(bytes: &[u8]) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(parse_scenario(bytes)?)?)
 }
 
-const SIM_PROJECT_KEY: &str = "veoveo.sim.project";
-
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProjectMetadataMatch {
-    key: String,
-    text: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NativeProjectRepository {
+#[serde(deny_unknown_fields)]
+struct FactorySource {
     id: RepositoryId,
     name: String,
-    default_branch: String,
-    matched_metadata: ProjectMetadataMatch,
+    server: veoveo_types::ServerSlug,
+    deployment: veoveo_types::DeploymentId,
+    branch: String,
+    revision: Revision,
+    roots: Vec<String>,
 }
-
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NativeProjectCatalog {
-    repositories: Vec<NativeProjectRepository>,
-    metadata_filter: ProjectMetadataMatch,
+#[serde(deny_unknown_fields)]
+struct ActiveSources {
+    sources: Vec<FactorySource>,
 }
 
-fn project_catalog(bytes: &[u8], metadata: &str) -> Result<Vec<crate::api::ProjectRepository>> {
-    let native: NativeProjectCatalog = serde_json::from_slice(bytes)?;
-    let matched = |value: &ProjectMetadataMatch| value.key == metadata && value.text == "true";
-    ensure!(
-        matched(&native.metadata_filter),
-        "native project metadata query was not verified"
-    );
-    ensure!(
-        native.repositories.len() <= 4096,
-        "project listing exceeds repository bound"
-    );
+fn project_catalog(bytes: &[u8]) -> Result<Vec<crate::api::ProjectRepository>> {
+    let active: ActiveSources = serde_json::from_slice(bytes)?;
+    ensure!(active.sources.len() <= 4096, "too many content sources");
     let mut ids = std::collections::BTreeSet::new();
-    let mut repositories = Vec::new();
-    for entry in native.repositories {
+    let mut deployments = std::collections::BTreeSet::new();
+    let mut projects = Vec::new();
+    for source in active.sources {
         ensure!(
-            matched(&entry.matched_metadata) && ids.insert(entry.id.as_str().to_owned()),
-            "native repository did not explicitly match project metadata"
+            deployments.insert(source.deployment),
+            "duplicate serving deployment"
+        );
+        if !source.roots.iter().any(|root| root == "scenarios") {
+            continue;
+        }
+        ensure!(
+            ids.insert(source.id.as_str().to_owned()),
+            "ambiguous project publisher"
         );
         ensure!(
-            !entry.name.trim().is_empty()
-                && entry.name.len() <= 256
-                && !entry.name.chars().any(char::is_control),
-            "invalid native project name"
+            !source.name.trim().is_empty()
+                && source.name.len() <= 1024
+                && !source.name.chars().any(char::is_control),
+            "invalid project name"
         );
-        veoveo_mcp_repo::contract::BranchName::parse(&entry.default_branch)?;
-        repositories.push(crate::api::ProjectRepository {
-            repository: entry.id,
-            name: entry.name,
-            default_branch: entry.default_branch,
+        veoveo_mcp_repo::contract::BranchName::parse(&source.branch)?;
+        projects.push(crate::api::ProjectRepository {
+            repository: source.id,
+            name: source.name,
+            provider: source.server,
+            deployment: source.deployment,
+            active_branch: source.branch,
+            revision: source.revision,
         });
     }
-    Ok(repositories)
+    Ok(projects)
 }
 
 #[derive(Clone)]
@@ -1369,28 +1364,17 @@ impl Reader {
     }
 
     pub(crate) async fn project_repositories(&self) -> Result<Vec<crate::api::ProjectRepository>> {
-        self.published_repositories(SIM_PROJECT_KEY).await
-    }
-
-    pub(crate) async fn published_repositories(
-        &self,
-        metadata: &'static str,
-    ) -> Result<Vec<crate::api::ProjectRepository>> {
         let mut url = self.base.clone();
         url.set_query(None);
         url.set_fragment(None);
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Hub origin has no path"))?
             .clear()
-            .extend(["lore", "repositories"]);
-        url.query_pairs_mut()
-            .append_pair("metadataKey", metadata)
-            .append_pair("metadataText", "true");
-        // At most 4096 records with bounded names/defaults and one short exact match.
+            .extend(["lore", "active-sources"]);
         let (_, bytes) = self
             .get(url, ReadPhase::Repositories, 4 * 1024 * 1024)
             .await?;
-        project_catalog(&bytes, metadata)
+        project_catalog(&bytes)
     }
 
     /// Native, current-caller-readable repository names. This grants no source access.
@@ -1568,80 +1552,6 @@ impl Reader {
         Ok((pinned, tree))
     }
 
-    /// Find Agent Skills directories in one exact source tree. Every file remains
-    /// bound to the publisher's repository, revision and attributed content address.
-    pub(crate) async fn package_skill_roots(
-        &self,
-        repository: &RepositoryId,
-        branch: &str,
-    ) -> Result<Vec<(SourceIdentity, String)>> {
-        let (revision, tree) = self.tree(repository, branch).await?;
-        let mut entries = std::collections::BTreeSet::new();
-        for entry in tree.entries {
-            if entry.kind != Kind::File {
-                continue;
-            }
-            let Some(skill_root) = entry.path.strip_suffix("/SKILL.md") else {
-                continue;
-            };
-            let (parent, name) = skill_root.rsplit_once('/').unwrap_or(("", skill_root));
-            if safe_relative(skill_root).is_ok() && veoveo_skills::valid_skill_name(name) {
-                entries.insert((parent.to_owned(), name.to_owned()));
-            }
-        }
-        Ok(entries
-            .into_iter()
-            .map(|(path, name)| {
-                (
-                    SourceIdentity {
-                        repository: repository.clone(),
-                        revision: revision.clone(),
-                        path: if path.is_empty() { "/".into() } else { path },
-                    },
-                    name,
-                )
-            })
-            .collect())
-    }
-
-    pub(crate) async fn package_skill_files(
-        &self,
-        source: &SourceIdentity,
-        name: &str,
-    ) -> Result<Vec<(String, Vec<u8>)>> {
-        ensure!(veoveo_skills::valid_skill_name(name), SourceUnavailable);
-        let skill_root = if source.path == "/" {
-            name.to_owned()
-        } else {
-            format!("{}/{name}", source.path)
-        };
-        safe_relative(&skill_root)?;
-        let prefix = format!("{skill_root}/");
-        let exact = format!("@{}", source.revision.as_str());
-        let (_, tree) = self.tree(&source.repository, &exact).await?;
-        let mut files = Vec::new();
-        let mut total = 0;
-        for entry in tree.entries {
-            let Some(path) = entry.path.strip_prefix(&prefix) else {
-                continue;
-            };
-            if entry.kind == Kind::Directory {
-                continue;
-            }
-            ensure!(entry.kind == Kind::File, SourceUnavailable);
-            ensure!(files.len() < veoveo_skills::MAX_FILES, SourceUnavailable);
-            safe_relative(&entry.path)?;
-            let path = path.to_owned();
-            let (_, bytes) = self
-                .input_bytes(&(path.clone(), source.clone(), entry))
-                .await?;
-            total += bytes.len() as u64;
-            ensure!(total <= veoveo_skills::MAX_BYTES, SourceUnavailable);
-            files.push((path, bytes));
-        }
-        Ok(files)
-    }
-
     /// Read one retained input at its recorded native address, with current caller authority.
     pub(crate) async fn verified_input(&self, input: &InputFile) -> Result<Vec<u8>> {
         safe_relative(&input.source_path)?;
@@ -1740,7 +1650,13 @@ impl Reader {
         &self,
         source: &SourceIdentity,
     ) -> Result<SourceIdentity> {
-        let (revision, _) = self.tree(&source.repository, "main").await?;
+        let revision = self
+            .project_repositories()
+            .await?
+            .into_iter()
+            .find(|active| active.repository == source.repository)
+            .ok_or(SourceUnavailable)?
+            .revision;
         Ok(SourceIdentity {
             repository: source.repository.clone(),
             revision,
@@ -2017,9 +1933,11 @@ impl Reader {
     pub(crate) async fn scenario_paths(
         &self,
         repository: &RepositoryId,
-        selector: &str,
+        applied: &Revision,
     ) -> Result<(SourceIdentity, Vec<String>)> {
-        let (revision, tree) = self.tree(repository, selector).await?;
+        let (revision, tree) = self
+            .tree(repository, &format!("@{}", applied.as_str()))
+            .await?;
         let source = SourceIdentity {
             repository: repository.clone(),
             revision,
@@ -3291,48 +3209,27 @@ mod tests {
     }
 
     #[test]
-    fn native_project_metadata_is_exact_and_old_or_unmatched_catalogs_fail_closed() {
-        let marker = serde_json::json!({"key":"veoveo.sim.project","text":"true"});
-        let listing = serde_json::json!({"metadataFilter":marker,"repositories":[{
-            "id":"ab".repeat(16),"name":"A readable project","defaultBranch":"workspace",
-            "matchedMetadata":marker}]});
-        let read = |value: &serde_json::Value| {
-            project_catalog(&serde_json::to_vec(value).unwrap(), SIM_PROJECT_KEY)
+    fn project_discovery_requires_a_selected_scenario_provider_and_a_serving_revision() {
+        let project = serde_json::json!({"id":"ab".repeat(16),"server":"workshop","branch":"experiment",
+            "deployment":"019a5b30-0000-7000-8000-000000000002","name":"Workspace","revision":"cc".repeat(32),"roots":["scenarios","knowledge"]});
+        let read = |sources: serde_json::Value| {
+            project_catalog(&serde_json::to_vec(&serde_json::json!({"sources":sources})).unwrap())
         };
-        let projects = read(&listing).unwrap();
-        assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].default_branch, "workspace");
-        for replacement in [
-            serde_json::json!("TRUE"),
-            serde_json::json!("true "),
-            serde_json::json!(true),
-            serde_json::Value::Null,
-        ] {
-            let mut changed = listing.clone();
-            changed["repositories"][0]["matchedMetadata"]["text"] = replacement;
-            assert!(read(&changed).is_err());
-        }
-        let mut old = listing.clone();
-        old.as_object_mut().unwrap().remove("metadataFilter");
-        assert!(read(&old).is_err());
-        let mut missing = listing.clone();
-        missing["repositories"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("matchedMetadata");
-        assert!(read(&missing).is_err());
-        let mut wrong = listing.clone();
-        wrong["metadataFilter"]["key"] = "other.project".into();
-        assert!(read(&wrong).is_err());
-        let mut duplicate = listing.clone();
-        duplicate["repositories"]
-            .as_array_mut()
-            .unwrap()
-            .push(listing["repositories"][0].clone());
-        assert!(read(&duplicate).is_err());
-        let empty = serde_json::json!({"metadataFilter":marker,"repositories":[]});
-        assert!(read(&empty).unwrap().is_empty());
-        assert!(read(&serde_json::json!({"repositories":[]})).is_err());
+        let projects = read(serde_json::json!([project])).unwrap();
+        assert_eq!(projects[0].active_branch, "experiment");
+        assert_eq!(projects[0].revision.as_str(), "cc".repeat(32));
+        assert!(read(serde_json::json!([project, project])).is_err());
+        let mut bad = project.clone();
+        bad["revision"] = serde_json::json!("main");
+        assert!(read(serde_json::json!([bad])).is_err());
+        let mut unrelated = project.clone();
+        unrelated["roots"] = serde_json::json!(["knowledge"]);
+        assert!(read(serde_json::json!([unrelated])).unwrap().is_empty());
+        assert!(project_catalog(br#"{"repositories":[]}"#).is_err());
+        assert!(
+            serde_json::from_str::<crate::api::ListProjectsRequest>(r#"{"branch":"main"}"#)
+                .is_err()
+        );
     }
 
     #[test]

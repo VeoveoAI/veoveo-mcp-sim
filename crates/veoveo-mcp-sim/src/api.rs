@@ -582,8 +582,6 @@ pub struct SourceLibrary {
 pub struct ListProjectsRequest {
     #[serde(default)]
     pub repository: Option<RepositoryId>,
-    #[serde(default)]
-    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -602,25 +600,14 @@ pub struct SourceRunIdentity {
     pub revision: Revision,
     pub scenario: String,
 }
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectRepository {
     pub repository: RepositoryId,
     pub name: String,
-    pub default_branch: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectBranch {
-    pub name: String,
-    pub revision: Option<Revision>,
-    pub forked_at: Option<Revision>,
-    pub authored_by_caller: Option<bool>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectPin {
-    pub repository: RepositoryId,
+    pub provider: veoveo_types::ServerSlug,
+    pub deployment: veoveo_types::DeploymentId,
+    pub active_branch: String,
     pub revision: Revision,
 }
 #[derive(
@@ -628,10 +615,8 @@ pub struct ProjectPin {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectListing {
-    pub default_branch: Option<String>,
     pub repositories: Vec<ProjectRepository>,
-    pub branches: Vec<ProjectBranch>,
-    pub selected: Option<ProjectPin>,
+    pub selected: Option<ProjectRepository>,
     pub scenarios: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

@@ -35,7 +35,7 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
-function fixture(family, { ownOrigin = true, appLocation = false, holdLocationReplace = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, projectScenarios = null, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, projectDefault = "main", oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusEconomy = undefined, nexusReportId = null, nexusRecording = null, nexusGeographic = undefined, nexusTaskInputReuse = {canApplyMove:true}, refuseFirstRerun = false, holdLaunch = false, liveFamily = null, deferWorkspaceFrames = false } = {}) {
+function fixture(family, { ownOrigin = true, appLocation = false, holdLocationReplace = false, paired = false, deniedAssets = false, historyFailures = 0, missingHistory = false, extraSources = 0, listing = null, explicitReport = false, recordedSelection = null, cancelPending = 0, cancelPermanent = false, taskTiming = false, unknownClock = false, trial = "trial-0002", gameAdverse = false, projectsFixture = false, projectScenarios = null, noProjects = false, emptyProject = false, deniedDefinition = false, deniedProject = false, definitionFailure = null, sameBatch = false, grid = false, projectContext = false, projectPairs = false, failedProjection = null, relatedRuns = {}, library = null, beforeInitialize = [], holdRunRead = false, reportFailures = 0, reportFailureIds = [], reportPages = null, pointUnavailable = false, scenarioData = null, holdScenarioRead = false, nativeHeads = false, partialTrialMedia = false, noTrialMedia = false, defaultRecordingTrial = 'trial-0000', holdAssetsRead = false, definitionSource = null, unequalGrid = false, derivedPages = null, deniedDerived = false, holdDerivedRead = false, deniedDerivedCursor = null, mappedChoices = false, modelIdentity = null, modelPages = null, deniedModel = false, holdModelRead = false, withoutTrialHistory = null, ownAssetsWithoutReviewUri = false, locationPoint = null, missingComparisonMedia = null, semanticOnlySide = null, unavailablePointSide = null, missingStandaloneMedia = false, semanticOnlyStandalone = false, holdListing = false, scorelessTag = false, authoredMotion = false, bareEntry = false, activeBranch = "review", switchProviderOnOpen = false, oldDefinition = false, deniedDiscovery = false, holdProjectList = false, holdTimelineRead = false, modelThumbnail = null, canonicalReview = false, deferredAssets = false, holdNativeAssets = false, deniedNativeAssets = false, nexusOrigin = '', nexusAppOrigin = '', nexusCanRun = Boolean(nexusOrigin), nexusBrowserRun = nexusCanRun && Boolean(nexusAppOrigin), scenarioVehicles = null, nexusTimeline = null, nexusEconomy = undefined, nexusReportId = null, nexusRecording = null, nexusGeographic = undefined, nexusTaskInputReuse = {canApplyMove:true}, refuseFirstRerun = false, holdLaunch = false, liveFamily = null, deferWorkspaceFrames = false } = {}) {
   if(!ownOrigin&&!explicitReport&&!beforeInitialize.length&&(projectsFixture||holdProjectList))beforeInitialize=[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}}];
   const heldTimelineReads = [], heldOriginReads = [], heldNativeAssetReads = [], assetFetches = [];
   const nativeSelections = new Map();
@@ -236,11 +236,11 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
       const args=message.params.arguments;projectCalls.push({name,args});
       if(deniedDiscovery&&!args.repository){respond({isError:true,content:[{text:'Simulation project discovery is unavailable for this request.'}]});return;}
       if(deniedProject&&args.repository){respond({isError:true,content:[{text:'The selected project is unavailable or not readable for this request.'}]});return;}
-      const repository='ab'.repeat(16), revision=((args.branch??projectDefault)==='variation'?(projectContext?'cd':'ef'):(projectContext?'ef':'cd')).repeat(32);
-      const branches=[{name:'main',revision:'ef'.repeat(32)},{name:'variation',revision:'cd'.repeat(32)}];
-      if(!branches.some(branch=>branch.name===projectDefault))branches.push({name:projectDefault,revision});
-      if(!args.repository)value={repositories:noProjects?[]:projectContext?[{repository:'ef'.repeat(16),name:'Unrelated source',defaultBranch:projectDefault},{repository,name:'Team source project',defaultBranch:projectDefault}]:[{repository,name:'Team source project',defaultBranch:projectDefault}],branches:[],scenarios:[]};
-      else value={repositories:[],defaultBranch:projectDefault,branches,selected:{repository,revision},scenarios:emptyProject?[]:projectScenarios??['scenarios/locomotion.rhai']};
+      const repository='ab'.repeat(16), revision=(activeBranch==='variation'?(projectContext?'cd':'ef'):(projectContext?'ef':'cd')).repeat(32);
+      assert.ok(!Object.hasOwn(args,'branch'));
+      const project={repository,name:'Team source project',activeBranch,revision,provider:'workshop',deployment:'019a5b30-0000-7000-8000-000000000001'};
+      if(!args.repository)value={repositories:noProjects?[]:projectContext?[{...project,repository:'ef'.repeat(16),name:'Unrelated source'},project]:[project],scenarios:[]};
+      else value={repositories:[],selected:switchProviderOnOpen?{...project,provider:"replacement"}:project,scenarios:emptyProject?[]:projectScenarios??['scenarios/locomotion.rhai']};
       if(holdProjectList&&!args.repository){const held=value;heldProjectLists.push(()=>respond({structuredContent:held,content:[]}));return;}
       respond({structuredContent:value,content:[]});return;
     }
@@ -345,7 +345,7 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
    messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{view:'runs'}}}});
   }
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report,...(canonicalReview?{}:{view:'runs'})}}}});
-  return {ids,body,calls,moveOffers,emitWindow:(name,event={})=>{if(name==='focus')workspaceFocus=true;if(name==='blur')workspaceFocus=false;return workspaceEvents.get(name)?.(event);},flushWorkspaceFrames:()=>workspaceFrames.splice(0).forEach(callback=>callback()),setHidden:hidden=>{document.hidden=hidden;documentEvents.get('visibilitychange')?.({});},releaseLocationReplace:()=>heldLocationReplaces.shift()?.(),pollTask:()=>scheduledTaskPolls.shift()?.(),releaseLaunch:()=>heldLaunches.shift()?.(),releaseTaskReads:()=>heldTaskReads.splice(0).forEach(reply=>reply()),nativeChoices,assetFetches,releaseNativeAssets:()=>heldNativeAssetReads.splice(0).forEach(reply=>reply()),currentNativeStep:element=>nativeSelections.get(element)?.step,currentNativeSteps:()=>[...nativeSelections.values()].map(selection=>selection.step),releaseTimelineReads:()=>heldTimelineReads.splice(0).forEach(reply=>reply()),releaseOriginReads:()=>heldOriginReads.splice(0).forEach(reply=>reply()),denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),releaseListingRead:index=>heldListingReads.splice(index,1).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseScenarioRead:()=>heldScenarioReads.shift()?.(),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
+  return {ids,body,calls,moveOffers,selectDeployment:branch=>{activeBranch=branch;ids.get('refresh').onclick();},emitWindow:(name,event={})=>{if(name==='focus')workspaceFocus=true;if(name==='blur')workspaceFocus=false;return workspaceEvents.get(name)?.(event);},flushWorkspaceFrames:()=>workspaceFrames.splice(0).forEach(callback=>callback()),setHidden:hidden=>{document.hidden=hidden;documentEvents.get('visibilitychange')?.({});},releaseLocationReplace:()=>heldLocationReplaces.shift()?.(),pollTask:()=>scheduledTaskPolls.shift()?.(),releaseLaunch:()=>heldLaunches.shift()?.(),releaseTaskReads:()=>heldTaskReads.splice(0).forEach(reply=>reply()),nativeChoices,assetFetches,releaseNativeAssets:()=>heldNativeAssetReads.splice(0).forEach(reply=>reply()),currentNativeStep:element=>nativeSelections.get(element)?.step,currentNativeSteps:()=>[...nativeSelections.values()].map(selection=>selection.step),releaseTimelineReads:()=>heldTimelineReads.splice(0).forEach(reply=>reply()),releaseOriginReads:()=>heldOriginReads.splice(0).forEach(reply=>reply()),denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),releaseListingRead:index=>heldListingReads.splice(index,1).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseScenarioRead:()=>heldScenarioReads.shift()?.(),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -548,7 +548,7 @@ test('Projects opens a real source definition without any prior report and keeps
  assert.equal(app.openedReports.length,0);
  const requests=app.projectCalls.filter(call=>call.name==='inspect_scenario');
  assert.equal(requests.length,1);assert.equal(requests[0].args.revision,'cd'.repeat(32));assert.equal(requests[0].args.scenario,'scenarios/locomotion.rhai');
- const branch=app.ids.get('project-branch');branch.value='variation';branch.onchange();await settle();
+ app.selectDeployment('variation');await settle();
  assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').at(-1).args.revision,'ef'.repeat(32));
  assert.equal(app.ids.get('error').textContent,'');
  app.ids.get('view-runs').onclick();assert.equal(app.ids.get('run-view').hidden,false);
@@ -600,11 +600,11 @@ test('four-trial grid keeps four real projection slots, applies explicit initial
 });
 
 
-test('Projects starts at the selected readable project default with native participant labels',async()=>{
+test('Projects opens the active provider for the recorded project with native participant labels',async()=>{
  const app=fixture('motion',{ownOrigin:false,projectContext:true,projectPairs:true});await settle();
  app.ids.get('view-projects').onclick();await settle();
  assert.equal(app.ids.get('project-repository').value,'ab'.repeat(16));
- assert.equal(app.ids.get('project-branch').value,'main');
+ assert.equal(app.ids.get('project-branch').value,'review');
  const text=app.ids.get('project-inspection').textContent;assert.match(text,/Red participant/);assert.match(text,/Blue participant/);
 });
 test('a retained null-physical failure surfaces its literal diagnostic without inventing a launch phase',async()=>{
@@ -1569,7 +1569,7 @@ test('literal Projects view input opens discovery before or after initialization
 
 test('empty Rhai branch retains exact native Files navigation without another source read or branch scan',async()=>{
  const app=fixture('motion',{ownOrigin:false,projectsFixture:true,emptyProject:true,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}}]});await settle();
- const view=app.ids.get('project-inspection');assert.match(view.textContent,/This revision has no current simulation entry points in scenarios\//);assert.match(view.textContent,/Choose another branch or browse its files/);
+ const view=app.ids.get('project-inspection');assert.match(view.textContent,/This revision has no current simulation entry points in scenarios\//);assert.match(view.textContent,/Choose another project or browse its files/);
  const files=view.querySelectorAll('button').find(b=>b.textContent==='Browse pinned project files ↗');assert.ok(files);await files.onclick();await settle();
  const links=app.nativeCalls.filter(c=>c.method==='ui/open-link');assert.equal(links.length,1);
  const url=new URL(links[0].params.url,'https://hub.example');assert.equal(url.pathname,'/apps/repo/activity');
@@ -1726,18 +1726,27 @@ test('empty Artifact candidate pages lead to the first retained run through the 
  assert.equal(app.ids.get('more').hidden,true);
 });
 
-test('Projects uses the actual native default branch rather than main or a matching historical run', async () => {
- const app=fixture('motion',{ownOrigin:false,bareEntry:true,projectsFixture:true,projectContext:true,projectDefault:'workspace'});
+test('Projects refuses a changed provider even at the same repository revision',async()=>{
+ const app=fixture('motion',{ownOrigin:false,projectsFixture:true,switchProviderOnOpen:true});
+ await settle();app.ids.get('view-projects').onclick();await settle();
+ assert.match(app.ids.get('project-inspection').textContent,/selected MCP changed/);
+ assert.equal(app.ids.get('project-branch').value,'');
+ assert.ok(!app.calls.includes('inspect_scenario'));
+});
+
+test('Projects follows the serving MCP through a Hub selection change', async () => {
+ const app=fixture('motion',{ownOrigin:false,projectsFixture:true,activeBranch:'workspace'});
+ await settle();app.ids.get('view-projects').onclick();
  await settle();
  assert.equal(app.ids.get('project-branch').value,'workspace');
- assert.match(app.ids.get('project-branch').textContent,/workspace · default/);
+ assert.match(app.ids.get('project-branch').textContent,/workshop · workspace/);
+ assert.equal(app.ids.get('project-branch').disabled,true);
  assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').length,1);
  assert.equal(app.projectCalls.filter(call=>call.name==='list_projects').length,2);
- app.ids.get('project-branch').value='variation';
- app.ids.get('project-branch').onchange();
+ app.selectDeployment('variation');
  await settle();
  assert.equal(app.ids.get('project-branch').value,'variation');
- assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').at(-1).args.revision,'cd'.repeat(32));
+ assert.equal(app.projectCalls.filter(call=>call.name==='inspect_scenario').at(-1).args.revision,'ef'.repeat(32));
 });
 
 test('historical definitions retain source and related evidence without hosted training launch', async () => {
@@ -1792,8 +1801,7 @@ test('an explicitly selected empty revision retains native files and readable re
   listing:[{report:'old-json-run',outcome:'failed',createdAt:'2026-11-24T06:00:00Z',
    source:{repository,revision,scenario:'scenarios/retained.json'}}]});
  await settle();
- app.ids.get('project-branch').value='variation';
- app.ids.get('project-branch').onchange();
+ app.selectDeployment('variation');
  await settle();
  const panel=app.ids.get('project-inspection');
  assert.equal(app.ids.get('project-branch').value,'variation');
@@ -2190,8 +2198,7 @@ test('a selected Nexus project clears a late vehicle result and shows a fresh re
  const panel=app.ids.get('project-inspection');
  const inspect=()=>panel.querySelectorAll('button').find(button=>button.textContent==='Inspect vehicles').onclick();
  const old=inspect();await settle();
- app.ids.get('project-branch').value='variation';
- app.ids.get('project-branch').onchange();await settle();
+ app.selectDeployment('variation');await settle();
  const fresh=inspect();await settle();
  app.releaseScenarioReads();await Promise.all([old,fresh]);await settle();
  assert.match(panel.textContent,/could not be inspected/);

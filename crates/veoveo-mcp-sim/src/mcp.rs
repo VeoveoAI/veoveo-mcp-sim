@@ -105,11 +105,11 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
         .uses(ArtifactPermission::ArtifactsRead.name())
         .uses(ArtifactPermission::ArtifactsWrite.name())
         .tool::<ListProjectsRequest, _, _>(
-            "Discover caller-readable repositories explicitly marked by native simulation-project text metadata. Open their actual default or an explicitly selected branch and inspect pinned definitions independently of launch compatibility. This does not start physics.",
+            "List active scenario providers, or browse a project's exact serving revision. Hub selects the branch. This does not start physics.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move {
                 let reader = domain.reader(&context)?;
-                crate::projects::list(request, context, reader).await
+                crate::projects::list(request, reader).await
             },
         )
         .tool::<InspectScenarioRequest, _, _>(
@@ -352,15 +352,6 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
         .ontology_action::<crate::api::actions::RunActions,InspectRunRequest>(crate::nexus::actions::RunAction::ReviewReplay.binding())
         .ontology_action::<crate::api::actions::RunActions,crate::nexus::compare::Request>(crate::nexus::actions::RunAction::CompareFork.binding())
         .ontology_action::<crate::api::actions::RunActions,RunCall>(crate::nexus::actions::RunAction::Continue.binding());
-    let routes = routes.scoped_skills(
-        RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
-        |domain, context| async move {
-            crate::package_skills::list(domain.reader(&context)?).await
-        },
-        |domain, address, context| async move {
-            crate::package_skills::get(domain.reader(&context)?, address).await
-        },
-    );
     app::register(routes)
         .app_tools(
             &app::uri(),
@@ -434,7 +425,7 @@ impl McpServerContract for SimContract {
         config.capabilities = capabilities;
         config.server_info = rmcp::model::Implementation::new("sim", env!("CARGO_PKG_VERSION"));
         let instructions = format!(
-            "Runs finite Bevy and Nexus world simulations as sim__run Tasks with scenarioUrl. Read sim://rhai/scenario for Rhai bindings and use sim__list_scenario_vehicles to inspect a scenario. Use skills/list for package guidance. Read {DELIVERY_GUIDE} for measured replay, native TimelineTree, reruns, forks, live moves and pinned delivery metrics. Use sim__resolve_metric and sim__compute_metric with exact Lore definitions."
+            "Runs finite Bevy and Nexus world simulations as sim__run Tasks with scenarioUrl. Read sim://rhai/scenario for Rhai bindings and use sim__list_scenario_vehicles to inspect a scenario. Use skills/list for guidance and skill://sim/field-navigation/SKILL.md for rover controls. Read {DELIVERY_GUIDE} for measured replay, native TimelineTree, reruns, forks, live moves and pinned delivery metrics. Use sim__resolve_metric and sim__compute_metric with exact Lore definitions."
         );
         config.instructions = Some(instructions);
         config
@@ -508,29 +499,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn projects_use_only_the_applied_scenario_source_and_recheck_after_the_tree_read() {
+        use axum::{
+            Json, Router,
+            extract::{Path, State},
+            routing::get,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU8, Ordering},
+        };
+        use veoveo_hub_sdk::hosting::testing::TestMesh;
+
+        const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        type Mode = Arc<AtomicU8>;
+        async fn sources(State(mode): State<Mode>) -> Json<serde_json::Value> {
+            let state = mode.load(Ordering::SeqCst);
+            if state == 2 {
+                return Json(json!({"sources":[]}));
+            }
+            Json(
+                json!({"sources":[{"id":ID,"name":"Workshop","server":"lab","branch":"experiment",
+                "deployment":"019a5b30-0000-7000-8000-000000000001","revision":"b".repeat(64),"roots":["scenarios"]}]}),
+            )
+        }
+        async fn tree(
+            State(mode): State<Mode>,
+            Path((id, selector)): Path<(String, String)>,
+        ) -> impl axum::response::IntoResponse {
+            assert_eq!(id, ID);
+            assert_eq!(selector, format!("@{}", "b".repeat(64)));
+            let state = mode.load(Ordering::SeqCst);
+            if state == 1 {
+                mode.store(2, Ordering::SeqCst);
+            }
+            (
+                [(
+                    "lore-revision",
+                    if state == 3 { "c" } else { "b" }.repeat(64),
+                )],
+                Json(
+                    json!({"entries":[{"path":"scenarios/motion.rhai","type":"file"},{"path":"other.rhai","type":"file"}]}),
+                ),
+            )
+        }
+        veoveo_hub_sdk::tls::install().unwrap();
+        let mode = Mode::default();
+        let mut mesh = TestMesh::bind().await;
+        let base = mesh.base().clone();
+        let calls = mesh.register(super::AUTHORIZATION.clone());
+        mesh.hub_route(
+            Router::new()
+                .route("/lore/active-sources", get(sources))
+                .route("/lore/repositories/{repository}/tree/{selector}", get(tree))
+                .with_state(mode.clone()),
+        );
+        mesh.serve(
+            testing::for_domain::<SimMcp>()
+                .calls(calls)
+                .handler(move || Hosted::new(SimMcp::new(base.clone(), reqwest::Client::new())))
+                .build(),
+        );
+        let caller = mesh.granting([SimPermission::RunsRead.name()]).start();
+        let listed = caller.call("sim", "list_projects", json!({})).await;
+        let item = &listed["result"]["structuredContent"]["repositories"][0];
+        assert_eq!(item["activeBranch"], "experiment", "{listed}");
+        let selected = caller
+            .call("sim", "list_projects", json!({"repository":ID}))
+            .await;
+        let result = &selected["result"]["structuredContent"];
+        assert_eq!(&result["selected"], item, "{selected}");
+        assert_eq!(result["scenarios"], json!(["scenarios/motion.rhai"]));
+        for state in [1, 2, 3] {
+            mode.store(state, Ordering::SeqCst);
+            let refused = caller
+                .call("sim", "list_projects", json!({"repository":ID}))
+                .await;
+            assert!(
+                refused["result"]["isError"] == true || refused["error"].is_object(),
+                "{refused}"
+            );
+            assert!(!refused.to_string().contains("motion.rhai"));
+        }
+    }
+
+    #[tokio::test]
     async fn simulation_guides_are_listed_and_read_through_mcp() {
-        use axum::{Json, Router, extract::Query, routing::get};
         use rmcp::model::{GetSkillResult, SkillResources, SubscriptionsListenRequestParams};
-        use std::collections::HashMap;
         use veoveo_hub_sdk::hosting::testing::TestMesh;
 
         veoveo_hub_sdk::tls::install().unwrap();
         let mut mesh = TestMesh::bind().await;
         let base = mesh.base().clone();
         let calls = mesh.register(super::AUTHORIZATION.clone());
-        // The scoped route follows the caller's ordinary Lore catalog, even
-        // when no publishers match. TestMesh authenticates the exchanged token.
-        mesh.hub_route(Router::new().route(
-            "/lore/repositories",
-            get(|Query(query): Query<HashMap<String, String>>| async move {
-                assert_eq!(query["metadataKey"], "veoveo.sim.skills");
-                assert_eq!(query["metadataText"], "true");
-                Json(json!({
-                    "repositories": [],
-                    "metadataFilter": { "key": "veoveo.sim.skills", "text": "true" }
-                }))
-            }),
-        ));
+        // No Lore endpoint is mounted. Discovery must work with the selected MCP alone.
         mesh.serve(
             testing::for_domain::<SimMcp>()
                 .calls(calls)
@@ -542,6 +604,30 @@ mod tests {
         let skills = listed["result"]["skills"]
             .as_array()
             .unwrap_or_else(|| panic!("guide discovery failed: {listed}"));
+        let model = include_str!("../../../examples/nexus-delivery/model.json");
+        let mut descriptor: serde_json::Value = serde_json::from_str(model).unwrap();
+        let vehicle: crate::api::vehicle::ModelDescriptor =
+            serde_json::from_value(descriptor.clone()).unwrap();
+        assert_eq!(vehicle.skills.len(), 1);
+        let guide = vehicle.skills[0].as_str();
+        assert!(skills.iter().any(|skill| skill["uri"] == guide));
+        let nested = caller
+            .request(
+                "sim",
+                "resources/read",
+                json!({
+                    "uri": "skill://sim/field-navigation/references/route.md"
+                }),
+            )
+            .await;
+        assert_eq!(
+            nested["result"]["contents"][0]["text"],
+            include_str!("../skills/field-navigation/references/route.md")
+        );
+        descriptor["skills"] = json!([{"path":"field-navigation/SKILL.md"}]);
+        assert!(
+            serde_json::from_value::<crate::api::vehicle::ModelDescriptor>(descriptor).is_err()
+        );
         let uri = DELIVERY_GUIDE;
         let source = include_str!("../skills/run-delivery/SKILL.md");
         let entry = skills.iter().find(|skill| skill["uri"] == uri).unwrap();

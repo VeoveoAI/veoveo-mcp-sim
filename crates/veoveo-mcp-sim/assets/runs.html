@@ -1147,7 +1147,7 @@ output {
 <article id="inspection" aria-live="polite"><div class="empty"><div class="eyebrow">Simulation</div><h1>Reading your recent runs</h1><p>A run brings together its selected robot, environment, recorded observations and native decisions.</p></div></article>
 </div>
 <section id="project-view" hidden aria-label="Simulation projects">
-<div class="project-choices"><label>Project<select id="project-repository" aria-label="Source project"></select></label><label>Branch<select id="project-branch" aria-label="Source branch"></select></label></div>
+<div class="project-choices"><label>Project<select id="project-repository" aria-label="Source project"></select></label><label>Serving revision<select disabled id="project-branch" aria-label="Selected MCP branch and revision"></select></label></div>
 <div class="project-layout"><aside><h2>Simulation definitions</h2><div id="project-scenarios" class="run-list"></div></aside><article id="project-inspection" aria-live="polite"></article></div>
 </section>
 </main>
@@ -3392,7 +3392,7 @@ function relatedScenarioRuns(reports, source) {
   && report.source.revision === source.revision && report.source.scenario === source.scenario);
 }
 function projectBrowser() {
- const state = {repositories:[], branches:[], repository:null, branch:null, pin:null, scenario:null, query:0, active:false, focusedRun:null, inspection:null};
+ const state = {repositories:[], repository:null, branch:null, pin:null, scenario:null, query:0, active:false, focusedRun:null, inspection:null};
  const projectSelect = $('project-repository'), branchSelect = $('project-branch');
  const definitions = $('project-scenarios'), review = $('project-inspection');
  let resetPendingInspection=null;
@@ -3430,17 +3430,17 @@ function projectBrowser() {
   state.inspection=null;state.focusedRun=selected?.report;
   const query = ++state.query;
   message('Reading projects you can access…');
-  state.repositories=[];state.branches=[];state.pin=null;state.scenario=null;
+  state.repositories=[];state.pin=null;state.scenario=null;
   options(projectSelect,[]);options(branchSelect,[]);definitions.replaceChildren();
   try {
    const data = await tool('list_projects', {});
    if (query !== state.query) return;
    state.repositories = data.repositories;
    const selectedRepository=selected?.document?.inputs?.project?.repository??selected?.replayArguments?.repository;
-   const preferred=state.repository||data.repositories.find(project=>project.repository===selectedRepository)?.repository;
+   const preferred=data.repositories.find(project=>project.repository===(state.repository||selectedRepository))?.repository;
    options(projectSelect, data.repositories.map(project => ({value:project.repository,label:project.name})), preferred);
-   if (!data.repositories.length) { options(branchSelect,[]); message('No readable repositories are marked as simulation projects.'); return; }
-   await branches(projectSelect.value);
+   if (!data.repositories.length) { options(branchSelect,[]); message('No active MCP offers a readable simulation project.'); return; }
+   await openProject(projectSelect.value);
   } catch (failure) {
    if(query === state.query) {
     state.repository=null;state.branch=null;state.pin=null;state.inspection=null;
@@ -3449,50 +3449,38 @@ function projectBrowser() {
    }
   }
  }
- async function branches(repository) {
+ async function openProject(repository) {
   clearProjectPrefill();clearProjectInspection();
   modelRunsState=null;requestedModelRuns=null;
-  const priorBranch=state.repository===repository?state.branch:null;
+  const project=state.repositories.find(item=>item.repository===repository);
   const query = ++state.query;
-  state.repository = repository; state.pin = null; state.scenario = null; state.inspection = null;
-  definitions.replaceChildren(); options(branchSelect,[]); message('Reading project branches…');
+  state.repository = repository; state.branch=null; state.pin = null; state.scenario = null; state.inspection = null;
+  definitions.replaceChildren(); options(branchSelect,[]); message('Reading the selected MCP revision…');
   try {
    const data = await tool('list_projects', {repository});
    if(query !== state.query) return;
-   state.branches = data.branches;
-   const preferred = data.branches.some(branch => branch.name === priorBranch) ? priorBranch : data.defaultBranch;
-   options(branchSelect, data.branches.map(branch => ({value:branch.name,label:branch.name+(branch.name===data.defaultBranch?' · default':'')})), preferred);
-   if(!preferred||!data.branches.some(branch=>branch.name===preferred)) {
-    state.branch=null;message('The repository’s default branch is unavailable for this request. Choose a readable branch.');return;
+   if(!project?.activeBranch||!project.provider||!project.deployment||!project.revision||['repository','provider','deployment','activeBranch','revision'].some(key=>data.selected?.[key]!==project[key])){
+    message('The selected MCP changed. Refresh projects to load its current revision.');return;
    }
-   if(preferred===data.defaultBranch&&data.selected)await showScenarios(data,preferred);
-   else await selectBranch(preferred);
+   const branch=project.activeBranch;
+   options(branchSelect,[{value:branch,label:project.provider+' · '+branch+' · '+project.revision.slice(0,12)}]);
+   branchSelect.value=branch;branchSelect.disabled=true;
+   await showScenarios(data,branch);
   } catch(failure) { if(query === state.query) message(failure.message); }
  }
  async function showScenarios(data,branch) {
-  state.branch=branch;state.pin=data.selected;
+  state.branch=branch;state.pin={repository:data.selected.repository,revision:data.selected.revision};
   for(const path of data.scenarios) {
    const button = node('button', human(path), 'run-item');
    button.dataset.scenario = path; button.setAttribute('aria-pressed','false');
    button.onclick = () => {acceptScenarioResult=false;chooseDefinition(path)}; definitions.append(button);
   }
   if(!data.scenarios.length) {
-   message('This revision has no current simulation entry points in scenarios/. Choose another branch or browse its files.');
+   message('This revision has no current simulation entry points in scenarios/. Choose another project or browse its files.');
    const files=projectFilesUrl(state.pin);if(files)review.append(link('Browse pinned project files ↗',files));
    related({source:state.pin},review);return;
   }
   await chooseDefinition(data.scenarios[0]);
- }
- async function selectBranch(branch) {
-  clearProjectPrefill();clearProjectInspection();
-  const query = ++state.query;
-  state.branch = branch; state.pin = null; state.scenario = null; state.inspection = null;
-  definitions.replaceChildren(); message('Reading simulation definitions at this branch…');
-  try {
-   const data = await tool('list_projects', {repository:state.repository,branch});
-   if(query !== state.query) return;
-   await showScenarios(data,branch);
-  } catch(failure) { if(query === state.query) message(failure.message); }
  }
  function sourceScene(selection) {
   const panel = node('section',undefined,'project-scene');
@@ -3631,9 +3619,9 @@ function projectBrowser() {
   clearProjectInspection();
   ++state.query;state.repository=source.repository;state.branch=null;state.pin={repository:source.repository,revision:source.revision};state.scenario=source.scenario;state.focusedRun=selected?.report;state.inspection=null;
   const first=data?Object.values(data.selections)[0]:null;
-  state.repositories=[{repository:source.repository,name:first?.projectName||'Selected project'}];state.branches=[];
+  state.repositories=[{repository:source.repository,name:first?.projectName||'Selected project'}];
   options(projectSelect,[{value:source.repository,label:state.repositories[0].name}],source.repository);
-  options(branchSelect,[{value:'@'+source.revision,label:'Revision '+source.revision.slice(0,12)}]);branchSelect.disabled=true;
+  options(branchSelect,[{value:'@'+source.revision,label:'Revision '+source.revision.slice(0,12)}]);branchSelect.value='@'+source.revision;branchSelect.disabled=true;
   definitions.replaceChildren();const choice=node('button',human(source.scenario),'run-item');choice.dataset.scenario=source.scenario;choice.setAttribute('aria-pressed','true');choice.onclick=()=>{acceptScenarioResult=false;return chooseDefinition(source.scenario)};definitions.append(choice);
   mode(true);
   if(data)renderDefinition(data);
@@ -3645,11 +3633,11 @@ function projectBrowser() {
   message('The selected pinned definition could not be opened for this request.');pinnedNexusAction(review,pinnedScenarioUrl(nexusOrigin,{...state.pin,scenario:state.scenario}));
   const retry=node('button','Retry pinned definition');retry.onclick=()=>inspect(state.scenario);review.append(retry);
  }
- projectSelect.onchange = () => {acceptScenarioResult=false;branches(projectSelect.value)};
- branchSelect.onchange = () => {acceptScenarioResult=false;selectBranch(branchSelect.value)};
+ projectSelect.onchange = () => {acceptScenarioResult=false;openProject(projectSelect.value)};
+
  $('view-projects').onclick = () => {leaveControls();acceptScenarioResult=false;requestedProjects=true;mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(!state.repositories.length)repositories();};
  $('view-runs').onclick = () => {leaveControls();closeScenarioEntry();requestedProjects=false;acceptScenarioResult=false;requestedSource=null;pushedScenario=null;++state.query;mode(false);if(initialized&&!selected&&!currentTask&&!startingTask)void automaticList(true);};
- return {state,mode,repositories,branches,selectBranch,inspect,accept,failed,refreshRelated};
+ return {state,mode,repositories,openProject,inspect,accept,failed,refreshRelated};
 }
 /* project-browser:end */
 

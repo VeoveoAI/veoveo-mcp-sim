@@ -1,30 +1,13 @@
 //! Server-side caller-admitted model references and Rhai discovery.
 use super::fetch::Source;
-use crate::api::vehicle::{
-    ModelDocument, ModelSkillReference, NumericProperty, PropertyAccess, VehicleModel,
-};
+use crate::api::vehicle::{ModelDocument, NumericProperty, PropertyAccess, VehicleModel};
 use crate::physics_kernel::model;
 pub(super) use crate::physics_kernel::model::{Compiled, effective};
 use anyhow::Result;
 use rhai::{Array, Dynamic, Engine};
 
 pub(super) fn compile(source: &Source) -> Result<Compiled> {
-    let mut model = model::compile(&source.bytes)?;
-    if let Some(native) = &source.native_lore {
-        model.info.skill_uris = model
-            .info
-            .descriptor
-            .skills
-            .iter()
-            .filter_map(|reference| match reference {
-                ModelSkillReference::Published(uri) => Some(uri.clone()),
-                ModelSkillReference::Relative { path } => {
-                    crate::package_skills::reference(native, path)
-                }
-            })
-            .collect();
-    }
-    Ok(model)
+    model::compile(&source.bytes)
 }
 
 pub(super) fn register(engine: &mut Engine) {

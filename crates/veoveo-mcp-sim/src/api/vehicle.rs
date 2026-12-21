@@ -25,7 +25,7 @@ pub struct ScenarioVehiclesRequest {
 pub struct VehicleModel {
     pub sha256: Digest,
     pub descriptor: ModelDescriptor,
-    /// Published references scoped to the descriptor or its native package.
+    /// Authored MCP references. The selected provider determines availability.
     pub skill_uris: Vec<ResourceUri>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assembly: Option<AssemblyDescription>,
@@ -67,7 +67,7 @@ pub struct ModelDescriptor {
     #[serde(default)]
     pub documentation: Vec<ModelDocument>,
     #[serde(default)]
-    pub skills: Vec<ModelSkillReference>,
+    pub skills: Vec<ResourceUri>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assembly: Option<AssemblyBindings>,
 }
@@ -135,13 +135,6 @@ pub enum AssemblyJointKind {
     Fixed,
     Continuous,
     Revolute,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(untagged)]
-pub enum ModelSkillReference {
-    Published(ResourceUri),
-    Relative { path: String },
 }
 
 #[derive(

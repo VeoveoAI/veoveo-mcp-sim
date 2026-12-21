@@ -31,9 +31,11 @@ contributor. A model's or report's display label cannot establish an event type.
   models and effective properties. Call `sim__inspect_vehicle` with
   `{"modelUrl":"…"}` for a particular module's digest, descriptor, and declared
   tunable bounds, controls, observations and optional assembly.
-- Use `skills/list` for discoverable package guidance. When a model descriptor
-  returns a `skillUris` entry, use `skills/get` with that URI and `resources/read`
-  for the manifest files. Each read uses the package's current grants.
+- Use `skills/list` to find guidance from the selected MCPs. Match a model's
+  `skillUris` against that listing. Use `skills/get` with the listed URI and
+  `resources/read` for its files. A model reference grants no access.
+- Use `sim__list_projects` to find active projects. Supply only `repository` to
+  open one at its serving revision. Change the provider selection through Hub.
 
 ## Start and follow a Task
 

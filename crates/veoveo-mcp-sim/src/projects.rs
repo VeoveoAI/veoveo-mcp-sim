@@ -2,8 +2,8 @@
 use crate::{
     admission::{Reader, safe_relative},
     api::{
-        InspectScenarioRequest, ListProjectsRequest, ProjectBranch, ProjectListing, ProjectPin,
-        Revision, ScenarioInspection, SourceAncestry, SourceRunIdentity,
+        InspectScenarioRequest, ListProjectsRequest, ProjectListing, ScenarioInspection,
+        SourceAncestry, SourceRunIdentity,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -12,7 +12,6 @@ use std::{collections::BTreeMap, time::Duration};
 use tokio::time::Instant;
 use veoveo_hub_sdk::hosting::{ClientContext, ToolError};
 use veoveo_mcp_artifact::client::ArtifactClient;
-use veoveo_mcp_repo::contract::{ActivityRequest, BranchName, RepositoryId};
 
 fn refused() -> ToolError {
     ToolError::Rejected("The selected project or simulation source is unavailable or not readable for this request.".into())
@@ -20,66 +19,32 @@ fn refused() -> ToolError {
 
 pub async fn list(
     request: ListProjectsRequest,
-    context: RequestContext<RoleServer>,
     reader: Reader,
 ) -> Result<ProjectListing, ToolError> {
-    let client = context.client()?;
     let result = tokio::time::timeout(Duration::from_secs(35), async {
         let mut output = ProjectListing::default();
         let repositories = reader.project_repositories().await?;
         let Some(repository) = request.repository else {
-            ensure!(request.branch.is_none(), "branch requires repository");
             output.repositories = repositories;
             return Ok::<_, anyhow::Error>(output);
         };
-        let default_branch = repositories
+        let project = repositories
             .into_iter()
             .find(|entry| entry.repository == repository)
-            .context("selected repository is not a native simulation project")?
-            .default_branch;
-        output.default_branch = Some(default_branch.clone());
-        let activity = client
-            .call(ActivityRequest {
-                repository: Some(RepositoryId::parse(repository.as_str())?),
-                branch: None,
-                cursor: None,
-                limit: Some(1),
-            })
-            .timeout(Duration::from_secs(15))
+            .context("no active project")?;
+        let (source, scenarios) = reader
+            .scenario_paths(&repository, &project.revision)
             .await?;
-        ensure!(activity.branches.len() <= 4096, "branch list exceeds bound");
-        for branch in activity.branches {
-            output.branches.push(ProjectBranch {
-                name: branch.name.as_str().to_owned(),
-                revision: branch
-                    .latest
-                    .as_ref()
-                    .map(|push| Revision::try_from(push.revision.as_str().to_owned()))
-                    .transpose()
-                    .map_err(anyhow::Error::msg)?,
-                forked_at: branch
-                    .latest
-                    .as_ref()
-                    .and_then(|push| push.forked_at.as_ref())
-                    .map(|revision| Revision::try_from(revision.as_str().to_owned()))
-                    .transpose()
-                    .map_err(anyhow::Error::msg)?,
-                authored_by_caller: branch.latest.map(|push| push.by.yours),
-            });
-        }
-        let branch = request.branch.unwrap_or(default_branch);
-        BranchName::parse(&branch)?;
         ensure!(
-            output.branches.iter().any(|entry| entry.name == branch),
-            "branch is not currently readable"
+            reader.project_repositories().await?.contains(&project),
+            "project binding changed"
         );
-        let (source, scenarios) = reader.scenario_paths(&repository, &branch).await?;
-        output.selected = Some(ProjectPin {
-            repository,
-            revision: source.revision,
-        });
+        ensure!(
+            source.revision == project.revision,
+            "project revision mismatch"
+        );
+        output.selected = Some(project);
         output.scenarios = scenarios;
-
         Ok(output)
     })
     .await;

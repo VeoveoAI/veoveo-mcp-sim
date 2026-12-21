@@ -39,8 +39,6 @@ pub mod history;
 pub mod mcp;
 #[cfg(feature = "server")]
 mod nexus;
-#[cfg(feature = "server")]
-mod package_skills;
 #[cfg(feature = "nexus-kernel")]
 pub mod physics_kernel;
 #[cfg(feature = "server")]
