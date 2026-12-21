@@ -1199,6 +1199,7 @@ mod gpu_integration {
             .await
             .unwrap();
         assert_eq!(admitted.input.visuals.len(), 10);
+        let vehicles = loaded.scenario.vehicles.clone();
         let directory = tempfile::tempdir().unwrap();
         let store = directory.path().join("husky.redb");
         let solver_store = store.clone();
@@ -1279,7 +1280,7 @@ mod gpu_integration {
         assert_eq!(result.mission_outcome, "completed");
         assert_eq!(replay.observations.len(), 2);
         assert_ne!(replay.observations[0].tick, replay.observations[1].tick);
-        assert_husky_native_deliveries(&store, &result, &replay);
+        assert_husky_native_deliveries(&store, &result, &replay, &vehicles);
         if let Some(verifier) = graded_verifier {
             check_graded_browser_verifier(verifier, &replay);
         }
@@ -1349,10 +1350,21 @@ mod gpu_integration {
         path: &std::path::Path,
         result: &physics::Recording,
         replay: &crate::api::replay::Replay,
+        vehicles: &[Rover],
     ) {
         use crate::api::live::PoseObservation;
-        use axionomy::paths::Paths;
+        use axionomy::paths::{Exchange, Paths};
         use axionomy_store::{Store, Target};
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Arrival {
+            pose: PoseObservation,
+            distance_m: f32,
+            speed_mps: f32,
+            settled_ticks: u32,
+            grounded: bool,
+        }
 
         let store = Store::open(path).unwrap();
         let mut previous = axionomy_engine::Engine::new(store.clone())
@@ -1397,9 +1409,22 @@ mod gpu_integration {
                 .definition(&format!("{event}/observation").parse().unwrap())
                 .unwrap()
                 .unwrap();
-            let (tick, observed): (u32, PoseObservation) = serde_json::from_slice(&bytes).unwrap();
+            let (tick, arrival, exchange): (u32, Arrival, Exchange) =
+                serde_json::from_slice(&bytes).unwrap();
             assert_eq!(tick, delivery.tick);
+            assert_eq!(&exchange, receipt.exchange());
+            let observed = arrival.pose;
             assert_eq!(observed.entity, delivery.entity);
+            let config = vehicles
+                .iter()
+                .find(|v| v.entity == observed.entity)
+                .unwrap();
+            assert!(arrival.grounded);
+            assert!(arrival.settled_ticks >= config.settle_ticks);
+            assert!((0.0..=config.arrival_radius_m).contains(&arrival.distance_m));
+            assert!(
+                (0.0..=crate::physics_kernel::MAX_SETTLED_SPEED_MPS).contains(&arrival.speed_mps)
+            );
             let index = replay
                 .vehicles
                 .iter()

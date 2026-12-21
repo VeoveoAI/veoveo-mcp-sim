@@ -877,6 +877,12 @@ An identical retry of a committed observation recovers the same point and
 receipt. Reusing its identity with changed facts fails. Sim does not advance
 a second semantic counter as another source of truth.
 
+A settled arrival records the tick, the measured arrival and the bound
+exchange together. Check the pose against the observation link at that
+tick, the distance and settling interval against the admitted vehicle
+settings, and the exchange against the replayed native receipt. The
+measurement includes speed and ground support at the decision boundary.
+
 Use the same native transaction for an observation or an accepted
 economic move. For a selected move, let Studio resolve the candidate and
 assess its exact exchange at the chosen point. Carry that typed exchange
