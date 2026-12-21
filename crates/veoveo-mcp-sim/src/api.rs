@@ -603,6 +603,7 @@ pub struct SourceRunIdentity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectRepository {
+    pub roots: Vec<String>,
     pub repository: RepositoryId,
     pub name: String,
     pub provider: veoveo_types::ServerSlug,
@@ -615,6 +616,8 @@ pub struct ProjectRepository {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectListing {
+    /// More offerings may appear when pending providers finish discovery.
+    pub incomplete: bool,
     pub repositories: Vec<ProjectRepository>,
     pub selected: Option<ProjectRepository>,
     pub scenarios: Vec<String>,

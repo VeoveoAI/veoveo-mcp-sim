@@ -1280,18 +1280,15 @@ use the admitted report and selected point as its native operation context.
 
 ### Native project discovery and immutable review
 
-[Project discovery](src/projects.rs) reads the platform's
-[selected Factory sources](https://github.com/VeoveoAI/veoveo-hub/blob/main/crates/veoveo-hub/DESIGN.md#selected-factory-sources).
-Only a selected MCP declaring `scenarios` contributes a project. Show the
-serving branch and immutable revision. To change branches use Hub selection.
-Read the exact served tree and recheck the binding. A repository tag cannot
-activate it. A retained definition can still open at its exact authorized
-revision. An optional display refresh also requires a selected, authorized
-source and cannot move execution inputs.
+[Project discovery](src/projects.rs) uses selected MCP resources advertising
+the Rhai simulation profile. Combine explicit entry directories for one serving
+project. Preserve the serving branch and revision. Recheck the binding after native
+reads. Explicit inspection and execution pin authorized sources independently.
+Lore tags and branch tips have no activation effect.
 
 ### Browse a simulation before it runs
 
-Selecting an entry in the project's `scenarios/` directory displays the
+Selecting an entry in a declared scenario directory displays the
 revision and source. **Inspect vehicles** explicitly asks
 `sim__list_scenario_vehicles` for the pinned URL. The selected definition remains a pinned source. The explicit Simulation
 controls action carries that exact URL into the controls view. A separate

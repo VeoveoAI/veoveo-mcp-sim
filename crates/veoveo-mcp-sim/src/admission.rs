@@ -1279,58 +1279,46 @@ pub(crate) fn scenario_projection(bytes: &[u8]) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(parse_scenario(bytes)?)?)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FactorySource {
-    id: RepositoryId,
-    name: String,
-    server: veoveo_types::ServerSlug,
-    deployment: veoveo_types::DeploymentId,
-    branch: String,
-    revision: Revision,
-    roots: Vec<String>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ActiveSources {
-    sources: Vec<FactorySource>,
-}
-
-fn project_catalog(bytes: &[u8]) -> Result<Vec<crate::api::ProjectRepository>> {
-    let active: ActiveSources = serde_json::from_slice(bytes)?;
-    ensure!(active.sources.len() <= 4096, "too many content sources");
-    let mut ids = std::collections::BTreeSet::new();
-    let mut deployments = std::collections::BTreeSet::new();
-    let mut projects = Vec::new();
-    for source in active.sources {
+fn project_catalog(
+    resources: &[rmcp::model::Resource],
+) -> Result<Vec<crate::api::ProjectRepository>> {
+    use veoveo_hub_sdk::publication::Profile;
+    let mut projects = std::collections::BTreeMap::<String, crate::api::ProjectRepository>::new();
+    for (source, root) in resources
+        .iter()
+        .filter_map(|r| Profile::Scenarios.source(r))
+    {
+        let id = source.repository.as_str().to_owned();
+        let revision: Revision = source.revision.try_into().map_err(anyhow::Error::msg)?;
+        veoveo_mcp_repo::contract::BranchName::parse(&source.branch)?;
+        let project = projects
+            .entry(id.clone())
+            .or_insert(crate::api::ProjectRepository {
+                repository: id.try_into().map_err(anyhow::Error::msg)?,
+                name: source.server.to_string(),
+                provider: source.server.clone(),
+                deployment: source.deployment,
+                active_branch: source.branch.clone(),
+                revision: revision.clone(),
+                roots: Vec::new(),
+            });
         ensure!(
-            deployments.insert(source.deployment),
-            "duplicate serving deployment"
-        );
-        if !source.roots.iter().any(|root| root == "scenarios") {
-            continue;
-        }
-        ensure!(
-            ids.insert(source.id.as_str().to_owned()),
+            project.provider == source.server
+                && project.deployment == source.deployment
+                && project.active_branch == source.branch
+                && project.revision == revision,
             "ambiguous project publisher"
         );
-        ensure!(
-            !source.name.trim().is_empty()
-                && source.name.len() <= 1024
-                && !source.name.chars().any(char::is_control),
-            "invalid project name"
-        );
-        veoveo_mcp_repo::contract::BranchName::parse(&source.branch)?;
-        projects.push(crate::api::ProjectRepository {
-            repository: source.id,
-            name: source.name,
-            provider: source.server,
-            deployment: source.deployment,
-            active_branch: source.branch,
-            revision: source.revision,
-        });
+        project.roots.push(root);
     }
-    Ok(projects)
+    for project in projects.values_mut() {
+        project.roots.sort();
+        ensure!(
+            !project.roots.windows(2).any(|pair| pair[0] == pair[1]),
+            "duplicate scenario source"
+        );
+    }
+    Ok(projects.into_values().collect())
 }
 
 #[derive(Clone)]
@@ -1363,18 +1351,11 @@ impl Reader {
         Ok(url)
     }
 
-    pub(crate) async fn project_repositories(&self) -> Result<Vec<crate::api::ProjectRepository>> {
-        let mut url = self.base.clone();
-        url.set_query(None);
-        url.set_fragment(None);
-        url.path_segments_mut()
-            .map_err(|_| anyhow::anyhow!("Hub origin has no path"))?
-            .clear()
-            .extend(["lore", "active-sources"]);
-        let (_, bytes) = self
-            .get(url, ReadPhase::Repositories, 4 * 1024 * 1024)
-            .await?;
-        project_catalog(&bytes)
+    pub(crate) async fn project_repositories(
+        &self,
+    ) -> Result<(Vec<crate::api::ProjectRepository>, bool)> {
+        let listing = self.caller.delegated_resources().await?;
+        Ok((project_catalog(&listing.items)?, !listing.is_complete()))
     }
 
     /// Native, current-caller-readable repository names. This grants no source access.
@@ -1653,6 +1634,7 @@ impl Reader {
         let revision = self
             .project_repositories()
             .await?
+            .0
             .into_iter()
             .find(|active| active.repository == source.repository)
             .ok_or(SourceUnavailable)?
@@ -1934,6 +1916,7 @@ impl Reader {
         &self,
         repository: &RepositoryId,
         applied: &Revision,
+        roots: &[String],
     ) -> Result<(SourceIdentity, Vec<String>)> {
         let (revision, tree) = self
             .tree(repository, &format!("@{}", applied.as_str()))
@@ -1945,7 +1928,15 @@ impl Reader {
         };
         let mut paths = project_files(tree.entries)?
             .into_iter()
-            .filter(|entry| crate::definition::authored_path(&entry.path))
+            .filter(|entry| {
+                crate::definition::authored_path(&entry.path)
+                    && roots.iter().any(|root| {
+                        entry
+                            .path
+                            .strip_prefix(root)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                    })
+            })
             .map(|entry| entry.path)
             .collect::<Vec<_>>();
         paths.sort();
@@ -2321,7 +2312,7 @@ impl Reader {
         selector_pin(&request.revision)?;
         ensure!(
             crate::definition::authored_path(request.scenario_path()),
-            "an ordinary authored definition must be a scenarios/*.rhai source"
+            "an ordinary authored definition must be a .rhai source"
         );
 
         let selected = plan
@@ -3210,22 +3201,26 @@ mod tests {
 
     #[test]
     fn project_discovery_requires_a_selected_scenario_provider_and_a_serving_revision() {
-        let project = serde_json::json!({"id":"ab".repeat(16),"server":"workshop","branch":"experiment",
-            "deployment":"019a5b30-0000-7000-8000-000000000002","name":"Workspace","revision":"cc".repeat(32),"roots":["scenarios","knowledge"]});
-        let read = |sources: serde_json::Value| {
-            project_catalog(&serde_json::to_vec(&serde_json::json!({"sources":sources})).unwrap())
+        let project = |root: &str, revision: &str| {
+            serde_json::from_value::<rmcp::model::Resource>(serde_json::json!({
+          "uri":format!("lab://simulation-scenarios/{root}"),"name":"Lab","_meta":{
+          "ai.veoveo/rhai":{"revision":1,"profile":"simulation-scenarios","root":root},
+          "ai.veoveo/source":{"repository":"ab".repeat(16),"server":"workshop","branch":"experiment",
+            "deployment":"019a5b30-0000-7000-8000-000000000002","revision":revision}}})).unwrap()
         };
-        let projects = read(serde_json::json!([project])).unwrap();
+        let a = project("research/experiments", &"c".repeat(64));
+        let b = project("benchmarks", &"c".repeat(64));
+        let projects = project_catalog(&[a.clone(), b]).unwrap();
         assert_eq!(projects[0].active_branch, "experiment");
-        assert_eq!(projects[0].revision.as_str(), "cc".repeat(32));
-        assert!(read(serde_json::json!([project, project])).is_err());
-        let mut bad = project.clone();
-        bad["revision"] = serde_json::json!("main");
-        assert!(read(serde_json::json!([bad])).is_err());
-        let mut unrelated = project.clone();
-        unrelated["roots"] = serde_json::json!(["knowledge"]);
-        assert!(read(serde_json::json!([unrelated])).unwrap().is_empty());
-        assert!(project_catalog(br#"{"repositories":[]}"#).is_err());
+        assert_eq!(projects[0].roots, ["benchmarks", "research/experiments"]);
+        assert!(project_catalog(&[a.clone(), a.clone()]).is_err());
+        assert!(project_catalog(&[project("demos", "main")]).is_err());
+        assert!(project_catalog(&[project("demos", &"d".repeat(64)), a]).is_err());
+        assert!(
+            project_catalog(&[project("../bad", "main")])
+                .unwrap()
+                .is_empty()
+        );
         assert!(
             serde_json::from_str::<crate::api::ListProjectsRequest>(r#"{"branch":"main"}"#)
                 .is_err()

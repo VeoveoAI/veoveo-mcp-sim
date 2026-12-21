@@ -9230,7 +9230,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=ce8f8273772eaa6e5ca386065d6e68afb207952e#ce8f8273772eaa6e5ca386065d6e68afb207952e"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=71dca3ed32e3e5e6631ceabc772e2dd49ba3f953#71dca3ed32e3e5e6631ceabc772e2dd49ba3f953"
 dependencies = [
  "anyhow",
  "axum",
@@ -9284,7 +9284,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk-cli"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=ce8f8273772eaa6e5ca386065d6e68afb207952e#ce8f8273772eaa6e5ca386065d6e68afb207952e"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=71dca3ed32e3e5e6631ceabc772e2dd49ba3f953#71dca3ed32e3e5e6631ceabc772e2dd49ba3f953"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -9305,7 +9305,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk-macros"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=ce8f8273772eaa6e5ca386065d6e68afb207952e#ce8f8273772eaa6e5ca386065d6e68afb207952e"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=71dca3ed32e3e5e6631ceabc772e2dd49ba3f953#71dca3ed32e3e5e6631ceabc772e2dd49ba3f953"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -9340,7 +9340,7 @@ dependencies = [
 [[package]]
 name = "veoveo-mcp-artifact"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=4ae8577b28883374ed1ca5b600e9f69af217cbc6#4ae8577b28883374ed1ca5b600e9f69af217cbc6"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=c759f66000b745270c6a8dd76f3a61b886baedde#c759f66000b745270c6a8dd76f3a61b886baedde"
 dependencies = [
  "bytes",
  "chrono",
@@ -9362,7 +9362,7 @@ dependencies = [
 [[package]]
 name = "veoveo-mcp-repo"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-mcp-repo?rev=c69cdbfff41fac89820efb1e9a263d70ba8ca110#c69cdbfff41fac89820efb1e9a263d70ba8ca110"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-repo?rev=775f9ed873ea4ea54d8ace7921d2ae41f43151cd#775f9ed873ea4ea54d8ace7921d2ae41f43151cd"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -9439,7 +9439,7 @@ dependencies = [
 [[package]]
 name = "veoveo-mcp-thumb"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-mcp-thumb?rev=f9171738b0702bc6aefe114556eff5058ddd9469#f9171738b0702bc6aefe114556eff5058ddd9469"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-thumb?rev=db5b25f95662645ad97a93b469dba5b69941a184#db5b25f95662645ad97a93b469dba5b69941a184"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -9452,7 +9452,7 @@ dependencies = [
 [[package]]
 name = "veoveo-mcp-usd"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-mcp-usd?rev=8d86d2a0df0944bea4403cb77470a5f662e67841#8d86d2a0df0944bea4403cb77470a5f662e67841"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-usd?rev=350b69928490a74662a802125d0fc979e0cbf81e#350b69928490a74662a802125d0fc979e0cbf81e"
 dependencies = [
  "schemars 1.2.3",
  "serde",

@@ -513,16 +513,6 @@ mod tests {
 
         const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         type Mode = Arc<AtomicU8>;
-        async fn sources(State(mode): State<Mode>) -> Json<serde_json::Value> {
-            let state = mode.load(Ordering::SeqCst);
-            if state == 2 {
-                return Json(json!({"sources":[]}));
-            }
-            Json(
-                json!({"sources":[{"id":ID,"name":"Workshop","server":"lab","branch":"experiment",
-                "deployment":"019a5b30-0000-7000-8000-000000000001","revision":"b".repeat(64),"roots":["scenarios"]}]}),
-            )
-        }
         async fn tree(
             State(mode): State<Mode>,
             Path((id, selector)): Path<(String, String)>,
@@ -539,7 +529,7 @@ mod tests {
                     if state == 3 { "c" } else { "b" }.repeat(64),
                 )],
                 Json(
-                    json!({"entries":[{"path":"scenarios/motion.rhai","type":"file"},{"path":"other.rhai","type":"file"}]}),
+                    json!({"entries":[{"path":"experiments/motion.rhai","type":"file"},{"path":"lab/benchmarks/b.rhai","type":"file"},{"path":"scenarios/other.rhai","type":"file"}]}),
                 ),
             )
         }
@@ -548,9 +538,25 @@ mod tests {
         let mut mesh = TestMesh::bind().await;
         let base = mesh.base().clone();
         let calls = mesh.register(super::AUTHORIZATION.clone());
+        let catalog = mode.clone();
+        mesh.resource_catalog(move |_| {
+            if catalog.load(Ordering::SeqCst) == 2 {
+                return vec![];
+            }
+            ["experiments", "lab/benchmarks"]
+                .into_iter()
+                .map(|root| {
+                    serde_json::from_value(json!({
+              "uri":format!("lab://simulation-scenarios/{root}"),"name":"Lab","_meta":{
+              "ai.veoveo/rhai":{"revision":1,"profile":"simulation-scenarios","root":root},
+              "ai.veoveo/source":{"repository":ID,"server":"lab","branch":"experiment",
+              "deployment":"019a5b30-0000-7000-8000-000000000001","revision":"b".repeat(64)}}}))
+                    .unwrap()
+                })
+                .collect()
+        });
         mesh.hub_route(
             Router::new()
-                .route("/lore/active-sources", get(sources))
                 .route("/lore/repositories/{repository}/tree/{selector}", get(tree))
                 .with_state(mode.clone()),
         );
@@ -569,7 +575,10 @@ mod tests {
             .await;
         let result = &selected["result"]["structuredContent"];
         assert_eq!(&result["selected"], item, "{selected}");
-        assert_eq!(result["scenarios"], json!(["scenarios/motion.rhai"]));
+        assert_eq!(
+            result["scenarios"],
+            json!(["experiments/motion.rhai", "lab/benchmarks/b.rhai"])
+        );
         for state in [1, 2, 3] {
             mode.store(state, Ordering::SeqCst);
             let refused = caller

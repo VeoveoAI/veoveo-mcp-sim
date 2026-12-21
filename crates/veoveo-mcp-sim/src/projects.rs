@@ -22,8 +22,11 @@ pub async fn list(
     reader: Reader,
 ) -> Result<ProjectListing, ToolError> {
     let result = tokio::time::timeout(Duration::from_secs(35), async {
-        let mut output = ProjectListing::default();
-        let repositories = reader.project_repositories().await?;
+        let (repositories, incomplete) = reader.project_repositories().await?;
+        let mut output = ProjectListing {
+            incomplete,
+            ..Default::default()
+        };
         let Some(repository) = request.repository else {
             output.repositories = repositories;
             return Ok::<_, anyhow::Error>(output);
@@ -33,10 +36,10 @@ pub async fn list(
             .find(|entry| entry.repository == repository)
             .context("no active project")?;
         let (source, scenarios) = reader
-            .scenario_paths(&repository, &project.revision)
+            .scenario_paths(&repository, &project.revision, &project.roots)
             .await?;
         ensure!(
-            reader.project_repositories().await?.contains(&project),
+            reader.project_repositories().await?.0.contains(&project),
             "project binding changed"
         );
         ensure!(

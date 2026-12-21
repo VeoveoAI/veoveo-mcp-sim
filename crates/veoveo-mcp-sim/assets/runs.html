@@ -1688,7 +1688,7 @@ function resultScenario(result){
  return value;
 }
 function definitionUrl(source){
- const pin=sourcePin(source);if(!pin||!pin.scenario.startsWith('scenarios/')||!pin.scenario.endsWith('.rhai'))return null;
+ const pin=sourcePin(source);if(!pin||!pin.scenario.endsWith('.rhai'))return null;
  return '/apps/sim/runs?'+Object.entries({view:'projects',...pin}).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(value)).join('&');
 }
 function projectFilesUrl(pin){
@@ -3439,7 +3439,7 @@ function projectBrowser() {
    const selectedRepository=selected?.document?.inputs?.project?.repository??selected?.replayArguments?.repository;
    const preferred=data.repositories.find(project=>project.repository===(state.repository||selectedRepository))?.repository;
    options(projectSelect, data.repositories.map(project => ({value:project.repository,label:project.name})), preferred);
-   if (!data.repositories.length) { options(branchSelect,[]); message('No active MCP offers a readable simulation project.'); return; }
+   if (!data.repositories.length) { options(branchSelect,[]); message(data.incomplete?'Some providers are still unavailable. Refresh projects to retry.':'No active MCP offers a readable simulation project.'); return; }
    await openProject(projectSelect.value);
   } catch (failure) {
    if(query === state.query) {
@@ -3459,7 +3459,7 @@ function projectBrowser() {
   try {
    const data = await tool('list_projects', {repository});
    if(query !== state.query) return;
-   if(!project?.activeBranch||!project.provider||!project.deployment||!project.revision||['repository','provider','deployment','activeBranch','revision'].some(key=>data.selected?.[key]!==project[key])){
+   if(!project?.activeBranch||!project.provider||!project.deployment||!project.revision||JSON.stringify(project.roots)!==JSON.stringify(data.selected?.roots)||['repository','provider','deployment','activeBranch','revision'].some(key=>data.selected?.[key]!==project[key])){
     message('The selected MCP changed. Refresh projects to load its current revision.');return;
    }
    const branch=project.activeBranch;
@@ -3476,7 +3476,7 @@ function projectBrowser() {
    button.onclick = () => {acceptScenarioResult=false;chooseDefinition(path)}; definitions.append(button);
   }
   if(!data.scenarios.length) {
-   message('This revision has no current simulation entry points in scenarios/. Choose another project or browse its files.');
+   message('This revision has no current simulation entry points in the declared scenario directories. Choose another project or browse its files.');
    const files=projectFilesUrl(state.pin);if(files)review.append(link('Browse pinned project files ↗',files));
    related({source:state.pin},review);return;
   }

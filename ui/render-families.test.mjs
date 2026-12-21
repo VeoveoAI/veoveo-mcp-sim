@@ -1569,7 +1569,7 @@ test('literal Projects view input opens discovery before or after initialization
 
 test('empty Rhai branch retains exact native Files navigation without another source read or branch scan',async()=>{
  const app=fixture('motion',{ownOrigin:false,projectsFixture:true,emptyProject:true,beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}}]});await settle();
- const view=app.ids.get('project-inspection');assert.match(view.textContent,/This revision has no current simulation entry points in scenarios\//);assert.match(view.textContent,/Choose another project or browse its files/);
+ const view=app.ids.get('project-inspection');assert.match(view.textContent,/This revision has no current simulation entry points in the declared scenario directories/);assert.match(view.textContent,/Choose another project or browse its files/);
  const files=view.querySelectorAll('button').find(b=>b.textContent==='Browse pinned project files ↗');assert.ok(files);await files.onclick();await settle();
  const links=app.nativeCalls.filter(c=>c.method==='ui/open-link');assert.equal(links.length,1);
  const url=new URL(links[0].params.url,'https://hub.example');assert.equal(url.pathname,'/apps/repo/activity');

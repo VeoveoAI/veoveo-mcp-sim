@@ -816,7 +816,7 @@ pub(crate) async fn selected_source(
 ) -> Result<(VerifiedRunSelection, Vec<String>)> {
     ensure!(
         crate::definition::authored_path(path),
-        "an authored definition must be scenarios/*.rhai"
+        "an authored definition must be a .rhai source"
     );
     selected_source_inner(
         files,

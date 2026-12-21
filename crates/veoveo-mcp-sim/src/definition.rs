@@ -23,7 +23,7 @@ pub(crate) fn evaluate(bytes: &[u8]) -> Result<rhai::Dynamic, DefinitionError> {
 }
 
 pub(crate) fn authored_path(path: &str) -> bool {
-    path.starts_with("scenarios/") && path.ends_with(".rhai")
+    crate::admission::safe_relative(path).is_ok() && path.ends_with(".rhai")
 }
 
 #[cfg(test)]
@@ -70,6 +70,7 @@ mod tests {
     fn authored_paths_do_not_enable_json_source() {
         assert!(authored_path(crate::DEFAULT_SCENARIO));
         assert!(!authored_path("scenarios/train.json"));
-        assert!(!authored_path("missions/training/package.rhai"));
+        assert!(authored_path("experiments/training/motion.rhai"));
+        assert!(!authored_path("../training/motion.rhai"));
     }
 }
