@@ -6,7 +6,7 @@ physical measurements and applies the authored decisions. Bevy provides the fixe
 60 Hz simulation clock and Nexus computes the motion. Axionomy owns the economic
 history. A qualifying observation commits its bound exchange and produces
 a receipt. A viewer can open the same vehicle at that tick without running
-physics. Warehouse delivery and station inspection share the same host.
+physics. The same host can run worlds with different event definitions and laws.
 
 This file owns the Sim component design. The
 [platform architecture](https://github.com/VeoveoAI/veoveo-docs/blob/main/ARCHITECTURE.md)
@@ -60,7 +60,7 @@ flowchart LR
    from [husky_drive.rs](../../examples/nexus-husky/husky_drive.rs), which embeds
    [model.json](../../examples/nexus-husky/model.json) and
    [husky.urdf](../../examples/nexus-husky/husky.urdf). The Husky example's
-   commands also build the native warehouse package, which the graded
+   commands also build the native economy package, which the graded
    scenario uses for its authored offers. The
    [assembly example](../../examples/nexus-assembly/README.md) shows a passive hitch.
 2. Use the example's build commands for the Wasm and package. Publish the
@@ -119,7 +119,7 @@ resource, caller or Task checks.
 | `sim__validate_scenario_script` | `script` | Read. Bounded compile and entry-point diagnostics without evaluation, source access or physics. |
 | `sim__inspect_vehicle` | `modelUrl` | Read and current package access. Returns the descriptor, declared MCP skill URIs and optional assembly. |
 | `sim__list_scenario_vehicles` | `scenarioUrl` | Read and current scenario and model access. Returns vehicle entries with source pins, descriptors and effective properties. It evaluates bounded setup without starting physics. |
-| `sim__list_projects` | `repository?` | Read. Lists selected scenario providers or opens one exact serving revision. |
+| `sim__list_projects` | `repository?, deployment?, revision?` | Read. Lists selected scenario providers or opens one exact serving revision. |
 | `sim__inspect_scenario` | `repository`, `revision`, `scenario` | Read and exact pinned source access. Projects a stored definition with its verified selected models and stage and any authorized previews. Use `sim__list_scenario_vehicles` to inspect inputs for a Nexus launch. |
 | `sim__list_runs` | `cursor?`, `parentReport?`, `model?` | Read. Returns one Artifact-backed page of readable retained reports and `nextCursor`. The optional exact model selector contains `repository`, `revision`, `path` and `sha256`. Each page reauthorizes the selected parent or model. An empty page with a cursor can continue. |
 | `sim__inspect_run` | `report` | Read and current report access. Returns the verified document, digest, output availability and optional review URI. `poseRecording` and the geographic flag also need recording access. `taskInputReuse` is present only when the caller can run and owns the matching terminal Task at this deployment. |
@@ -373,16 +373,12 @@ cached between requests.
 A temporary type goes out of scope with its world. No admission
 publishes a definition to other worlds.
 
-### A native experiment in the warehouse
+### Native economic experiments
 
-The warehouse package also lets a person ask how much a detour costs
-before a label scan. Give Axionomy an experiment with the same native
-opening, label goal, objectives and trial seeds for every strategy.
-Compare scanning now with spending a permit first. Include a strategy
-that requests another detour after spending the last permit. Record its
-refusal and remaining balances alongside successful endpoints. This
-experiment operates on the package's own exchanges and objectives.
-A label scan and a permit debit prove neither movement nor delivery.
+Compare strategies against the same native opening, objectives and trial
+seeds. Include a strategy that exhausts a limited resource. Record its
+refusal and remaining balances alongside successful endpoints. The authored
+package defines the exchanges and objectives.
 
 Use the ordinary Axionomy experiment and package interfaces. Match the
 materialized package, its opening and its source to the selected world.
@@ -435,11 +431,10 @@ accepts the measurement and the authored predicate accepts the event.
 Run identity, event identity, entity, measurement, effective tick,
 native law, point and receipt bind one event. Keep a single native
 history. World-specific questions select the qualified event type.
-For instance, a warehouse delivery and a station inspection can use the
-same arrival measurements, yet have distinct predicates, native effects,
-vocabulary and evidence. A delivery measure must refuse a history with an
-incompatible binding. A display label cannot turn an inspection into a
-delivery. The viewer renders the applicable event terms and receipts.
+Two event types can use the same measurements and have distinct predicates,
+native effects, vocabulary and evidence. A measure must refuse a history
+with an incompatible binding. The viewer renders the applicable event terms
+and receipts. A display label cannot change an event's type.
 
 Keep one observation contract from the solver to the retained recording
 and Earth. Use an observation link and observed tick in vehicle and pose
@@ -1281,9 +1276,20 @@ use the admitted report and selected point as its native operation context.
 ### Native project discovery and immutable review
 
 [Project discovery](src/projects.rs) uses selected MCP resources advertising
-the Rhai simulation profile. Combine explicit entry directories for one serving
-project. Preserve the serving branch and revision. Recheck the binding after native
-reads. Explicit inspection and execution pin authorized sources independently.
+scenario entries or entry directories through the [Sim contract](src/api/publication.rs).
+The program advertises its authored scenario sources and an OKF source
+through the contract-only Ontology dependency. A project selection carries
+the exact deployment and revision when several runners share the repository.
+Reject ambiguous requests without an explicit choice. A root ending in `.rhai` names a single script. Other roots publish
+direct script children. Use individual entries beside supporting modules. Nested libraries stay private
+to discovery unless their own directory is published. A declaration
+of files conveys no script host capability. Combine roots only for the same
+serving project. Preserve the provider, deployment, branch and revision.
+An ambiguous source cannot decide the availability of other projects.
+Recheck the binding after native reads. For a missing historical preview,
+require complete discovery and a unique serving project whose declared
+root contains the model. Recheck the same deployment after verification.
+A missing or conflicting source leaves the pinned presentation unchanged. Explicit inspection and execution pin authorized sources independently.
 Lore tags and branch tips have no activation effect.
 
 ### Browse a simulation before it runs

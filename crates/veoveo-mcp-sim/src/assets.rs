@@ -1385,7 +1385,11 @@ async fn presentation(
         .map(|presentation| (presentation, robot.source.revision.clone()));
     select_presentation(original, async {
         // Presentation only. Execution source and replay pins never move.
-        let source = reader.presentation_head(&robot.source).await?;
+        let binding = reader.presentation_head(&robot.source).await?;
+        let source = crate::api::SourceIdentity {
+            revision: binding.revision.clone(),
+            ..robot.source.clone()
+        };
         let bytes = reader.presentation_file(&source, &path).await?;
         let presentation = match verified_presentation(&bytes, robot, files) {
             Ok(presentation) => presentation,
@@ -1397,6 +1401,10 @@ async fn presentation(
                 current
             }
         };
+        anyhow::ensure!(
+            reader.presentation_head(&robot.source).await? == binding,
+            "presentation source changed"
+        );
         Ok((presentation, source.revision))
     })
     .await

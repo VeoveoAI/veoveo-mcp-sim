@@ -28,20 +28,44 @@ pub async fn list(
             ..Default::default()
         };
         let Some(repository) = request.repository else {
+            ensure!(
+                request.deployment.is_none() && request.revision.is_none(),
+                "select a repository"
+            );
             output.repositories = repositories;
             return Ok::<_, anyhow::Error>(output);
         };
-        let project = repositories
-            .into_iter()
-            .find(|entry| entry.repository == repository)
-            .context("no active project")?;
+        let mut matches = repositories.into_iter().filter(|entry| {
+            entry.repository == repository
+                && request
+                    .deployment
+                    .is_none_or(|deployment| deployment == entry.deployment)
+                && request
+                    .revision
+                    .as_ref()
+                    .is_none_or(|revision| revision == &entry.revision)
+        });
+        let project = matches.next().context("no active project")?;
+        ensure!(
+            matches.next().is_none() && (!incomplete || request.deployment.is_some()),
+            "select a serving deployment"
+        );
         let (source, scenarios) = reader
             .scenario_paths(&repository, &project.revision, &project.roots)
             .await?;
+        let (current, partial) = reader.project_repositories().await?;
         ensure!(
-            reader.project_repositories().await?.0.contains(&project),
+            current.contains(&project)
+                && (request.deployment.is_some()
+                    || (!partial
+                        && current
+                            .iter()
+                            .filter(|entry| entry.repository == repository)
+                            .count()
+                            == 1)),
             "project binding changed"
         );
+        output.incomplete |= partial;
         ensure!(
             source.revision == project.revision,
             "project revision mismatch"

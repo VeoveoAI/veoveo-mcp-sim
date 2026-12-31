@@ -3392,7 +3392,7 @@ function relatedScenarioRuns(reports, source) {
   && report.source.revision === source.revision && report.source.scenario === source.scenario);
 }
 function projectBrowser() {
- const state = {repositories:[], repository:null, branch:null, pin:null, scenario:null, query:0, active:false, focusedRun:null, inspection:null};
+ const state = {repositories:[], deployment:null, repository:null, branch:null, pin:null, scenario:null, query:0, active:false, focusedRun:null, inspection:null};
  const projectSelect = $('project-repository'), branchSelect = $('project-branch');
  const definitions = $('project-scenarios'), review = $('project-inspection');
  let resetPendingInspection=null;
@@ -3437,8 +3437,12 @@ function projectBrowser() {
    if (query !== state.query) return;
    state.repositories = data.repositories;
    const selectedRepository=selected?.document?.inputs?.project?.repository??selected?.replayArguments?.repository;
-   const preferred=data.repositories.find(project=>project.repository===(state.repository||selectedRepository))?.repository;
-   options(projectSelect, data.repositories.map(project => ({value:project.repository,label:project.name})), preferred);
+   const matches = data.repositories.filter(project=>project.repository===(state.repository||selectedRepository));
+   const preferred=matches.find(project=>project.deployment===state.deployment) || (matches.length===1 && !state.deployment ? matches[0] : null);
+   const entries=data.repositories.map(project => ({value:project.deployment,label:project.name+' · '+project.activeBranch+' · '+project.deployment.slice(-8)}));
+   if(entries.length && !preferred && (state.deployment || matches.length>1 || data.incomplete)) entries.unshift({value:'',label:'Choose a serving project'});
+   options(projectSelect, entries, preferred?.deployment);
+   projectSelect.title=data.incomplete?'Some providers are still unavailable. Refresh projects to retry.':'Serving projects';
    if (!data.repositories.length) { options(branchSelect,[]); message(data.incomplete?'Some providers are still unavailable. Refresh projects to retry.':'No active MCP offers a readable simulation project.'); return; }
    await openProject(projectSelect.value);
   } catch (failure) {
@@ -3449,15 +3453,18 @@ function projectBrowser() {
    }
   }
  }
- async function openProject(repository) {
+ async function openProject(deployment) {
   clearProjectPrefill();clearProjectInspection();
   modelRunsState=null;requestedModelRuns=null;
-  const project=state.repositories.find(item=>item.repository===repository);
+  const project=state.repositories.find(item=>item.deployment===deployment);
+  const repository=project?.repository;
+  state.deployment=deployment||null;
   const query = ++state.query;
   state.repository = repository; state.branch=null; state.pin = null; state.scenario = null; state.inspection = null;
   definitions.replaceChildren(); options(branchSelect,[]); message('Reading the selected MCP revision…');
   try {
-   const data = await tool('list_projects', {repository});
+   if(!project){message('Choose a serving project. '+(projectSelect.title.startsWith('Some')?projectSelect.title:''));return}
+   const data = await tool('list_projects', {repository,deployment,revision:project.revision});
    if(query !== state.query) return;
    if(!project?.activeBranch||!project.provider||!project.deployment||!project.revision||JSON.stringify(project.roots)!==JSON.stringify(data.selected?.roots)||['repository','provider','deployment','activeBranch','revision'].some(key=>data.selected?.[key]!==project[key])){
     message('The selected MCP changed. Refresh projects to load its current revision.');return;
@@ -3523,7 +3530,7 @@ function projectBrowser() {
   review.querySelector('.project-related')?.remove();related(data,review);
  }
  function renderDefinition(data) {
-  const first = Object.values(data.selections)[0], project = state.repositories.find(item => item.repository === data.source.repository);
+  const first = Object.values(data.selections)[0], project = state.repositories.find(item => item.repository === data.source.repository && (!state.deployment || item.deployment===state.deployment));
   state.inspection=data;review.replaceChildren();
   const header = node('div',undefined,'hero'), title = node('div');
   title.append(node('div',project?.name || 'Selected project','eyebrow'),node('h1',first.missionName));
@@ -3617,7 +3624,7 @@ function projectBrowser() {
  function accept(source,data,inspectLink){
   if(!sameSource({...state.pin,scenario:state.scenario},source))clearProjectPrefill();
   clearProjectInspection();
-  ++state.query;state.repository=source.repository;state.branch=null;state.pin={repository:source.repository,revision:source.revision};state.scenario=source.scenario;state.focusedRun=selected?.report;state.inspection=null;
+  ++state.query;state.deployment=null;state.repository=source.repository;state.branch=null;state.pin={repository:source.repository,revision:source.revision};state.scenario=source.scenario;state.focusedRun=selected?.report;state.inspection=null;
   const first=data?Object.values(data.selections)[0]:null;
   state.repositories=[{repository:source.repository,name:first?.projectName||'Selected project'}];
   options(projectSelect,[{value:source.repository,label:state.repositories[0].name}],source.repository);

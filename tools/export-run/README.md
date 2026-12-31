@@ -16,7 +16,7 @@ node tools/export-run/cli.mjs \
   --hub https://veoveo.example.org \
   --run TASK_UUID \
   --report REPORT_ARTIFACT_UUID \
-  --output ~/scratch/experiment-exports/warehouse
+  --output ~/scratch/experiment-exports/selected-run
 ```
 
 Use the real HTTPS installation origin and native IDs from the selected

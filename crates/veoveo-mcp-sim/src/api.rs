@@ -5,6 +5,7 @@ pub mod evidence;
 pub mod ground;
 pub mod live;
 pub mod metric;
+pub mod publication;
 pub mod replay;
 pub mod script;
 pub mod vehicle;
@@ -582,6 +583,12 @@ pub struct SourceLibrary {
 pub struct ListProjectsRequest {
     #[serde(default)]
     pub repository: Option<RepositoryId>,
+    /// Select an exact offering from the list when runners share a repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<veoveo_types::DeploymentId>,
+    /// Reject a changed selection instead of following a newer revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Revision>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

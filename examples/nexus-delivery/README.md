@@ -98,3 +98,47 @@ The package's own `scan-label` and `detour` exchanges and native experiment
 receipts determine these outcomes. The trial does not move a vehicle or
 establish a measured delivery. Keep actual trial endpoints, seeds and
 outcomes when comparing plans.
+
+## Compare two authored worlds
+
+A rover comes to rest near its destination. Whether that observation counts as a delivery
+or an inspection depends on the admitted world. Compare the two authored examples.
+
+| Question | [Warehouse](delivery-with-moves.rhai) | [Station](../nexus-station-inspection/inspection.rhai) |
+|---|---|---|
+| What does the authored predicate require? | At most 0.7 m from the destination, speed at most 0.18 m/s and at least 12 settled ticks. | At most 0.5 m away, speed at most 0.15 m/s and at least 12 settled ticks. |
+| Which event can the measurement support? | [Delivery](warehouse-world.jsonld) | [Station inspection](../nexus-station-inspection/station-world.jsonld) |
+| Which exchange must Axionomy accept? | The [delivery law](warehouse-economy/laws/delivery.rhai) consumes one unit of cargo and produces one delivered unit in the rover’s account. | The [inspection law](../nexus-station-inspection/station-economy/laws/inspection.rhai) consumes one pending inspection and records one completed inspection for the inspector. |
+| What happens when a vehicle changes course? | The [dispatch policy](warehouse-world.rhai) binds the detour to a permit and an approved destination. | The world allows direct reroutes by the caller and script. |
+
+## Review a fork
+
+**How many deliveries did the fork complete?** Suppose a rover delivered before the fork. The child
+inherits that receipt and a second rover delivers after the fork. The child's history contains two
+deliveries. The child completed one new delivery. A rerun from tick zero has its own history, even
+when it reproduces both deliveries at exactly the same ticks.
+
+An agent should be able to explain both answers, name the definition it used and show the receipts.
+It should then be able to ask whether a different route would improve the second delivery, try it
+from the same physical boundary and leave a finding another agent can check.
+
+Open the [delivery bundle](knowledge/index.md)
+to follow a definition from its sources to the model. The
+[worked example](knowledge/README.md#conceptual-example)
+shows why a grandchild fork can contain three deliveries while contributing just one. Its rows
+are illustrative. To compute those counts for a real run, follow the [native field mapping](knowledge/README.md#reading-a-history)
+and require complete evidence for the selected point.
+
+Read the [new](knowledge/metrics/new-deliveries.md) and
+[total](knowledge/metrics/total-deliveries.md) counts alongside the
+[formal model](knowledge/ontology.yaml). The first two rows below describe
+the counts in this example. The other rows are proposed questions, with no
+assumption of runtime support.
+
+| Proposed measure | Definition to bind to a domain computation |
+|---|---|
+| `totalDeliveries` | Count distinct verified delivery events in the selected history up to the chosen point, including inherited events. |
+| `newDeliveries` | Restrict that set to events originating in this run. Keep native identities across inherited prefixes. |
+| `deliverySuccessRate` | Divide distinct required deliveries completed under the mission's deadline rule by required deliveries. An empty requirement set leaves the rate undefined. |
+| `deliveryLatency` | Measure simulated time between a recorded dispatch and qualifying arrival for the same delivery. Require the time basis and both endpoints. |
+| `economicCost` | Sum the selected expenditure effects from verified receipts for a specified account, unit and history interval. Declare how inherited effects and reversals are treated. |

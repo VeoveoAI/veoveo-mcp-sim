@@ -200,6 +200,10 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation read permission"),
             |_, request, _| async move { crate::nexus::script::validate(&request.0).map_err(|_|veoveo_hub_sdk::hosting::ToolError::Rejected("The scenario validator is unavailable.".into())) },
         )
+        .publication(veoveo_mcp_ontology::contract::Okf::from_directory("examples/nexus-delivery/knowledge").expect("authored definitions"))
+        .publication(crate::api::publication::Scenarios::entry("examples/nexus-delivery/delivery.rhai").expect("delivery scenario"))
+        .publication(crate::api::publication::Scenarios::entry("examples/nexus-delivery/delivery-with-moves.rhai").expect("delivery variant"))
+        .publication(crate::api::publication::Scenarios::from_directory("examples/nexus-station-inspection").expect("inspection examples"))
         .rhai::<RunCall, _, crate::api::script::ValidateScript>(crate::api::script::ReadScriptContext)
         .tool::<crate::api::vehicle::InspectVehicleRequest, _, _>(
             "Read the descriptor of a vehicle module the caller can access. This does not instantiate a vehicle or allocate a GPU world.",
@@ -548,7 +552,7 @@ mod tests {
                 .map(|root| {
                     serde_json::from_value(json!({
               "uri":format!("lab://simulation-scenarios/{root}"),"name":"Lab","_meta":{
-              "ai.veoveo/rhai":{"revision":1,"profile":"simulation-scenarios","root":root},
+              "ai.veoveo/sim":{"revision":1,"profile":"simulation-scenarios","root":root},
               "ai.veoveo/source":{"repository":ID,"server":"lab","branch":"experiment",
               "deployment":"019a5b30-0000-7000-8000-000000000001","revision":"b".repeat(64)}}}))
                     .unwrap()

@@ -8,9 +8,8 @@ description: Inspect a caller-readable Rhai scenario, start a Bevy and Nexus wor
 Start with a caller-readable scenario URL and its required world. The shared
 physical host measures position, speed and settling. The world declares the
 qualified observation class, its participants, measured predicate, exact
-native exchange and route policy. A warehouse delivery and a station
-inspection can use the same vehicle and simulator. The bound native evidence
-has different meaning.
+native exchange and route policy. Two worlds can use the same vehicle and
+simulator while assigning different meanings to the same measurements.
 
 Use a pinned native Lore scenario URL for relative semantic definitions,
 Rhai imports and the native opening package. A public scenario must name its
