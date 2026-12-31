@@ -1340,6 +1340,28 @@ fn project_catalog(
     (projects.into_values().collect(), incomplete)
 }
 
+fn presentation_project(
+    projects: Vec<crate::api::ProjectRepository>,
+    source: &SourceIdentity,
+    manifest: &str,
+) -> Result<crate::api::ProjectRepository> {
+    safe_relative(&source.path)?;
+    safe_relative(manifest)?;
+    let mut eligible = projects.into_iter().filter(|active| {
+        active.repository == source.repository
+            && active.roots.iter().any(|root| {
+                !root.ends_with(".rhai")
+                    && [source.path.as_str(), manifest].into_iter().all(|path| {
+                        path.strip_prefix(root.as_str())
+                            .is_some_and(|p| p.starts_with('/'))
+                    })
+            })
+    });
+    let chosen = eligible.next().ok_or(SourceUnavailable)?;
+    ensure!(eligible.next().is_none(), SourceUnavailable);
+    Ok(chosen)
+}
+
 #[derive(Clone)]
 pub struct Reader {
     base: url::Url,
@@ -1650,22 +1672,11 @@ impl Reader {
     pub(crate) async fn presentation_head(
         &self,
         source: &SourceIdentity,
+        manifest: &str,
     ) -> Result<crate::api::ProjectRepository> {
         let (projects, incomplete) = self.project_repositories().await?;
         ensure!(!incomplete, SourceUnavailable);
-        let mut eligible = projects.into_iter().filter(|active| {
-            active.repository == source.repository
-                && active.roots.iter().any(|root| {
-                    !root.ends_with(".rhai")
-                        && source
-                            .path
-                            .strip_prefix(root.as_str())
-                            .is_some_and(|p| p.starts_with('/'))
-                })
-        });
-        let chosen = eligible.next().ok_or(SourceUnavailable)?;
-        ensure!(eligible.next().is_none(), SourceUnavailable);
-        Ok(chosen)
+        presentation_project(projects, source, manifest)
     }
 
     /// Reauthorize one exact model scope before exposing any run membership.
@@ -3240,6 +3251,32 @@ mod tests {
         assert!(!incomplete);
         assert_eq!(projects[0].active_branch, "experiment");
         assert_eq!(projects[0].roots, ["benchmarks", "research/experiments"]);
+        let model = SourceIdentity {
+            repository: projects[0].repository.clone(),
+            revision: projects[0].revision.clone(),
+            path: "benchmarks/robot/urdf/body.urdf".into(),
+        };
+        let manifest = "benchmarks/robot/SOURCE.json";
+        assert!(presentation_project(projects.clone(), &model, manifest).is_ok());
+        for outside in [
+            "research/experiments/SOURCE.json",
+            "benchmarks2/SOURCE.json",
+            "benchmarks/../private/SOURCE.json",
+        ] {
+            assert!(presentation_project(projects.clone(), &model, outside).is_err());
+        }
+        let mut narrow = projects[0].clone();
+        narrow.roots = vec!["benchmarks/robot/urdf".into()];
+        assert!(presentation_project(vec![narrow], &model, manifest).is_err());
+        assert!(presentation_project(vec![], &model, manifest).is_err());
+        assert!(
+            presentation_project(
+                vec![projects[0].clone(), projects[0].clone()],
+                &model,
+                manifest
+            )
+            .is_err()
+        );
         assert!(project_catalog(&[a.clone(), a.clone()]).1);
         assert!(project_catalog(&[project("demos", "main")]).1);
         assert!(project_catalog(&[project("demos", &"d".repeat(64)), a.clone()]).1);

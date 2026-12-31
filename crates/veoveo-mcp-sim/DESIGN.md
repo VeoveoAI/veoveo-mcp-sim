@@ -1288,7 +1288,10 @@ serving project. Preserve the provider, deployment, branch and revision.
 An ambiguous source cannot decide the availability of other projects.
 Recheck the binding after native reads. For a missing historical preview,
 require complete discovery and a unique serving project whose declared
-root contains the model. Recheck the same deployment after verification.
+directory covers both the model and its package manifest. A declaration
+limited to a model's URDF subdirectory cannot authorize the parent package.
+Never combine different roots to manufacture that scope. Recheck the
+same deployment, revision and roots after verification.
 A missing or conflicting source leaves the pinned presentation unchanged. Explicit inspection and execution pin authorized sources independently.
 Lore tags and branch tips have no activation effect.
 
