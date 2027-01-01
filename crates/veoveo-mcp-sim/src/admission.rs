@@ -1342,19 +1342,21 @@ fn project_catalog(
 
 fn presentation_project(
     projects: Vec<crate::api::ProjectRepository>,
-    source: &SourceIdentity,
+    model: &InputFile,
     manifest: &str,
 ) -> Result<crate::api::ProjectRepository> {
-    safe_relative(&source.path)?;
+    safe_relative(&model.source_path)?;
     safe_relative(manifest)?;
     let mut eligible = projects.into_iter().filter(|active| {
-        active.repository == source.repository
+        active.repository == model.source.repository
             && active.roots.iter().any(|root| {
                 !root.ends_with(".rhai")
-                    && [source.path.as_str(), manifest].into_iter().all(|path| {
-                        path.strip_prefix(root.as_str())
-                            .is_some_and(|p| p.starts_with('/'))
-                    })
+                    && [model.source_path.as_str(), manifest]
+                        .into_iter()
+                        .all(|path| {
+                            path.strip_prefix(root.as_str())
+                                .is_some_and(|p| p.starts_with('/'))
+                        })
             })
     });
     let chosen = eligible.next().ok_or(SourceUnavailable)?;
@@ -1671,12 +1673,12 @@ impl Reader {
 
     pub(crate) async fn presentation_head(
         &self,
-        source: &SourceIdentity,
+        model: &InputFile,
         manifest: &str,
     ) -> Result<crate::api::ProjectRepository> {
         let (projects, incomplete) = self.project_repositories().await?;
         ensure!(!incomplete, SourceUnavailable);
-        presentation_project(projects, source, manifest)
+        presentation_project(projects, model, manifest)
     }
 
     /// Reauthorize one exact model scope before exposing any run membership.
@@ -3251,13 +3253,24 @@ mod tests {
         assert!(!incomplete);
         assert_eq!(projects[0].active_branch, "experiment");
         assert_eq!(projects[0].roots, ["benchmarks", "research/experiments"]);
-        let model = SourceIdentity {
-            repository: projects[0].repository.clone(),
-            revision: projects[0].revision.clone(),
-            path: "benchmarks/robot/urdf/body.urdf".into(),
+        let model = InputFile {
+            logical_path: "library/robot/urdf/body.urdf".into(),
+            source: SourceIdentity {
+                repository: projects[0].repository.clone(),
+                revision: "a".repeat(64).try_into().unwrap(),
+                path: "/".into(),
+            },
+            source_path: "benchmarks/robot/urdf/body.urdf".into(),
+            address: "fixture".into(),
+            sha256: digest(b"fixture"),
+            size: 7,
         };
         let manifest = "benchmarks/robot/SOURCE.json";
         assert!(presentation_project(projects.clone(), &model, manifest).is_ok());
+        let mut outside = model.clone();
+        outside.source.path = "benchmarks/robot".into();
+        outside.source_path = "private/robot/urdf/body.urdf".into();
+        assert!(presentation_project(projects.clone(), &outside, manifest).is_err());
         for outside in [
             "research/experiments/SOURCE.json",
             "benchmarks2/SOURCE.json",

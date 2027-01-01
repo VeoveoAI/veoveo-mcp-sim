@@ -1050,52 +1050,78 @@ async fn robot_preview(
         }
         return output;
     }
-    let result = bounded_source(optional_deadline(deadline), role, "robot-preview", async {
-        let (presentation, revision) = presentation(reader, artifacts, robot, files).await?;
-        output.name = Some(presentation.display_name);
-        output.revision = Some(revision);
-        if let Some(preview) = presentation.preview {
-            let wanted_thumbnail = preview.thumbnail.is_some();
-            let wanted_model = preview.model.is_some();
-            let (thumbnail, model) = tokio::join!(
-                async {
-                    if let Some(image) = preview.thumbnail {
-                        thumbnail(artifacts, image).await.ok()
-                    } else {
-                        None
-                    }
-                },
-                async {
-                    if let Some(model) = preview.model {
-                        artifact_link(artifacts, model.artifact_id, Some(&model.name))
-                            .await
-                            .ok()
-                    } else {
-                        None
-                    }
-                },
-            );
-            if wanted_thumbnail && thumbnail.is_none() {
-                output
-                    .issues
-                    .push("The robot thumbnail is unavailable for this request.".into());
-            }
-            if wanted_model && model.is_none() {
-                output
-                    .issues
-                    .push("The model preview is unavailable for this request.".into());
-            }
-            output.thumbnail = thumbnail;
-            output.model = model;
+    match bounded_source(
+        optional_deadline(deadline),
+        role,
+        "robot-preview",
+        presentation(reader, artifacts, robot, files),
+    )
+    .await
+    {
+        Ok(preview) => preview,
+        Err(_) => {
+            output.issues.push("The robot preview is unavailable for this request. Verified source links remain usable.".into());
+            output
         }
+    }
+}
 
-        Ok(())
-    })
-    .await;
-    if result.is_err() {
-        output.issues.push("The robot preview is unavailable for this request. Verified source links remain usable.".into());
+async fn presentation_media(
+    artifacts: &ArtifactClient,
+    presentation: &Presentation,
+    revision: &crate::api::Revision,
+) -> RobotPreview {
+    let mut output = RobotPreview {
+        name: Some(presentation.display_name.clone()),
+        revision: Some(revision.clone()),
+        ..Default::default()
+    };
+    if let Some(preview) = presentation.preview.clone() {
+        let wanted_thumbnail = preview.thumbnail.is_some();
+        let wanted_model = preview.model.is_some();
+        let (thumbnail, model) = tokio::join!(
+            async {
+                if let Some(image) = preview.thumbnail {
+                    thumbnail(artifacts, image).await.ok()
+                } else {
+                    None
+                }
+            },
+            async {
+                if let Some(model) = preview.model {
+                    artifact_link(artifacts, model.artifact_id, Some(&model.name))
+                        .await
+                        .ok()
+                } else {
+                    None
+                }
+            },
+        );
+        if wanted_thumbnail && thumbnail.is_none() {
+            output
+                .issues
+                .push("The robot thumbnail is unavailable for this request.".into());
+        }
+        if wanted_model && model.is_none() {
+            output
+                .issues
+                .push("The model preview is unavailable for this request.".into());
+        }
+        output.thumbnail = thumbnail;
+        output.model = model;
     }
     output
+}
+
+// Never publish a candidate name or link before the last protected read completes.
+async fn confirmed_preview(
+    selected: &crate::api::ProjectRepository,
+    media: impl Future<Output = RobotPreview>,
+    recheck: impl Future<Output = Result<crate::api::ProjectRepository>>,
+) -> Result<RobotPreview> {
+    let candidate = media.await;
+    ensure!(recheck.await? == *selected, "presentation source changed");
+    Ok(candidate)
 }
 
 fn usd_model_layers<'a>(
@@ -1368,7 +1394,7 @@ async fn presentation(
     artifacts: &ArtifactClient,
     robot: &InputFile,
     files: &[InputFile],
-) -> Result<(Presentation, crate::api::Revision)> {
+) -> Result<RobotPreview> {
     let package = package_root(robot)?;
     let path = if package.is_empty() {
         "SOURCE.json".to_owned()
@@ -1382,10 +1408,10 @@ async fn presentation(
         .and_then(|bytes| serde_json::from_slice::<Presentation>(bytes).ok());
     let original = original
         .and_then(|bytes| verified_presentation(&bytes, robot, files))
-        .map(|presentation| (presentation, robot.source.revision.clone()));
-    select_presentation(original, async {
+        .map(|presentation| (presentation, None));
+    let (selected, ready) = select_presentation(original, async {
         // Presentation only. Execution source and replay pins never move.
-        let binding = reader.presentation_head(&robot.source, &path).await?;
+        let binding = reader.presentation_head(robot, &path).await?;
         let source = crate::api::SourceIdentity {
             revision: binding.revision.clone(),
             ..robot.source.clone()
@@ -1401,13 +1427,19 @@ async fn presentation(
                 current
             }
         };
-        anyhow::ensure!(
-            reader.presentation_head(&robot.source, &path).await? == binding,
-            "presentation source changed"
-        );
-        Ok((presentation, source.revision))
+        let candidate = confirmed_preview(
+            &binding,
+            presentation_media(artifacts, &presentation, &source.revision),
+            reader.presentation_head(robot, &path),
+        )
+        .await?;
+        Ok((presentation, Some(candidate)))
     })
-    .await
+    .await?;
+    match ready {
+        Some(candidate) => Ok(candidate),
+        None => Ok(presentation_media(artifacts, &selected, &robot.source.revision).await),
+    }
 }
 
 /// Freeze only the selected package's geometry. Optional presentation never changes execution inputs.
@@ -1493,12 +1525,12 @@ fn verified_presentation(
     Ok(presentation)
 }
 
-async fn select_presentation<F>(
-    original: Result<(Presentation, crate::api::Revision)>,
+async fn select_presentation<T, F>(
+    original: Result<(Presentation, T)>,
     current: F,
-) -> Result<(Presentation, crate::api::Revision)>
+) -> Result<(Presentation, T)>
 where
-    F: std::future::Future<Output = Result<(Presentation, crate::api::Revision)>>,
+    F: std::future::Future<Output = Result<(Presentation, T)>>,
 {
     let has_preview = |presentation: &Presentation| {
         presentation
@@ -2791,9 +2823,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recheck_the_publisher_after_media_even_when_the_asset_was_readable() {
+        use std::cell::Cell;
+        let selected: crate::api::ProjectRepository = serde_json::from_value(json!({
+            "repository":"ab".repeat(16), "name":"project", "provider":"workshop",
+            "deployment":"019a5b30-0000-7000-8000-000000000002",
+            "activeBranch":"experiment", "revision":"c".repeat(64), "roots":["robots"]
+        }))
+        .unwrap();
+        let mut changed = selected.clone();
+        changed.roots = vec!["other".into()];
+        let mut replaced = selected.clone();
+        replaced.deployment = "019a5b30-0000-7000-8000-000000000003".parse().unwrap();
+        for observed in [Some(selected.clone()), Some(changed), Some(replaced), None] {
+            let loaded = Cell::new(false);
+            let allowed = observed.as_ref() == Some(&selected);
+            let candidate = confirmed_preview(
+                &selected,
+                async {
+                    loaded.set(true);
+                    RobotPreview {
+                        name: Some("candidate".into()),
+                        thumbnail: Some("picture".into()),
+                        ..Default::default()
+                    }
+                },
+                async {
+                    assert!(loaded.get());
+                    observed.context("withdrawn")
+                },
+            )
+            .await;
+            assert_eq!(candidate.is_ok(), allowed);
+            if let Ok(preview) = candidate {
+                assert_eq!(preview.thumbnail.as_deref(), Some("picture"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn refused_historical_cover_keeps_pinned_name_or_literal_source_without_replacement() {
         let (robot, files, original, _) = cover_fixture();
-        let fallback = select_presentation(
+        let fallback = select_presentation::<(), _>(
             Err(anyhow::anyhow!("old manifest has no presentation")),
             async { anyhow::bail!("synthetic current Artifact grant denial") },
         )

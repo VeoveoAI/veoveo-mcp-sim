@@ -1290,9 +1290,20 @@ Recheck the binding after native reads. For a missing historical preview,
 require complete discovery and a unique serving project whose declared
 directory covers both the model and its package manifest. A declaration
 limited to a model's URDF subdirectory cannot authorize the parent package.
-Never combine different roots to manufacture that scope. Recheck the
-same deployment, revision and roots after verification.
-A missing or conflicting source leaves the pinned presentation unchanged. Explicit inspection and execution pin authorized sources independently.
+Never combine different roots to manufacture that scope. Use the retained
+model's native file path for this check. Its contributor root can be `/`,
+and a logical mount may place the same file at another path.
+Keep the candidate name, revision and links private until Artifact and
+thumbnail reads finish. Then recheck the same provider, deployment,
+repository, branch, revision and roots. A changed or withdrawn publication
+discards the whole candidate. Preserve a usable pinned presentation.
+Explicit inspection and execution pin authorized sources independently.
+
+Check a published package under a repository-root contributor, a model
+outside that package with the same contributor, and a withdrawn or changed
+binding while its preview is loading. Only the unchanged binding may supply
+the newer display result. The input paths, digests and execution pins stay
+unchanged.
 Lore tags and branch tips have no activation effect.
 
 The bundled example scripts use relative references. Commit their guest
