@@ -32,31 +32,25 @@ test('a moved branch, mismatched source, malformed path or absent identity never
   value=>{delete value.replayArguments.repository;},
  ]){const value=fixture();change(value);assert.equal(context.runDefinitionSource(value),null);}
 });
-test('omitted historical source is resolved only from its own verified input identity',()=>{
+test('a familiar filename cannot substitute for a missing selection',()=>{
  const value=fixture();delete value.replayArguments.scenario;delete value.document.replay.arguments.scenario;
- assert.equal(context.runDefinitionSource(value),null);
  const path='scenarios/go2-inspection.json';
  value.document.inputs.files=[{logicalPath:path,sourcePath:path,source:{repository,revision}}];
- const source=context.runDefinitionSource(value);
- assert.equal(source.scenario,path);assert.equal(context.definitionUrl(source),null);
- value.document.inputs.files[0].source.revision='ef'.repeat(32);
  assert.equal(context.runDefinitionSource(value),null);
 });
-test('new omitted Rhai default uses retained selection and exact input rather than current defaults',()=>{
+test('an omitted path needs a recorded selection and exactly one matching input',()=>{
  const value=fixture();delete value.replayArguments.scenario;delete value.document.replay.arguments.scenario;
- const path='scenarios/go2-inspection.rhai';value.document.selection={scenario:{logicalPath:path}};
- value.document.inputs.files=[{logicalPath:path,sourcePath:path,source:{repository,revision}}];
+ const path='lab/motion.rhai';value.document.selection={scenario:{logicalPath:path}};
+ const file={logicalPath:path,sourcePath:path,source:{repository,revision}};
+ value.document.inputs.files=[file];
  assert.equal(context.runDefinitionSource(value).scenario,path);
- value.document.inputs.files=[];assert.equal(context.runDefinitionSource(value),null);
+ for(const files of [[],[file,file],[{...file,source:{repository,revision:'ef'.repeat(32)}}]]){
+  value.document.inputs.files=files;
+  assert.equal(context.runDefinitionSource(value),null);
+ }
+ const conflict=fixture();conflict.document.selection=value.document.selection;
+ assert.equal(context.runDefinitionSource(conflict),null);
 });
-if(process.env.SIM_REPORT_JSON)test('the real retained legacy report opens its own exact source without shipping private fixture identities',()=>{
- const document=JSON.parse(fs.readFileSync(process.env.SIM_REPORT_JSON,'utf8'));
- const source=context.runDefinitionSource({document,replayArguments:document.replay.arguments});
- assert.ok(source);assert.equal(source.repository,document.inputs.project.repository);
- assert.equal(source.revision,document.inputs.project.revision);
- assert.equal(source.scenario,document.replay.arguments.scenario??'scenarios/go2-inspection.json');
-});
-
 test('empty-branch native Files link uses the selected immutable revision and refuses malformed pins',()=>{
  const url=new URL(context.projectFilesUrl({repository,revision}),'https://hub.example');
  assert.equal(url.pathname,'/apps/repo/activity');

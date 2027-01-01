@@ -1174,10 +1174,10 @@ function scenarioUrl(input){
  }catch{return null}
 }
 function pinnedScenarioUrl(origin,source){
- if(!origin||!source||!/^[a-f0-9]{32}$/.test(source.repository)||!/^[a-f0-9]{64}$/.test(source.revision))return null;
- const path=typeof source.scenario==='string'?source.scenario.split('/'):[];
- if(path.length<2||path[0]!=='scenarios'||!path.at(-1).endsWith('.rhai')||path.some(part=>!part||part==='.'||part==='..'||part.includes('\\')))return null;
- return scenarioUrl(origin+'/lore/repositories/'+source.repository+'/files/@'+source.revision+'/'+path.map(encodeURIComponent).join('/'));
+ const pin=sourcePin(source);
+ if(!origin||!pin||!pin.scenario.endsWith('.rhai'))return null;
+ const path=pin.scenario.split('/').map(encodeURIComponent).join('/');
+ return scenarioUrl(origin+'/lore/repositories/'+pin.repository+'/files/@'+pin.revision+'/'+path);
 }
 function earthApp(kind,id,tick){
  if(typeof id!=='string'||!uuidPattern.test(id))return null;
@@ -1671,8 +1671,12 @@ function runsWorkspaceUrl(report=null,point=requestedPoint){return '/apps/sim/ru
 /* review-navigation:end */
 
 /* app-entry:start */
+function validProjectPin(source){
+ return typeof source?.repository==='string'&&/^[0-9a-f]{32}$/.test(source.repository)
+  &&typeof source.revision==='string'&&/^[0-9a-f]{64}$/.test(source.revision);
+}
 function sourcePin(source){
- if(!source||!/^([0-9a-f]{32})$/.test(source.repository)||!/^([0-9a-f]{64})$/.test(source.revision)||typeof source.scenario!=='string')return null;
+ if(!validProjectPin(source)||typeof source.scenario!=='string')return null;
  const path=source.scenario;
  if(!path.length||path.length>4096||/[\\\x00-\x1f]/.test(path)||path.split('/').some(part=>!part||part==='.'||part==='..'))return null;
  return {repository:source.repository,revision:source.revision,scenario:path};
@@ -1692,16 +1696,16 @@ function definitionUrl(source){
  return '/apps/sim/runs?'+Object.entries({view:'projects',...pin}).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(value)).join('&');
 }
 function projectFilesUrl(pin){
- if(!sourcePin({...pin,scenario:'scenarios'}))return null;
+ if(!validProjectPin(pin))return null;
  return '/apps/repo/activity?'+Object.entries({view:'files',repository:pin.repository,branch:'@'+pin.revision,revision:pin.revision}).map(([key,value])=>encodeURIComponent(key)+'='+encodeURIComponent(value)).join('&');
 }
 function runDefinitionSource(value){
  const project=value?.document?.inputs?.project,replay=value?.replayArguments,original=value?.document?.replay?.arguments;
  if(!project||!replay||!original||typeof replay.revision!=='string'||!replay.revision.startsWith('@'))return null;
  const recorded=value.document.selection?.scenario?.logicalPath;
- const candidates=(value.document.inputs?.files||[]).filter(file=>file.source?.repository===project.repository&&file.source?.revision===project.revision&&file.sourcePath===file.logicalPath&&(recorded?file.logicalPath===recorded:file.logicalPath==='scenarios/go2-inspection.json'));
+ const candidates=(value.document.inputs?.files||[]).filter(file=>file.source?.repository===project.repository&&file.source?.revision===project.revision&&file.sourcePath===file.logicalPath&&recorded&&file.logicalPath===recorded);
  const omitted=candidates.length===1?candidates[0].logicalPath:null;
- const path=replay.scenario??omitted;if(!path)return null;
+ const path=replay.scenario??omitted;if(!path||(recorded!=null&&recorded!==path))return null;
  const source=sourcePin({repository:replay.repository,revision:replay.revision.slice(1),scenario:path});
  if(!source||project.repository!==source.repository||project.revision!==source.revision
   ||project.path&&project.path!=='/'||original.repository!==source.repository||original.revision!==replay.revision

@@ -1297,8 +1297,13 @@ Lore tags and branch tips have no activation effect.
 
 ### Browse a simulation before it runs
 
-Selecting an entry in a declared scenario directory displays the
-revision and source. **Inspect vehicles** explicitly asks
+Selecting a published script or a direct child of a declared directory
+displays the revision and source. Build the pinned URL from the exact
+repository, revision and safe relative Rhai path returned by Sim. Encode
+each path segment independently. The App imposes no directory convention.
+A retained run can supply a missing replay path only through its recorded
+selection and a unique matching input at that revision. Never infer it
+from a familiar filename. **Inspect vehicles** explicitly asks
 `sim__list_scenario_vehicles` for the pinned URL. The selected definition remains a pinned source. The explicit Simulation
 controls action carries that exact URL into the controls view. A separate
 start action or native agent call submits `sim__run`. A new selection clears obsolete inspection results.

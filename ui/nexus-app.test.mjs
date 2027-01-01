@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const html = fs.readFileSync(new URL('../crates/veoveo-mcp-sim/assets/runs.html', import.meta.url), 'utf8');
-const logic = html.split('/* nexus-navigation:start */')[1].split('/* nexus-navigation:end */')[0];
+const logic = html.split('/* nexus-navigation:start */')[1].split('/* nexus-navigation:end */')[0]
+  + html.split('/* app-entry:start */')[1].split('function sameSource(')[0];
 const rendererStart = html.indexOf('function renderNexus(');
 const rendererEnd = html.indexOf('\nfunction render(){', rendererStart);
 const closeMovesStart = html.indexOf('\nfunction closeForkMoves(history){', rendererEnd);
@@ -71,7 +72,14 @@ test('project action uses the exact server pin and segment encoding, and manual 
   assert.equal(app.pinnedScenarioUrl('https://hub.example', pin),
     `https://hub.example/lore/repositories/${pin.repository}/files/@${pin.revision}/scenarios/a%20b/%C3%A9.rhai`);
   assert.equal(app.pinnedScenarioUrl('https://hub.example', { ...pin, revision: 'main' }), null);
-  assert.equal(app.pinnedScenarioUrl('https://hub.example', { ...pin, scenario: 'scenarios/../secret.rhai' }), null);
+  for (const scenario of ['flight.rhai', 'lab 1/α#3.rhai', 'demo/one/path?%.rhai']) {
+    const actual = new URL(app.pinnedScenarioUrl('https://hub.example', { ...pin, scenario }));
+    assert.equal(decodeURIComponent(actual.pathname), '/lore/repositories/'+pin.repository+'/files/@'+pin.revision+'/'+scenario);
+    assert.equal(actual.search + actual.hash, '');
+  }
+  for (const scenario of ['a/../secret.rhai', 'a//x.rhai', 'a/./x.rhai', 'a\\x.rhai', '/bad.rhai', 'x\n.rhai', 'file.json', null]) {
+    assert.equal(app.pinnedScenarioUrl('https://hub.example', { ...pin, scenario }), null);
+  }
   assert.equal(app.pinnedScenarioUrl('', pin), null);
   for (const rejected of ['https://a:b@host.test/source', 'https://host.test/source#bad', '//host.test/source', 'file:///script']) {
     assert.equal(app.scenarioUrl(rejected), null);
