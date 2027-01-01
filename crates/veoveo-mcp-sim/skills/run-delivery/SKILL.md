@@ -33,8 +33,14 @@ contributor. A model's or report's display label cannot establish an event type.
 - Use `skills/list` to find guidance from the selected MCPs. Match a model's
   `skillUris` against that listing. Use `skills/get` with the listed URI and
   `resources/read` for its files. A model reference grants no access.
-- Use `sim__list_projects` to find active projects. Supply only `repository` to
-  open one at its serving revision. Change the provider selection through Hub.
+- Call `sim__list_projects` with `{}` for active projects. Choose an offering
+  and pass its `repository`, `deployment` and `revision` together to the same
+  tool for its definitions. Several deployments can share a repository.
+  Change the provider selection through Hub.
+- For either list, pass each `nextCursor` unchanged as `cursor` with the same
+  selection and limit. Stop when it is absent or null. If the selection
+  changes or a cursor is refused, discard those pages and refresh projects.
+  Keep partial coverage visible when `incomplete` is true.
 
 ## Start and follow a Task
 

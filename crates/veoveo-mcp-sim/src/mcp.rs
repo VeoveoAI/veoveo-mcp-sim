@@ -721,6 +721,11 @@ mod tests {
         ] {
             assert!(delivery.contains(expected), "missing {expected}");
         }
+        for key in ["repository", "deployment", "revision", "cursor", "limit"] {
+            assert!(delivery.contains(&format!("`{key}`")), "missing {key}");
+        }
+        assert!(delivery.contains("`nextCursor`"));
+        assert!(!delivery.contains("Supply only `repository`"));
         assert!(!delivery.contains("resources/subscribe"));
         assert!(!delivery.contains("tasks/result"));
         let filter = r#"{"notifications":{"resourceSubscriptions":["<observation-uri>"]}}"#;

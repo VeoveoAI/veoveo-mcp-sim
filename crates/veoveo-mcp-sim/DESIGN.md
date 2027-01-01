@@ -145,6 +145,10 @@ and a UUID `commandId`. It goes with an explicit `forkPoint`. A rerun with a
 supplied URL still requires access to the parent report and exact matching inputs.
 See [the delivery skill](skills/run-delivery/SKILL.md) for the complete client
 sequence.
+The embedded guide retains all three fields of an explicit project selection
+and tells readers to continue the same page request. Check the published
+skill bytes after a serving change with unchanged skill and tool names.
+A failed selection requires fresh discovery, never a repository-only retry.
 
 | Read surface | Contract |
 | --- | --- |
