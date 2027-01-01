@@ -518,6 +518,76 @@ mod tests {
         assert!(!instructions.contains(ISAAC_GUIDE));
     }
 
+    #[test]
+    fn publishing_scenario_files_does_not_make_a_rhai_host() {
+        use super::{
+            DomainServer, McpServerSetup, RoutePolicy, Routes, ServerConfig, ServerDocs,
+            SimProvider, SimScope,
+        };
+        use crate::api::publication::Scenarios;
+        use std::sync::LazyLock;
+
+        #[derive(Clone)]
+        struct Files;
+        impl McpServerContract for Files {
+            type Scope = SimScope;
+            type Server = Self;
+            type Provider = SimProvider;
+            fn scheme() -> veoveo_types::ResourceScheme {
+                SimContract::scheme()
+            }
+            fn scopes() -> &'static [SimScope] {
+                SimContract::scopes()
+            }
+            fn documents() -> &'static ServerDocs {
+                SimContract::documents()
+            }
+            fn server_config() -> ServerConfig {
+                let mut config = ServerConfig::default();
+                config.server_info = rmcp::model::Implementation::new("sim", "1");
+                config
+            }
+        }
+        impl DomainServer for Files {
+            type Contract = Self;
+            fn setup() -> &'static McpServerSetup<Self> {
+                static SETUP: LazyLock<McpServerSetup<Files>> =
+                    LazyLock::new(|| McpServerSetup::new().unwrap());
+                &SETUP
+            }
+            fn routes() -> &'static Routes<Self> {
+                static ROUTES: LazyLock<Routes<Files>> = LazyLock::new(|| {
+                    Routes::builder(RoutePolicy::Authenticated)
+                        .publication(Scenarios::from_directory("lab/runs").unwrap())
+                        .publication(Scenarios::entry("examples/sample.rhai").unwrap())
+                        .build()
+                });
+                &ROUTES
+            }
+        }
+        let publishes_rhai = |config: &ServerConfig| {
+            config
+                .capabilities
+                .extensions
+                .as_ref()
+                .is_some_and(|extensions| {
+                    extensions.contains_key(veoveo_hub_sdk::rhai::EXTENSION_ID)
+                })
+        };
+        let files = Files::setup();
+        for source in ["lab/runs", "examples/sample.rhai"] {
+            let uri = format!("sim://simulation-scenarios/{source}");
+            assert!(
+                files
+                    .resources()
+                    .iter()
+                    .any(|r| r.address().as_str() == uri)
+            );
+        }
+        assert!(!publishes_rhai(files.server_config()));
+        assert!(publishes_rhai(SimMcp::setup().server_config()));
+    }
+
     #[tokio::test]
     async fn projects_use_only_the_applied_scenario_source_and_recheck_after_the_tree_read() {
         use axum::{
@@ -532,6 +602,8 @@ mod tests {
         use veoveo_hub_sdk::hosting::testing::TestMesh;
 
         const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const BOTH_BRANCHES: u8 = 4;
+        const SECOND: &str = "019a5b30-0000-7000-8000-000000000002";
         type Mode = Arc<AtomicU8>;
         async fn tree(
             State(mode): State<Mode>,
@@ -563,7 +635,7 @@ mod tests {
             if catalog.load(Ordering::SeqCst) == 2 {
                 return vec![];
             }
-            ["experiments", "lab/benchmarks"]
+            let mut entries: Vec<_> = ["experiments", "lab/benchmarks"]
                 .into_iter()
                 .map(|root| {
                     serde_json::from_value(json!({
@@ -573,7 +645,17 @@ mod tests {
               "deployment":"019a5b30-0000-7000-8000-000000000001","revision":"b".repeat(64)}}}))
                     .unwrap()
                 })
-                .collect()
+                .collect();
+            if catalog.load(Ordering::SeqCst) == BOTH_BRANCHES {
+                entries.push(serde_json::from_value(json!({
+                    "uri":"lab://simulation-scenarios/scenarios","name":"Lab","_meta":{
+                        "ai.veoveo/sim":{"revision":1,"profile":"simulation-scenarios","root":"scenarios"},
+                        "ai.veoveo/source":{"repository":ID,"server":"lab","branch":"alternative",
+                            "deployment":SECOND,"revision":"b".repeat(64)}
+                    }
+                })).unwrap());
+            }
+            entries
         });
         mesh.hub_route(
             Router::new()
@@ -616,6 +698,37 @@ mod tests {
         let end = &last["result"]["structuredContent"];
         assert_eq!(end["scenarios"], json!(["lab/benchmarks/b.rhai"]));
         assert!(end["nextCursor"].is_null());
+
+        mode.store(BOTH_BRANCHES, Ordering::SeqCst);
+        let both = caller.call("sim", "list_projects", json!({})).await;
+        let projects = &both["result"]["structuredContent"];
+        assert_eq!(projects["repositories"].as_array().unwrap().len(), 2);
+        assert_ne!(projects["incomplete"], true);
+        for selection in [
+            json!({"repository":ID}),
+            json!({"repository":ID,"revision":item["revision"]}),
+        ] {
+            let refused = caller.call("sim", "list_projects", selection).await;
+            assert!(
+                refused["result"]["isError"] == true || refused["error"].is_object(),
+                "{refused}"
+            );
+        }
+        let selected = caller.call("sim", "list_projects", next.clone()).await;
+        assert_eq!(selected["result"]["structuredContent"], *end);
+        let mut other = next.clone();
+        other["deployment"] = json!(SECOND);
+        let stale = caller.call("sim", "list_projects", other.clone()).await;
+        assert!(
+            stale["result"]["isError"] == true || stale["error"].is_object(),
+            "{stale}"
+        );
+        other["cursor"] = json!(null);
+        let fresh = caller.call("sim", "list_projects", other).await;
+        let result = &fresh["result"]["structuredContent"];
+        assert_eq!(result["selected"]["activeBranch"], "alternative");
+        assert_eq!(result["scenarios"], json!(["scenarios/other.rhai"]));
+
         for state in [1, 2, 3] {
             mode.store(state, Ordering::SeqCst);
             let stale = caller.call("sim", "list_projects", next.clone()).await;
@@ -721,10 +834,15 @@ mod tests {
         ] {
             assert!(delivery.contains(expected), "missing {expected}");
         }
-        for key in ["repository", "deployment", "revision", "cursor", "limit"] {
-            assert!(delivery.contains(&format!("`{key}`")), "missing {key}");
-        }
-        assert!(delivery.contains("`nextCursor`"));
+        let guidance = delivery
+            .replace('`', "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(guidance.contains("repository, deployment and revision together"));
+        assert!(
+            guidance.contains("nextCursor unchanged as cursor with the same selection and limit")
+        );
         assert!(!delivery.contains("Supply only `repository`"));
         assert!(!delivery.contains("resources/subscribe"));
         assert!(!delivery.contains("tasks/result"));
@@ -864,7 +982,7 @@ mod tests {
             let discovery = caller.rpc("server/discover", json!({})).await;
             assert_eq!(
                 discovery["result"]["capabilities"]["extensions"]["ai.veoveo/ontology"],
-                json!({"revision":1,"roles":["description","metric","relationships","actions"]})
+                json!({"revision":1,"roles":["definitions","description","metric","relationships","actions"]})
             );
             let listed = caller.rpc("resources/templates/list", json!({})).await;
             let templates = listed["result"]["resourceTemplates"].as_array().unwrap();

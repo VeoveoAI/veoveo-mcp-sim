@@ -1307,6 +1307,20 @@ of files conveys no script host capability. Combine roots only for the same
 serving project. Preserve the provider, deployment, branch and revision.
 An ambiguous source cannot decide the availability of other projects.
 
+Check the setup of a publisher with both a directory and a single scenario
+entry. Both resources must be listed without advertising Rhai. Compare that
+setup with the Sim server, whose registered script, context and validator
+link establishes the host capability.
+
+The OKF publication contributes the definitions role to server discovery.
+Check the role independently from the reader's ability to list run templates.
+Verify the published skill tells clients to keep the selection and limit
+when following a cursor, regardless of inline Markdown formatting.
+
+Exercise two runners serving different branches of one repository at the
+same revision. A repository or revision alone cannot select a runner. Each
+explicit selection must return its own entries and reject the other's cursor.
+
 Project lists use [SDK domain collection paging](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#domain-collection-paging).
 Sim pages the admitted directory by deployment and each selected project's
 definitions by exact path. The default limit is 30, clamped to 1 through 100.
