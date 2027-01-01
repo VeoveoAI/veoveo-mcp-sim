@@ -215,7 +215,7 @@ pub struct ListRunsRequest {
     /// One caller-authorized page of reports explicitly derived from this readable parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_report: Option<ArtifactId>,
-    /// Exact currently readable selected model source; selection, not library inventory.
+    /// Exact readable URDF selected for the run. For Nexus modules use the run evidence resource.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRunSource>,
 }

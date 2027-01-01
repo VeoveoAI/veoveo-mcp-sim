@@ -213,6 +213,22 @@ Parents, children, native snapshots, recordings and source packages are checked
 independently. A readable report alone grants no live control, source, snapshot,
 recording or child access. Share only links appropriate for the current audience.
 
+### Verify which runs used a model
+
+The `model` filter on `sim__list_runs` accepts URDF sources only. For Nexus,
+list the parent's children with `parentReport`. Keep that filter and pass
+each `nextCursor` unchanged as `cursor`, even after an empty page.
+
+For the parent and each candidate, use the native `taskId` from the listing
+or `document.taskId` from `sim__inspect_run`. Expand `sim://runs/{run}/evidence`
+with that ID. Read the URI on the MCP connection that advertised the template.
+Check `report.artifact` against the selected report. In `inputs.models`, match
+the entity, `input.source.logical`, `input.source.contributor` and `input.sha256`.
+Equal bytes can come from different revisions. If evidence or a source is
+missing, leave the association unverified.
+
+### Follow evidence and actions
+
 For a retained run, discover the ontology relationship and actions roles of
 Sim through its current MCP markers. Read the exact run evidence resource
 `sim://runs/{run}/evidence` and its paired description. Follow checked event

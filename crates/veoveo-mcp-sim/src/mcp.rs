@@ -128,7 +128,7 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<ListRunsRequest, _, _>(
-            "Discover one caller-readable page of retained Sim reports through Artifact. Optional parentReport and exact model source filters are reauthorized on every page. An empty page with nextCursor is not exhaustion. A historical Task ID is provenance, not an active handle.",
+            "List a page of readable retained Sim reports. Use parentReport for derived runs. The model filter accepts exact URDF sources only. For Nexus vehicles, read sim://runs/{run}/evidence with each native taskId and check inputs.models. Filters reauthorize on every page. Follow nextCursor even on an empty page. A historical taskId identifies provenance only.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move {
                 let reader = if request.model.is_some() { Some(domain.reader(&context)?) } else { None };
@@ -840,6 +840,16 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert!(guidance.contains("repository, deployment and revision together"));
+        for expected in [
+            "URDF",
+            "document.taskId",
+            "sim://runs/{run}/evidence",
+            "inputs.models",
+            "input.source.contributor",
+            "input.sha256",
+        ] {
+            assert!(guidance.contains(expected), "missing {expected}");
+        }
         assert!(
             guidance.contains("nextCursor unchanged as cursor with the same selection and limit")
         );
@@ -1121,6 +1131,13 @@ mod tests {
             }
             let tools = caller.rpc("tools/list", json!({})).await;
             let tools = tools["result"]["tools"].as_array().unwrap();
+            let runs = tools.iter().find(|tool| tool["name"] == "list_runs");
+            assert_eq!(runs.is_some(), read);
+            if let Some(runs) = runs {
+                let description = runs["description"].as_str().unwrap();
+                assert!(description.contains("URDF"));
+                assert!(description.contains("sim://runs/{run}/evidence"));
+            }
             let actions = tools.iter().find(|tool| tool["name"] == "run_actions");
             assert_eq!(actions.is_some(), read);
             if let Some(actions) = actions {

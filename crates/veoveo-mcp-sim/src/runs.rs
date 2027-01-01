@@ -2226,14 +2226,16 @@ mod tests {
             );
         }
         let mut invalid = scope;
-        invalid.path = "../private.urdf".into();
-        assert!(
-            authorize_model(&invalid, || async {
-                panic!("invalid scope must not read source")
-            })
-            .await
-            .is_err()
-        );
+        for path in ["../private.urdf", "vehicles/rover.wasm"] {
+            invalid.path = path.into();
+            assert!(
+                authorize_model(&invalid, || async {
+                    panic!("invalid scope must not read source")
+                })
+                .await
+                .is_err()
+            );
+        }
     }
 
     #[tokio::test]

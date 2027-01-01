@@ -121,7 +121,7 @@ resource, caller or Task checks.
 | `sim__list_scenario_vehicles` | `scenarioUrl` | Read and current scenario and model access. Returns vehicle entries with source pins, descriptors and effective properties. It evaluates bounded setup without starting physics. |
 | `sim__list_projects` | `repository?, deployment?, revision?, cursor?, limit?` | Read. Pages through selected scenario providers or definitions at one serving revision. |
 | `sim__inspect_scenario` | `repository`, `revision`, `scenario` | Read and exact pinned source access. Projects a stored definition with its verified selected models and stage and any authorized previews. Use `sim__list_scenario_vehicles` to inspect inputs for a Nexus launch. |
-| `sim__list_runs` | `cursor?`, `parentReport?`, `model?` | Read. Returns one Artifact-backed page of readable retained reports and `nextCursor`. The optional exact model selector contains `repository`, `revision`, `path` and `sha256`. Each page reauthorizes the selected parent or model. An empty page with a cursor can continue. |
+| `sim__list_runs` | `cursor?`, `parentReport?`, `model?` | Read. Returns one Artifact-backed page of readable retained reports and `nextCursor`. The optional URDF model selector contains `repository`, `revision`, `path` and `sha256`. Each page reauthorizes the selected parent or model. An empty page with a cursor can continue. |
 | `sim__inspect_run` | `report` | Read and current report access. Returns the verified document, digest, output availability and optional review URI. `poseRecording` and the geographic flag also need recording access. `taskInputReuse` is present only when the caller can run and owns the matching terminal Task at this deployment. |
 | `sim__inspect_assets` | `report`, `trial?` | Read. Reopens the report and verifies the exact selected model and scene sources when present. Returns source links and independently readable previews where available. |
 | `sim__inspect_timeline` | `report`, `trial?`, `point?` | Read and separate report and snapshot access. Returns native package, tree, document and ancestors with recorded and selected points, source proofs and applicable native observations and moves. Optional `timelineUri` links to the inspected point in Hub. |
@@ -785,6 +785,14 @@ native opening. When saving local fixture products for another reader,
 use the same exact bytes for each receipt and file. Serialize a report
 once. A different indentation or field order changes its digest. Keep
 test identities and outputs separate from installed Task results.
+
+For a Nexus run family, page `list_runs` with `parentReport`. Verify the
+parent and each candidate separately through the advertised run evidence
+template. Use the report's native Task ID with the same MCP connection.
+Match the participant and its `inputs.models` entry, including the exact
+source and digest. A readable child report with unavailable evidence
+leaves the model association unverified. The URDF selector rejects a Wasm
+path before any source read.
 
 Capture a model source slot for each physical participant in admission
 order, including an explicit missing slot for inputs without a native
