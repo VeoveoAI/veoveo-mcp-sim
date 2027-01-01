@@ -105,11 +105,18 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
         .uses(ArtifactPermission::ArtifactsRead.name())
         .uses(ArtifactPermission::ArtifactsWrite.name())
         .tool::<ListProjectsRequest, _, _>(
-            "List active scenario providers, or browse a project's exact serving revision. Hub selects the branch. This does not start physics.",
+            "List active scenario providers, or browse a project's exact serving revision. Pass nextCursor unchanged as cursor with the same selection and limit. Refresh projects if the selection changes. Hub selects the branch. This does not start physics.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move {
                 let reader = domain.reader(&context)?;
-                crate::projects::list(request, reader).await
+                let identity = veoveo_hub_sdk::hosting::hub_identity(&context)?;
+                let caller = serde_json::to_string(&(
+                    &identity.authority.tenant,
+                    &identity.actor.id,
+                    &identity.profile,
+                    &identity.deployment,
+                )).expect("serializable project caller");
+                crate::projects::list(request, reader, &caller).await
             },
         )
         .tool::<InspectScenarioRequest, _, _>(
@@ -592,8 +599,28 @@ mod tests {
             result["scenarios"],
             json!(["experiments/motion.rhai", "lab/benchmarks/b.rhai"])
         );
+        let ask = |cursor: serde_json::Value| {
+            json!({
+                "repository":ID,"deployment":item["deployment"],"revision":item["revision"],
+                "limit":1,"cursor":cursor
+            })
+        };
+        let first = caller
+            .call("sim", "list_projects", ask(serde_json::Value::Null))
+            .await;
+        let page = &first["result"]["structuredContent"];
+        assert_eq!(page["scenarios"], json!(["experiments/motion.rhai"]));
+        assert!(page["nextCursor"].is_string());
+        let next = ask(page["nextCursor"].clone());
+        let last = caller.call("sim", "list_projects", next.clone()).await;
+        let end = &last["result"]["structuredContent"];
+        assert_eq!(end["scenarios"], json!(["lab/benchmarks/b.rhai"]));
+        assert!(end["nextCursor"].is_null());
         for state in [1, 2, 3] {
             mode.store(state, Ordering::SeqCst);
+            let stale = caller.call("sim", "list_projects", next.clone()).await;
+            assert!(stale["result"]["isError"] == true || stale["error"].is_object());
+            assert!(!stale.to_string().contains("benchmarks/b.rhai"));
             let refused = caller
                 .call("sim", "list_projects", json!({"repository":ID}))
                 .await;

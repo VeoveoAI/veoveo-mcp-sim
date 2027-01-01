@@ -792,6 +792,8 @@ output {
   min-width: 180px;
   max-width: 460px;
 }
+#more-projects { align-self: end; }
+#more-definitions { margin-top: 8px; }
 .project-choices select {
   width: 100%;
   min-height: 32px;
@@ -1055,7 +1057,9 @@ output {
   }
 }
 @media(pointer:coarse) {
-  button,input,select,.review-links button,.review-links button.primary,.project-choices select {
+  button,input,select,.review-links button,.review-links button.primary,#more-projects { align-self: end; }
+#more-definitions { margin-top: 8px; }
+.project-choices select {
     min-height: 44px;
   }
   button.link {
@@ -1147,8 +1151,8 @@ output {
 <article id="inspection" aria-live="polite"><div class="empty"><div class="eyebrow">Simulation</div><h1>Reading your recent runs</h1><p>A run brings together its selected robot, environment, recorded observations and native decisions.</p></div></article>
 </div>
 <section id="project-view" hidden aria-label="Simulation projects">
-<div class="project-choices"><label>Project<select id="project-repository" aria-label="Source project"></select></label><label>Serving revision<select disabled id="project-branch" aria-label="Selected MCP branch and revision"></select></label></div>
-<div class="project-layout"><aside><h2>Simulation definitions</h2><div id="project-scenarios" class="run-list"></div></aside><article id="project-inspection" aria-live="polite"></article></div>
+<div class="project-choices"><label>Project<select id="project-repository" aria-label="Source project"></select></label><button type="button" hidden id="more-projects">More projects</button><label>Serving revision<select disabled id="project-branch" aria-label="Selected MCP branch and revision"></select></label></div>
+<div class="project-layout"><aside><h2>Simulation definitions</h2><div id="project-scenarios" class="run-list"></div><button type="button" hidden id="more-definitions">More definitions</button></aside><article id="project-inspection" aria-live="polite"></article></div>
 </section>
 </main>
 <!--SIM_HISTORY_SCRIPT-->
@@ -3399,6 +3403,49 @@ function projectBrowser() {
  const state = {repositories:[], deployment:null, repository:null, branch:null, pin:null, scenario:null, query:0, active:false, focusedRun:null, inspection:null};
  const projectSelect = $('project-repository'), branchSelect = $('project-branch');
  const definitions = $('project-scenarios'), review = $('project-inspection');
+ const moreProjects=$('more-projects'), moreDefinitions=$('more-definitions');
+ function stopPaging(button) {
+  button.hidden=true;button.disabled=false;button.onclick=null;
+ }
+ function continueListing(button, request, first, append) {
+  const seen=new Set();
+  function show(page) {
+   const cursor=page.nextCursor;
+   if(cursor==null){stopPaging(button);return}
+   if(typeof cursor!=='string'||seen.has(cursor))throw Error('Refresh projects to restart this listing.');
+   seen.add(cursor);
+   button.hidden=false;button.disabled=false;
+   button.onclick=async function load() {
+    if(button.disabled||!state.active||button.onclick!==load)return;
+    const query=state.query;
+    const current=()=>!closed&&state.active&&query===state.query&&button.onclick===load;
+    button.disabled=true;
+    try {
+     const data=await tool('list_projects',{...request,cursor});
+     if(!current())return;
+     append(data);
+     show(data);
+    } catch {
+     if(!current())return;
+     ++state.query;
+     clearProjectPrefill();clearProjectInspection();
+     stopPaging(moreProjects);stopPaging(moreDefinitions);
+     state.repositories=[];state.inspection=null;state.pin=null;state.scenario=null;
+     options(projectSelect,[]);options(branchSelect,[]);definitions.replaceChildren();
+     message('The listing changed or became unavailable. Refresh projects to retry.');
+    } finally {
+     if(button.onclick===load)button.disabled=false;
+    }
+   };
+  }
+  show(first);
+ }
+ const projectOption=project=>({value:project.deployment,label:project.name+' · '+project.activeBranch+' · '+project.deployment.slice(-8)});
+ function sameProject(project,selected) {
+  return project?.activeBranch&&project.provider&&project.deployment&&project.revision&&
+   JSON.stringify(project.roots)===JSON.stringify(selected?.roots)&&
+   ['repository','provider','deployment','activeBranch','revision'].every(key=>selected?.[key]===project[key]);
+ }
  let resetPendingInspection=null;
  function clearProjectInspection(){
   resetPendingInspection?.();
@@ -3429,6 +3476,7 @@ function projectBrowser() {
   if (active) for (const video of document.querySelectorAll('video')) video.pause();
  }
  async function repositories() {
+  stopPaging(moreProjects);stopPaging(moreDefinitions);
   clearProjectPrefill();clearProjectInspection();
   modelRunsState=null;requestedModelRuns=null;
   state.inspection=null;state.focusedRun=selected?.report;
@@ -3442,12 +3490,19 @@ function projectBrowser() {
    state.repositories = data.repositories;
    const selectedRepository=selected?.document?.inputs?.project?.repository??selected?.replayArguments?.repository;
    const matches = data.repositories.filter(project=>project.repository===(state.repository||selectedRepository));
-   const preferred=matches.find(project=>project.deployment===state.deployment) || (matches.length===1 && !state.deployment ? matches[0] : null);
-   const entries=data.repositories.map(project => ({value:project.deployment,label:project.name+' · '+project.activeBranch+' · '+project.deployment.slice(-8)}));
-   if(entries.length && !preferred && (state.deployment || matches.length>1 || data.incomplete)) entries.unshift({value:'',label:'Choose a serving project'});
+   const preferred=matches.find(project=>project.deployment===state.deployment) || (matches.length===1 && !state.deployment && !data.incomplete && data.nextCursor==null ? matches[0] : null);
+   const entries=data.repositories.map(projectOption);
+   continueListing(moreProjects,{},data,page=>{
+    state.repositories.push(...page.repositories);
+    const choices=state.repositories.map(projectOption);
+    if(!projectSelect.value)choices.unshift({value:'',label:'Choose a serving project'});
+    options(projectSelect,choices,projectSelect.value);
+    if(!projectSelect.value)message('Choose a serving project.');
+   });
+   if(entries.length && !preferred && (state.deployment || matches.length>1 || data.incomplete || (data.nextCursor!=null && (state.repository || selectedRepository)))) entries.unshift({value:'',label:'Choose a serving project'});
    options(projectSelect, entries, preferred?.deployment);
    projectSelect.title=data.incomplete?'Some providers are still unavailable. Refresh projects to retry.':'Serving projects';
-   if (!data.repositories.length) { options(branchSelect,[]); message(data.incomplete?'Some providers are still unavailable. Refresh projects to retry.':'No active MCP offers a readable simulation project.'); return; }
+   if (!data.repositories.length) { options(branchSelect,[]); message(data.nextCursor!=null?'Choose More projects to continue.':data.incomplete?'Some providers are still unavailable. Refresh projects to retry.':'No active MCP offers a readable simulation project.'); return; }
    await openProject(projectSelect.value);
   } catch (failure) {
    if(query === state.query) {
@@ -3458,6 +3513,7 @@ function projectBrowser() {
   }
  }
  async function openProject(deployment) {
+  stopPaging(moreDefinitions);
   clearProjectPrefill();clearProjectInspection();
   modelRunsState=null;requestedModelRuns=null;
   const project=state.repositories.find(item=>item.deployment===deployment);
@@ -3468,24 +3524,34 @@ function projectBrowser() {
   definitions.replaceChildren(); options(branchSelect,[]); message('Reading the selected MCP revision…');
   try {
    if(!project){message('Choose a serving project. '+(projectSelect.title.startsWith('Some')?projectSelect.title:''));return}
-   const data = await tool('list_projects', {repository,deployment,revision:project.revision});
+   const request={repository,deployment,revision:project.revision};
+   const data = await tool('list_projects', request);
    if(query !== state.query) return;
-   if(!project?.activeBranch||!project.provider||!project.deployment||!project.revision||JSON.stringify(project.roots)!==JSON.stringify(data.selected?.roots)||['repository','provider','deployment','activeBranch','revision'].some(key=>data.selected?.[key]!==project[key])){
+   if(!sameProject(project,data.selected)){
     message('The selected MCP changed. Refresh projects to load its current revision.');return;
    }
    const branch=project.activeBranch;
    options(branchSelect,[{value:branch,label:project.provider+' · '+branch+' · '+project.revision.slice(0,12)}]);
    branchSelect.value=branch;branchSelect.disabled=true;
+   continueListing(moreDefinitions,request,data,page=>{
+    if(!sameProject(project,page.selected))throw Error('Project changed.');
+    addDefinitions(page.scenarios);
+    if(!state.scenario&&page.scenarios.length)message('Choose a definition.');
+   });
    await showScenarios(data,branch);
   } catch(failure) { if(query === state.query) message(failure.message); }
  }
- async function showScenarios(data,branch) {
-  state.branch=branch;state.pin={repository:data.selected.repository,revision:data.selected.revision};
-  for(const path of data.scenarios) {
+ function addDefinitions(paths) {
+  for(const path of paths) {
    const button = node('button', human(path), 'run-item');
    button.dataset.scenario = path; button.setAttribute('aria-pressed','false');
    button.onclick = () => {acceptScenarioResult=false;chooseDefinition(path)}; definitions.append(button);
   }
+ }
+ async function showScenarios(data,branch) {
+  state.branch=branch;state.pin={repository:data.selected.repository,revision:data.selected.revision};
+  addDefinitions(data.scenarios);
+  if(!data.scenarios.length && data.nextCursor!=null){message('Choose More definitions to continue.');return}
   if(!data.scenarios.length) {
    message('This revision has no current simulation entry points in the declared scenario directories. Choose another project or browse its files.');
    const files=projectFilesUrl(state.pin);if(files)review.append(link('Browse pinned project files ↗',files));
@@ -3626,6 +3692,7 @@ function projectBrowser() {
   }
  }
  function accept(source,data,inspectLink){
+  stopPaging(moreProjects);stopPaging(moreDefinitions);
   if(!sameSource({...state.pin,scenario:state.scenario},source))clearProjectPrefill();
   clearProjectInspection();
   ++state.query;state.deployment=null;state.repository=source.repository;state.branch=null;state.pin={repository:source.repository,revision:source.revision};state.scenario=source.scenario;state.focusedRun=selected?.report;state.inspection=null;

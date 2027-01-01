@@ -119,7 +119,7 @@ resource, caller or Task checks.
 | `sim__validate_scenario_script` | `script` | Read. Bounded compile and entry-point diagnostics without evaluation, source access or physics. |
 | `sim__inspect_vehicle` | `modelUrl` | Read and current package access. Returns the descriptor, declared MCP skill URIs and optional assembly. |
 | `sim__list_scenario_vehicles` | `scenarioUrl` | Read and current scenario and model access. Returns vehicle entries with source pins, descriptors and effective properties. It evaluates bounded setup without starting physics. |
-| `sim__list_projects` | `repository?, deployment?, revision?` | Read. Lists selected scenario providers or opens one exact serving revision. |
+| `sim__list_projects` | `repository?, deployment?, revision?, cursor?, limit?` | Read. Pages through selected scenario providers or definitions at one serving revision. |
 | `sim__inspect_scenario` | `repository`, `revision`, `scenario` | Read and exact pinned source access. Projects a stored definition with its verified selected models and stage and any authorized previews. Use `sim__list_scenario_vehicles` to inspect inputs for a Nexus launch. |
 | `sim__list_runs` | `cursor?`, `parentReport?`, `model?` | Read. Returns one Artifact-backed page of readable retained reports and `nextCursor`. The optional exact model selector contains `repository`, `revision`, `path` and `sha256`. Each page reauthorizes the selected parent or model. An empty page with a cursor can continue. |
 | `sim__inspect_run` | `report` | Read and current report access. Returns the verified document, digest, output availability and optional review URI. `poseRecording` and the geographic flag also need recording access. `taskInputReuse` is present only when the caller can run and owns the matching terminal Task at this deployment. |
@@ -1302,6 +1302,24 @@ to discovery unless their own directory is published. A declaration
 of files conveys no script host capability. Combine roots only for the same
 serving project. Preserve the provider, deployment, branch and revision.
 An ambiguous source cannot decide the availability of other projects.
+
+Project lists use [SDK domain collection paging](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#domain-collection-paging).
+Sim pages the admitted directory by deployment and each selected project's
+definitions by exact path. The default limit is 30, clamped to 1 through 100.
+The SDK refuses responses that exceed its 8 MiB bound. Each opaque
+`nextCursor` (at most 4096 bytes) goes back unchanged as `cursor`. Core
+binds positions to the caller, effective limit and ordered result. Directory
+tokens cover partial status and all admitted bindings. Definition tokens
+cover the requested selection and the resolved binding including its roots.
+Repeat authorization and selection on each request. A changed or missing
+binding, mixed selection, malformed cursor or changed list requires a fresh
+listing. Directory coverage can be partial while an explicitly selected
+serving deployment remains readable.
+
+The App offers additional pages on demand. A reader can open a definition
+before reading later pages. Ignore responses after leaving a selection and
+clear stale rows when a continuation fails. Check the exact last page,
+reader and limit changes, withdrawal, repeated tokens and late replies.
 Recheck the binding after native reads. For a missing historical preview,
 require complete discovery and a unique serving project whose declared
 directory covers both the model and its package manifest. A declaration

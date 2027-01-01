@@ -17,9 +17,73 @@ fn refused() -> ToolError {
     ToolError::Rejected("The selected project or simulation source is unavailable or not readable for this request.".into())
 }
 
+// Both lists are already ordered, authorized and materialized. Bind the
+// position to that exact result before selecting the bounded output.
+struct ProjectPositions;
+impl veoveo_types::Collection for ProjectPositions {
+    type Item = usize;
+    type Key = usize;
+    type Filters = ();
+    type Limit = veoveo_types::PageSize<100>;
+    type Policy = veoveo_types::RevisionBound;
+    const NAME: &'static str = "sim.projects";
+    fn key(at: &usize) -> usize {
+        *at
+    }
+}
+
+fn project_page<T: serde::Serialize>(
+    request: &ListProjectsRequest,
+    caller: &str,
+    selection: impl serde::Serialize,
+    items: Vec<T>,
+) -> Result<(Vec<T>, Option<String>)> {
+    use sha2::{Digest, Sha256};
+    use veoveo_types::{CursorToken, PageSize, Pager, RevisionBound, Sha256Digest};
+    let limit = request.limit.unwrap_or(30).clamp(1, 100);
+    let binding = (
+        &request.repository,
+        &request.deployment,
+        &request.revision,
+        selection,
+        &items,
+    );
+    let digest = Sha256Digest::from_bytes(Sha256::digest(serde_json::to_vec(&binding)?).into());
+    let cursor = request
+        .cursor
+        .as_deref()
+        .map(|wire| CursorToken::parse(Default::default(), wire))
+        .transpose()?;
+    let pager = Pager::<ProjectPositions>::new(
+        caller,
+        (),
+        PageSize::new(limit)?,
+        RevisionBound::new(digest),
+        cursor.as_ref(),
+    )?;
+    let start = match pager.after() {
+        Some(at) => {
+            let start = at.checked_add(1).context("invalid project position")?;
+            ensure!(start < items.len(), "obsolete project position");
+            start
+        }
+        None => 0,
+    };
+    let window = (start..items.len())
+        .take(pager.fetch_limit() as usize)
+        .collect();
+    let page = pager.finish(window)?;
+    let next_cursor = page.next_cursor().map(|token| token.as_str().to_owned());
+    Ok((
+        items.into_iter().skip(start).take(limit as usize).collect(),
+        next_cursor,
+    ))
+}
+
 pub async fn list(
     request: ListProjectsRequest,
     reader: Reader,
+    caller: &str,
 ) -> Result<ProjectListing, ToolError> {
     let result = tokio::time::timeout(Duration::from_secs(35), async {
         let (repositories, incomplete) = reader.project_repositories().await?;
@@ -27,16 +91,17 @@ pub async fn list(
             incomplete,
             ..Default::default()
         };
-        let Some(repository) = request.repository else {
+        let Some(repository) = request.repository.as_ref() else {
             ensure!(
                 request.deployment.is_none() && request.revision.is_none(),
                 "select a repository"
             );
-            output.repositories = repositories;
+            (output.repositories, output.next_cursor) =
+                project_page(&request, caller, ("projects", incomplete), repositories)?;
             return Ok::<_, anyhow::Error>(output);
         };
         let mut matches = repositories.into_iter().filter(|entry| {
-            entry.repository == repository
+            &entry.repository == repository
                 && request
                     .deployment
                     .is_none_or(|deployment| deployment == entry.deployment)
@@ -51,7 +116,7 @@ pub async fn list(
             "select a serving deployment"
         );
         let (source, scenarios) = reader
-            .scenario_paths(&repository, &project.revision, &project.roots)
+            .scenario_paths(repository, &project.revision, &project.roots)
             .await?;
         let (current, partial) = reader.project_repositories().await?;
         ensure!(
@@ -60,7 +125,7 @@ pub async fn list(
                     || (!partial
                         && current
                             .iter()
-                            .filter(|entry| entry.repository == repository)
+                            .filter(|entry| &entry.repository == repository)
                             .count()
                             == 1)),
             "project binding changed"
@@ -70,13 +135,14 @@ pub async fn list(
             source.revision == project.revision,
             "project revision mismatch"
         );
+        (output.scenarios, output.next_cursor) =
+            project_page(&request, caller, ("definitions", &project), scenarios)?;
         output.selected = Some(project);
-        output.scenarios = scenarios;
         Ok(output)
     })
     .await;
     let unavailable = || {
-        ToolError::Rejected("Simulation project discovery is unavailable for this request. Refresh projects to retry.".into())
+        ToolError::Rejected("Simulation project discovery is unavailable or the cursor is obsolete. Refresh projects to retry.".into())
     };
     result
         .map_err(|_| unavailable())?
@@ -313,6 +379,40 @@ fn projection_groups(scenario: &serde_json::Value, control: &str) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_cursor_is_bound_to_the_reader_selection_and_ordered_publication() {
+        let mut request = ListProjectsRequest {
+            limit: Some(1),
+            ..Default::default()
+        };
+        let entries = vec!["a.rhai", "b.rhai"];
+        let page = |request: &ListProjectsRequest, caller, revision| {
+            project_page(request, caller, ("definitions", revision), entries.clone())
+        };
+        let (first, cursor) = page(&request, "owner", "revision").unwrap();
+        assert_eq!(first, vec!["a.rhai"]);
+        request.cursor = Some(cursor.unwrap());
+        assert_eq!(
+            page(&request, "owner", "revision").unwrap(),
+            (vec!["b.rhai"], None)
+        );
+        assert!(page(&request, "other", "revision").is_err());
+        assert!(page(&request, "owner", "replacement").is_err());
+        assert!(
+            project_page(
+                &request,
+                "owner",
+                ("definitions", "revision"),
+                vec!["a.rhai"]
+            )
+            .is_err()
+        );
+        request.limit = Some(2);
+        assert!(page(&request, "owner", "revision").is_err());
+        request.cursor = Some("a".repeat(4097));
+        assert!(page(&request, "owner", "revision").is_err());
+    }
+
     #[test]
     fn identical_pinned_models_share_projection_without_merging_team_identity() {
         let mut source = serde_json::json!({"participants":[{"team":"red","robot_asset":"library/robots/model/urdf/model.urdf"},{"team":"blue","robot_asset":"library/robots/model/urdf/model.urdf"}]});

@@ -581,6 +581,12 @@ pub struct SourceLibrary {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[veoveo_hub_sdk::tool(provider = SimProvider, output = ProjectListing, name = "list_projects")]
 pub struct ListProjectsRequest {
+    /// Use nextCursor unchanged with the same selection and limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Page size. Defaults to 30 and clamps to 1 through 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
     #[serde(default)]
     pub repository: Option<RepositoryId>,
     /// Select an exact offering from the list when runners share a repository.
@@ -623,6 +629,9 @@ pub struct ProjectRepository {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectListing {
+    /// Use as cursor for the next page. Absent at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     /// More offerings may appear when pending providers finish discovery.
     pub incomplete: bool,
     pub repositories: Vec<ProjectRepository>,
