@@ -1265,6 +1265,17 @@ including delayed replies and host notifications. On refusal keep a
 retry and remove the previous details. Returning must never repeat
 vehicle setup, change execution controls or launch work.
 
+A host result for `inspect_assets` can select a retained report and trial.
+The embedded App first reopens the report and reads `inspect_assets`
+under the current caller before displaying any source presentation.
+Its model links, thumbnail bytes and names may have lost their grants or
+their serving publisher since the host obtained the result. An explicit
+retry also makes a fresh read. A refusal leaves the report usable and
+clears the previous presentation. Only the current report and trial can
+supply assets when moving between Timeline points. Verify a held read,
+a refused read and a successful retry after an earlier result supplied a
+preview. None of these reads change the report or start execution.
+
 While a separately opened pinned inspection stays visible, repeat its
 exact `inspect_scenario` read one minute after the previous answer. Only
 Sim can confirm that a replacement preview is still published and readable.

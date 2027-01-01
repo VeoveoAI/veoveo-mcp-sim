@@ -118,9 +118,10 @@ test('assets identity uses typed report or matching input and never parses a his
  const old={structuredContent:asset};
  assert.equal(context.runResultSelection(old),null);
  const correlated=context.runResultSelection(old,{report:'authorized-report',trial:'trial-0002',point:null});
- assert.equal(correlated.report,'authorized-report');assert.equal(correlated.assets,null);
+ assert.equal(correlated.report,'authorized-report');assert.equal(correlated.assetResult,false);
  const typed=context.runResultSelection({structuredContent:{...asset,report:'authorized-report'}});
  assert.equal(typed.report,'authorized-report');assert.equal(typed.trial,'trial-0002');
+ assert.equal(typed.assetResult,true);assert.equal('assets' in typed,false);
  assert.equal(context.runResultSelection({structuredContent:{...asset,report:'foreign-report'}},{report:'authorized-report',trial:'trial-0002'}),null);
  assert.equal(context.runResultSelection({structuredContent:{...asset,report:'authorized-report'}},{report:'authorized-report',trial:'trial-0001'}),null);
 });

@@ -953,10 +953,10 @@ test('preceding matching history input preserves trial and point through a later
  assert.ok(!app.openedReports.includes('unrelated-report'));
 });
 
-test('typed assets-only result opens its report and selected trial while preserving partial media grants',async()=>{
- const app=fixture('game',{ownOrigin:false,nativeHeads:true});await settle();
- const denied={...app.assetData,report:'fixture-report',trial:'trial-0002',video:null};
- app.sendNotification('ui/notifications/tool-result',{result:{structuredContent:denied}});await settle();
+test('typed assets-only result opens its trial but cannot restore withdrawn media',async()=>{
+ const app=fixture('game',{ownOrigin:false,nativeHeads:true,noTrialMedia:true});await settle();
+ const prior={...app.assetData,report:'fixture-report',trial:'trial-0002',video:{viewUri:'/prior-recording'}};
+ app.sendNotification('ui/notifications/tool-result',{result:{structuredContent:prior}});await settle();
  assert.equal(app.ids.get('error').textContent,'');assert.equal(app.ids.get('inspection').querySelector('.trial-picker').querySelector('select').value,'trial-0002');
  assert.match(app.ids.get('inspection').textContent,/not currently readable/);
  assert.ok(!app.ids.get('inspection').querySelectorAll('button').some(button=>button.textContent==='Review recording'));
@@ -2318,6 +2318,57 @@ test('explicit paired saved link preserves requested native point trial and grid
  const uri=new URL(calls[0].params.url);
  assert.deepEqual(Object.fromEntries(uri.searchParams),{trial:'trial-0002',point,view:'trials'});
  assert.equal(app.calls.includes('inspect_assets'),false);
+});
+function priorAssetNotification(trial=null){
+ const selection={robot:{name:'Withdrawn model',viewUri:'/prior-source'},model:{viewUri:'/prior-preview'},
+  presentationRevision:'e1'.repeat(32),thumbnailDataUri:'data:image/jpeg;base64,AQID'};
+ const structuredContent={report:'fixture-report',selection,trial,video:null,unavailable:null,
+  participants:trial?{red:selection,blue:selection}:{}};
+ return {method:'ui/notifications/tool-result',params:{result:{structuredContent}}};
+}
+test('host asset results select the original trial while only a new read can supply previews',async()=>{
+ const trial='trial-0002';
+ const app=fixture('game',{ownOrigin:false,nativeHeads:true,holdAssetsRead:true,beforeInitialize:[priorAssetNotification(trial)]});
+ await settle();
+ const panel=app.ids.get('inspection');
+ assert.doesNotMatch(panel.textContent,/Withdrawn model|Orbit 3D|Preview revision/);
+ assert.equal(panel.querySelector('.robot-image'),null);
+ assert.deepEqual(app.readRequests.filter(r=>r.name==='inspect_assets').map(r=>[r.args.report,r.args.trial]),[['fixture-report',trial]]);
+ app.releaseAssetRead();await settle();
+ assert.match(panel.textContent,/Source red model/);
+ assert.doesNotMatch(panel.textContent,/Withdrawn model|Orbit 3D/);
+ assert.equal(app.calls.includes('run'),false);
+});
+test('host asset results cannot supply a preview on refusal or retry',async()=>{
+ const app=fixture('motion',{ownOrigin:false,deniedAssets:true,beforeInitialize:[priorAssetNotification()]});
+ await settle();
+ const panel=app.ids.get('inspection');
+ assert.doesNotMatch(panel.textContent,/Withdrawn model|Orbit 3D/);
+ assert.match(panel.textContent,/Selected source assets are not currently accessible/);
+ panel.querySelectorAll('button').find(b=>b.textContent==='Retry assets').onclick();await settle();
+ assert.equal(app.calls.filter(name=>name==='inspect_assets').length,2);
+ assert.deepEqual(app.openedReports,['fixture-report']);
+ assert.doesNotMatch(panel.textContent,/Withdrawn model|Orbit 3D/);
+});
+test('retrying a partial asset result reads the same report and can recover its model',async()=>{
+ const app=fixture('motion',{ownOrigin:false,holdAssetsRead:true,beforeInitialize:[priorAssetNotification()]});
+ await settle();
+ const panel=app.ids.get('inspection');
+ app.releaseAssetRead();await settle();
+ assert.match(panel.textContent,/Pinned URDF/);
+ const selection=app.assetData.selection;
+ app.assetData.selection=null;
+ app.assetData.unavailable='Model temporarily unavailable';
+ app.sendNotification('ui/notifications/tool-result',priorAssetNotification().params);await settle();
+ app.releaseAssetRead();await settle();
+ assert.match(panel.textContent,/Model temporarily unavailable/);
+ assert.doesNotMatch(panel.textContent,/Pinned URDF|Withdrawn model/);
+ app.assetData.selection=selection;app.assetData.unavailable=null;
+ panel.querySelectorAll('button').find(b=>b.textContent==='Retry assets').onclick();await settle();
+ app.releaseAssetRead();await settle();
+ assert.match(panel.textContent,/Pinned URDF/);
+ assert.doesNotMatch(panel.textContent,/Model temporarily unavailable|Withdrawn model/);
+ assert.deepEqual(app.readRequests.filter(r=>r.name==='inspect_assets').map(r=>r.args.report),Array(3).fill('fixture-report'));
 });
 test('a direct report or native Product result uses a fresh authorized report URI',async()=>{
  for(const data of [{report:'fixture-report'},{resultUri:'artifact://synthetic-result',metadata:{report:'fixture-report'}}]){
