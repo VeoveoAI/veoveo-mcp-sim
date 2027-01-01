@@ -1151,7 +1151,7 @@ output {
 <article id="inspection" aria-live="polite"><div class="empty"><div class="eyebrow">Simulation</div><h1>Reading your recent runs</h1><p>A run brings together its selected robot, environment, recorded observations and native decisions.</p></div></article>
 </div>
 <section id="project-view" hidden aria-label="Simulation projects">
-<div class="project-choices"><label>Project<select id="project-repository" aria-label="Source project"></select></label><button type="button" hidden id="more-projects">More projects</button><label>Serving revision<select disabled id="project-branch" aria-label="Selected MCP branch and revision"></select></label></div>
+<div class="project-choices"><label>Project<select id="project-repository" aria-label="Source project"></select></label><button type="button" hidden id="more-projects">More projects</button><label>Revision<select disabled id="project-branch" aria-label="Project revision"></select></label></div>
 <div class="project-layout"><aside><h2>Simulation definitions</h2><div id="project-scenarios" class="run-list"></div><button type="button" hidden id="more-definitions">More definitions</button></aside><article id="project-inspection" aria-live="polite"></article></div>
 </section>
 </main>
@@ -3651,6 +3651,14 @@ function projectBrowser() {
   const source=chooseSource(path);if(!source)return;
   const url=pinnedScenarioUrl(nexusOrigin,source);
   review.replaceChildren(node('h1',human(path)),node('p',source.scenario+' · Pinned revision '+source.revision,'source-note'));
+  if(!state.deployment&&sameSource(requestedSource,source)){
+   const sources=node('button','Inspect pinned sources');
+   sources.onclick=()=>{
+    if(closed||!state.active||![...review.querySelectorAll('button')].includes(sources)||!sameSource(requestedSource,source))return;
+    return inspect(path);
+   };
+   review.append(sources);
+  }
   if(!url){review.append(node('p','A pinned Nexus scenario URL is unavailable for this selection.','source-note'));return}
   pinnedNexusAction(review,url);
   const action=node('button','Inspect vehicles'),details=node('section');
@@ -3677,6 +3685,7 @@ function projectBrowser() {
  }
  async function inspect(path) {
   const source=chooseSource(path);if(!source)return;
+  if(sameSource(requestedSource,source))pushedScenario=null;
   const query=state.query,url=pinnedScenarioUrl(nexusOrigin,source);
   message('Verifying the selected robot, environment and native mission source…');pinnedNexusAction(review,url);
   try {

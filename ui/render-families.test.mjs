@@ -239,7 +239,7 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
       const repository='ab'.repeat(16), revision=(activeBranch==='variation'?(projectContext?'cd':'ef'):(projectContext?'ef':'cd')).repeat(32);
       assert.ok(!Object.hasOwn(args,'branch'));
       const project={repository,name:'Team source project',activeBranch,revision,provider:'workshop',deployment:'019a5b30-0000-7000-8000-000000000001'};
-      if(!args.repository)value={repositories:noProjects?[]:projectContext?[{...project,repository:'ef'.repeat(16),name:'Unrelated source'},project]:[project],scenarios:[]};
+      if(!args.repository)value={repositories:noProjects?[]:projectContext?[{...project,repository:'ef'.repeat(16),deployment:'019a5b30-0000-7000-8000-000000000002',name:'Unrelated source'},project]:[project],scenarios:[]};
       else value={repositories:[],selected:switchProviderOnOpen?{...project,provider:"replacement"}:project,scenarios:emptyProject?[]:projectScenarios??['scenarios/locomotion.rhai']};
       if(projectPage)value=projectPage(args,value,project);
       if((holdProjectList&&!args.repository)||(holdNextProjectPage&&args.cursor!=null)){const held=value;heldProjectLists.push(()=>respond({structuredContent:held,content:[]}));return;}
@@ -639,7 +639,10 @@ test('four-trial grid keeps four real projection slots, applies explicit initial
 test('Projects opens the active provider for the recorded project with native participant labels',async()=>{
  const app=fixture('motion',{ownOrigin:false,projectContext:true,projectPairs:true});await settle();
  app.ids.get('view-projects').onclick();await settle();
- assert.equal(app.ids.get('project-repository').value,'ab'.repeat(16));
+ const deployment='019a5b30-0000-7000-8000-000000000001';
+ assert.equal(app.ids.get('project-repository').value,deployment);
+ const selected=app.projectCalls.find(call=>call.name==='list_projects'&&call.args.repository);
+ assert.deepEqual(JSON.parse(JSON.stringify(selected.args)),{repository:'ab'.repeat(16),deployment,revision:'ef'.repeat(32)});
  assert.equal(app.ids.get('project-branch').value,'review');
  const text=app.ids.get('project-inspection').textContent;assert.match(text,/Red participant/);assert.match(text,/Blue participant/);
 });
@@ -2275,6 +2278,44 @@ const scriptReport=(id,execution,lastTick,scenarioSha256=checkedProjectVehicles.
 const scriptSection=app=>app.ids.get('project-inspection').querySelector('.script-runs')||
  app.ids.get('inspection').querySelector('.script-runs');
 const actionNamed=(panel,label)=>panel.querySelectorAll('button').find(b=>b.textContent===label);
+
+test('exact bookmarks let the reader inspect source after a Nexus refusal without discovering or launching anything',async()=>{
+ const data=inspectedDefinition(),entry={method:'ui/notifications/tool-input',params:{arguments:{view:'projects',...data.source}}};
+ for(const deniedDefinition of [false,true]){
+  const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',scenarioData:data,
+   deniedDefinition,beforeInitialize:[entry]});
+  await settle();
+  const panel=app.ids.get('project-inspection');
+  assert.match(panel.textContent,/could not be inspected/);
+  assert.equal(app.calls.includes('inspect_scenario'),false);
+  await actionNamed(panel,'Inspect pinned sources').onclick();await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.projectCalls.filter(c=>c.name==='inspect_scenario').map(c=>c.args))),[data.source]);
+  if(deniedDefinition){
+   assert.match(panel.textContent,/unavailable or not readable/);
+   assert.doesNotMatch(panel.textContent,/Verified selected robot/);
+  }else assert.match(panel.textContent,/Verified selected robot/);
+  assert.equal(app.calls.includes('list_projects'),false);
+  assert.equal(app.calls.includes('run'),false);
+ }
+});
+
+test('exact bookmark source inspection drops replies and buttons from a previous pin',async()=>{
+ const old=inspectedDefinition({name:'Replaced model'}),next=inspectedDefinition({name:'New model',revision:'ef'.repeat(32)});
+ const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',scenarioData:old,holdScenarioRead:true,
+  beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects',...old.source}}}]});
+ await settle();
+ const panel=app.ids.get('project-inspection'),inspect=actionNamed(panel,'Inspect pinned sources');
+ const pending=inspect.onclick();await settle();
+ app.sendNotification('ui/notifications/tool-input',{arguments:next.source});
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(next)});await settle();
+ app.releaseScenarioReads();await pending;await settle();
+ await inspect.onclick();
+ assert.match(panel.textContent,/New model/);
+ assert.doesNotMatch(panel.textContent,/Replaced model/);
+ assert.equal(app.calls.filter(name=>name==='inspect_scenario').length,1);
+ assert.equal(app.ids.get('project-branch').value,'@'+next.source.revision);
+ assert.equal(app.calls.includes('run'),false);
+});
 const projectsEntry={method:'ui/notifications/tool-input',params:{arguments:{view:'projects'}}};
 
 test('explicit read-only Projects inspection matches authorized script bytes and opens the exact report',async()=>{

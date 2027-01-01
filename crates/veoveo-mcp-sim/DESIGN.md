@@ -1384,8 +1384,18 @@ digest against already readable Recent runs pages. This does not establish
 identical model bytes, setup data, ownership or parentage. Related projects and
 models use recorded native source identities. An exact definition bookmark can
 specify `view=projects`,
-`repository`, exact `revision` and `scenario`. Repo Files and optional
-thumbnails authorize again at their own destinations.
+`repository`, exact `revision` and `scenario`. The revision selector
+identifies the pin without implying that a bookmark is currently serving.
+On an exact bookmark, **Inspect pinned sources** asks
+`sim__inspect_scenario` for the pinned model, scene and mission independently
+of Nexus vehicle inspection. It does not search for another source, publish
+a project or start a run. Repo Files and optional thumbnails authorize again
+at their own destinations.
+
+Check that a readable pin opens after a vehicle inspection refusal, that a
+refused source remains unavailable and that a change of selection discards
+late results from either inspector. Ordinary serving project discovery
+continues to use only the selected provider's declarations.
 
 ### Reviewing a recording with native events
 
