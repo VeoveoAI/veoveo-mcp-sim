@@ -389,6 +389,23 @@ test('selected long model names retain their exact real preview and source links
  assert.match(html,/\.hero \.title\s*\{\s*flex:\s*1 1 0;/);
  assert.match(html,/\.run-list \.run-item strong\s*\{[^}]*-webkit-line-clamp:\s*2;/);
 });
+test('a 3D link without a thumbnail distinguishes presentation provenance from the pinned model',async()=>{
+ const data=inspectedDefinition(),robot=data.selections.robot;
+ robot.model={name:'unit.glb',viewUri:'/preview/unit.glb'};
+ robot.presentationRevision='ef'.repeat(32);
+ const app=fixture('motion',{ownOrigin:false,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(data)}}]});
+ await settle();
+ const card=()=>app.ids.get('project-inspection').querySelector('.robot-context').textContent;
+ assert.match(card(),/Orbit 3D model/);
+ assert.match(card(),/Preview revision efefefefefef/);
+ assert.doesNotMatch(card(),/Model preview unavailable/);
+ assert.equal(app.ids.get('project-branch').value,'@'+data.source.revision);
+ robot.model=null;
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(data)});await settle();
+ assert.match(card(),/Pinned URDF/);
+ assert.match(card(),/Model preview unavailable/);
+ assert.doesNotMatch(card(),/Preview revision|Orbit 3D model/);
+});
 test('unavailable portraits stay compact beside verified links and remain distinct from loading',async()=>{
  const app=fixture('motion',{ownOrigin:false,holdAssetsRead:true});
  await settle();

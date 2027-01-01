@@ -1358,6 +1358,13 @@ the newer display result. The input paths, digests and execution pins stay
 unchanged.
 Lore tags and branch tips have no activation effect.
 
+The model card distinguishes the static thumbnail from an authorized 3D
+link. A missing thumbnail never suppresses or contradicts a readable model.
+Show the presentation revision beside the preview when Sim reports a
+different revision from the pinned robot. Check both with the same native
+model and no thumbnail, then remove the link and verify that the source
+stays readable without a preview attribution.
+
 The bundled example scripts use relative references. Commit their guest
 modules, native packages and imported definitions alongside the scripts in
 the same published revision. The publisher rebuilds them from the example

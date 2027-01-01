@@ -2796,7 +2796,23 @@ function hydrateAssets(value){
 function robotContext(selection,loaded=!!selection||!!assets,slot='robot'){
  const pane=node('section',undefined,'robot-context');
  if(selection?.thumbnailDataUri){const image=node('img');image.className='robot-image';image.src=selection.thumbnailDataUri;image.alt=selection.robot.name+' static source-model preview';if(selection.model){const b=node('button',undefined,'robot-image-button');b.setAttribute('aria-label','Open '+selection.robot.name+' in the 3D viewer');b.onclick=()=>openLink(selection.model.viewUri);b.append(image);pane.append(b)}else pane.append(image)}else if(!loaded)pane.append(node('div','Reading the selected robot…','robot-empty'));else pane.className+=' without-preview';
- const body=node('div',undefined,'robot-body');body.append(node('div','Robot model','eyebrow'),node('h2',selection?.robot.name||'Selected robot'));if(selection){const links=node('div',undefined,'asset-links');if(selection.model)links.append(link('Orbit 3D model ↗',selection.model.viewUri));links.append(link(/\.usd[ac]?$/i.test(selection.robot.path||'')?'Pinned USD model ↗':'Pinned URDF ↗',selection.robot.viewUri));body.append(links);if(selection.thumbnailDataUri)body.append(node('p','Static model preview','source-note'));const history=modelRunsAction(selection,slot);if(history)body.append(history)}if(loaded&&!selection?.thumbnailDataUri)body.append(node('p','Model preview unavailable.','source-note'));pane.append(body);return pane;
+ const body=node('div',undefined,'robot-body');
+ body.append(node('div','Robot model','eyebrow'),node('h2',selection?.robot.name||'Selected robot'));
+ if(selection){
+  const links=node('div',undefined,'asset-links');
+  if(selection.model)links.append(link('Orbit 3D model ↗',selection.model.viewUri));
+  links.append(link(/\.usd[ac]?$/i.test(selection.robot.path||'')?'Pinned USD model ↗':'Pinned URDF ↗',selection.robot.viewUri));
+  body.append(links);
+  if(selection.thumbnailDataUri)body.append(node('p','Static model preview','source-note'));
+  const revision=selection.presentationRevision;
+  if((selection.model||selection.thumbnailDataUri)&&typeof revision==='string'&&/^[0-9a-f]{64}$/.test(revision)&&revision!==selection.robot.revision){
+   body.append(node('p','Preview revision '+revision.slice(0,12),'source-note'));
+  }
+  const history=modelRunsAction(selection,slot);
+  if(history)body.append(history);
+ }
+ if(loaded&&!selection?.thumbnailDataUri&&!selection?.model)body.append(node('p','Model preview unavailable.','source-note'));
+ pane.append(body);return pane;
 }
 function nativeTrainingSettings(environment){
  const settings=[];
