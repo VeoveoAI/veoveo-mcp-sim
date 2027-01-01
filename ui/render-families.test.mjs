@@ -1782,6 +1782,96 @@ test('empty Artifact candidate pages lead to the first retained run through the 
  assert.equal(app.ids.get('more').hidden,true);
 });
 
+test('Projects return rechecks a nonfirst choice and never substitutes another root or path',async()=>{
+ let root='original',paths=['first.rhai','second.rhai'];
+ const app=fixture('motion',{ownOrigin:false,projectsFixture:true,projectPage:(args,page,project)=>{
+  const selected={...project,roots:[root]};
+  return args.repository?{...page,selected,scenarios:paths}:{...page,repositories:[selected]};
+ }});
+ const panel=app.ids.get('project-inspection'),choices=app.ids.get('project-scenarios');
+ const back=async()=>{app.setHidden(true);app.setHidden(false);await settle()};
+ await settle();app.ids.get('view-projects').onclick();await settle();
+ choices.children[1].onclick();await settle();
+ const last=app.projectCalls.length;
+ await back();
+ assert.deepEqual(app.projectCalls.slice(last).map(c=>c.name),['list_projects','list_projects','inspect_scenario']);
+ assert.equal(app.projectCalls.at(-1).args.scenario,'second.rhai');
+ assert.equal(choices.children[1].attributes['aria-pressed'],'true');
+ paths=['first.rhai'];await back();
+ assert.equal(app.projectCalls.at(-1).name,'list_projects');
+ assert.equal(choices.children[0].attributes['aria-pressed'],'false');
+ assert.match(panel.textContent,/Choose a definition/);
+ choices.children[0].onclick();await settle();
+ root='replacement';await back();
+ assert.equal(app.ids.get('project-repository').value,'');
+ assert.equal(choices.children.length,0);
+ assert.match(panel.textContent,/Choose a serving project/);
+ assert.equal(app.projectCalls.filter(c=>c.name==='inspect_scenario').length,4);
+ await back();assert.equal(app.ids.get('project-repository').value,'');
+ app.denyProjectDiscovery();await back();
+ assert.match(panel.textContent,/discovery is unavailable/);
+ assert.doesNotMatch(app.ids.get('project-repository').textContent,/Team source/);
+});
+
+test('Projects return rechecks only the pinned inspection and rejects an earlier host result',async()=>{
+ const old=inspectedDefinition({name:'Before departure'}),current=inspectedDefinition({name:'After return'});
+ for(const deniedDefinition of [false,true]){
+  const app=fixture('training',{ownOrigin:false,nexusOrigin:'https://hub.example',deniedDefinition,scenarioData:current,
+   beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(old)}}]});
+  const panel=app.ids.get('project-inspection');
+  await settle();assert.match(panel.textContent,/Before departure/);
+  app.setHidden(true);app.setHidden(false);
+  assert.doesNotMatch(panel.textContent,/Before departure/);
+  await settle();
+  app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(old)});await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.projectCalls)),[{name:'inspect_scenario',args:old.source}]);
+  assert.match(panel.textContent,deniedDefinition?/Retry pinned definition/:/After return/);
+  assert.doesNotMatch(panel.textContent,/Before departure/);
+  if(deniedDefinition)assert.doesNotMatch(app.ids.get('project-repository').textContent,/Authorized source/);
+  assert.equal(app.openedReports.length,0);
+ }
+});
+
+test('Projects return fences a pending inspection before a new selection',async()=>{
+ const old=inspectedDefinition({name:'Held result'}),next=inspectedDefinition({revision:'ab'.repeat(32),name:'Later selection'});
+ const app=fixture('motion',{ownOrigin:false,scenarioData:old,holdScenarioRead:true,
+  beforeInitialize:[{method:'ui/notifications/tool-input',params:{arguments:{view:'projects',...old.source}}}]});
+ await settle();app.setHidden(true);app.setHidden(false);await settle();
+ assert.equal(app.projectCalls.length,2);
+ app.sendNotification('ui/notifications/tool-result',{result:{isError:true,content:[]}});await settle();
+ assert.doesNotMatch(app.ids.get('project-inspection').textContent,/Retry pinned definition/);
+ app.releaseScenarioRead();await settle();
+ assert.doesNotMatch(app.ids.get('project-inspection').textContent,/Held result/);
+ app.sendNotification('ui/notifications/tool-input',{arguments:next.source});
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(next)});
+ app.releaseScenarioReads();await settle();
+ assert.match(app.ids.get('project-inspection').textContent,/Later selection/);
+});
+
+test('Projects return skips an in-frame bounce and leaves vehicle setup and controls to the reader',async()=>{
+ const app=fixture('motion',{ownOrigin:false,projectsFixture:true,nexusOrigin:'https://hub.example',deferWorkspaceFrames:true,
+  scenarioVehicles:checkedProjectVehicles});
+ await settle();app.ids.get('view-projects').onclick();await settle();app.emitWindow('focus');
+ const panel=app.ids.get('project-inspection'),pointer={isTrusted:true,isPrimary:true,pointerId:4};
+ app.emitWindow('blur');app.flushWorkspaceFrames();app.emitWindow('pointerdown',pointer);app.emitWindow('focus');
+ app.emitWindow('pointerup',pointer);await actionNamed(panel,'Inspect vehicles').onclick();app.flushWorkspaceFrames();await settle();
+ assert.match(panel.textContent,/Pinned ground rover/);
+ assert.equal(app.projectCalls.length,3);
+ app.emitWindow('blur');app.flushWorkspaceFrames();app.flushWorkspaceFrames();app.emitWindow('focus');await settle();
+ assert.doesNotMatch(panel.textContent,/Pinned ground rover/);
+ assert.deepEqual(app.projectCalls.slice(3).map(c=>c.name),['list_projects','list_projects']);
+ actionNamed(panel,'Use this pinned scenario with Nexus').onclick();
+ const url=app.ids.get('nexus-url').value;
+ app.setHidden(true);app.setHidden(false);await settle();
+ assert.equal(app.ids.get('control-view').hidden,false);
+ assert.equal(app.ids.get('nexus-url').value,url);
+ assert.equal(app.projectCalls.length,5);
+ assert.equal(app.calls.includes('run'),false);
+ app.denyProjectDiscovery();app.ids.get('view-projects').onclick();await settle();
+ assert.match(panel.textContent,/discovery is unavailable/);
+ assert.equal(app.projectCalls.length,6);
+});
+
 test('Projects refuses a changed provider even at the same repository revision',async()=>{
  const app=fixture('motion',{ownOrigin:false,projectsFixture:true,switchProviderOnOpen:true});
  await settle();app.ids.get('view-projects').onclick();await settle();

@@ -1246,6 +1246,21 @@ current access. A trusted in-frame pointer gesture can transiently shift
 window focus. Preserve its target through activation and avoid another
 read for the same-frame focus bounce. If a genuine departure precedes
 the gesture, recheck after activation and retain its current selection.
+For Projects, clear old details and re-read the serving choices through
+`list_projects`. Resume a definition only if its provider, deployment,
+repository, branch, revision, declared roots and path still match. If the
+choice changed or is outside the returned page, leave selection to the
+reader. A pinned source opened separately keeps its exact coordinates.
+Recheck an inspected source through `inspect_scenario` without turning
+that bookmark into project discovery. Discard old inspection results,
+including delayed replies and host notifications. On refusal keep a
+retry and remove the previous details. Returning must never repeat
+vehicle setup, change execution controls or launch work.
+
+Exercise a nonfirst choice across return, a changed root, a refused
+bookmark and a delayed reply overtaken by another selection. Verify that
+an ordinary in-frame click causes no extra discovery.
+
 Keep the raw scenario URL form secondary to a selected run's native
 controls. Bring it forward for an explicit pinned-source or URL operation.
 

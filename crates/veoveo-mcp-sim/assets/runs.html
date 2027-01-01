@@ -1774,7 +1774,7 @@ function selectToolInput(provided){
  if(!source||Object.keys(args).some(key=>!fields.includes(key)))return;
  selectSource(source,sameSource(pushedScenario?.source,source)?pushedScenario:null,fromLink);
 }
-function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const selection=runResultSelection(result,nativeInput);if(selection){selection.reviewIntent=!selection.history&&!selection.assets&&selection.input?.view!=='runs'&&selection.input?.derived!=='1'&&!selection.input?.model;selectReport(selection.report,selection.trial,selection.point,selection);nativeInput=null;return}const data=resultScenario(result);if(data&&acceptScenarioResult&&(!requestedSource||sameSource(requestedSource,data.source))&&!pushedReport)selectSource(data.source,data);else if(result?.isError&&requestedSource&&!pushedScenario&&initialized&&!(nexusOrigin&&sameSource(sourceLinkStarted,requestedSource)))projects?.failed()}
+function selectToolResult(params){const result=params?.structuredContent?params:params?.result;const selection=runResultSelection(result,nativeInput);if(selection){selection.reviewIntent=!selection.history&&!selection.assets&&selection.input?.view!=='runs'&&selection.input?.derived!=='1'&&!selection.input?.model;selectReport(selection.report,selection.trial,selection.point,selection);nativeInput=null;return}const data=resultScenario(result);if(data&&acceptScenarioResult&&(!requestedSource||sameSource(requestedSource,data.source))&&!pushedReport)selectSource(data.source,data);else if(acceptScenarioResult&&result?.isError&&requestedSource&&!pushedScenario&&initialized&&!(nexusOrigin&&sameSource(sourceLinkStarted,requestedSource)))projects?.failed()}
 /* app-entry:end */
 function human(value){return String(value||'Simulation').replace(/^scenarios\//,'').replace(/\.(?:rhai|json)$/,'').replaceAll('-',' ').replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase())}
 function when(value){const date=new Date(value);if(!Number.isFinite(date.getTime()))return '';return new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(date)}
@@ -3491,7 +3491,25 @@ function projectBrowser() {
   $('refresh').textContent = active ? 'Refresh projects' : 'Refresh runs';
   if (active) for (const video of document.querySelectorAll('video')) video.pause();
  }
- async function repositories() {
+ let reviewingSource=false,recheckOnShow=false;
+ function pinnedProject(source,name='Selected project'){
+  state.repositories=[{repository:source.repository,name}];
+  options(projectSelect,[{value:source.repository,label:name}],source.repository);
+ }
+ function recheck(){
+  recheckOnShow=!state.active||controlsActive;
+  if(recheckOnShow)return;
+  const source={...state.pin,scenario:state.scenario};
+  if(!state.deployment&&sameSource(requestedSource,source)){
+   acceptScenarioResult=false;pushedScenario=null;
+   pinnedProject(source);
+   return reviewingSource||!nexusOrigin?inspect(source.scenario):chooseDefinition(source.scenario);
+  }
+  const project=state.repositories.find(item=>item.deployment===state.deployment);
+  return repositories({project,scenario:state.scenario});
+ }
+ async function repositories(resume) {
+  recheckOnShow=false;acceptScenarioResult=false;pushedScenario=null;
   stopPaging(moreProjects);stopPaging(moreDefinitions);
   clearProjectPrefill();clearProjectInspection();
   modelRunsState=null;requestedModelRuns=null;
@@ -3506,7 +3524,8 @@ function projectBrowser() {
    state.repositories = data.repositories;
    const selectedRepository=selected?.document?.inputs?.project?.repository??selected?.replayArguments?.repository;
    const matches = data.repositories.filter(project=>project.repository===(state.repository||selectedRepository));
-   const preferred=matches.find(project=>project.deployment===state.deployment) || (matches.length===1 && !state.deployment && !data.incomplete && data.nextCursor==null ? matches[0] : null);
+   const preferred=resume ? matches.find(project=>sameProject(project,resume.project))
+    : matches.find(project=>project.deployment===state.deployment) || (matches.length===1 && !state.deployment && !data.incomplete && data.nextCursor==null ? matches[0] : null);
    const entries=data.repositories.map(projectOption);
    continueListing(moreProjects,{},data,page=>{
     state.repositories.push(...page.repositories);
@@ -3515,11 +3534,11 @@ function projectBrowser() {
     options(projectSelect,choices,projectSelect.value);
     if(!projectSelect.value)message('Choose a serving project.');
    });
-   if(entries.length && !preferred && (state.deployment || matches.length>1 || data.incomplete || (data.nextCursor!=null && (state.repository || selectedRepository)))) entries.unshift({value:'',label:'Choose a serving project'});
+   if(entries.length && !preferred && (resume || state.deployment || matches.length>1 || data.incomplete || (data.nextCursor!=null && (state.repository || selectedRepository)))) entries.unshift({value:'',label:'Choose a serving project'});
    options(projectSelect, entries, preferred?.deployment);
    projectSelect.title=data.incomplete?'Some providers are still unavailable. Refresh projects to retry.':'Serving projects';
    if (!data.repositories.length) { options(branchSelect,[]); message(data.nextCursor!=null?'Choose More projects to continue.':data.incomplete?'Some providers are still unavailable. Refresh projects to retry.':'No active MCP offers a readable simulation project.'); return; }
-   await openProject(projectSelect.value);
+   await openProject(projectSelect.value,resume);
   } catch (failure) {
    if(query === state.query) {
     state.repository=null;state.branch=null;state.pin=null;state.inspection=null;
@@ -3528,7 +3547,7 @@ function projectBrowser() {
    }
   }
  }
- async function openProject(deployment) {
+ async function openProject(deployment,resume) {
   stopPaging(moreDefinitions);
   clearProjectPrefill();clearProjectInspection();
   modelRunsState=null;requestedModelRuns=null;
@@ -3554,7 +3573,7 @@ function projectBrowser() {
     addDefinitions(page.scenarios);
     if(!state.scenario&&page.scenarios.length)message('Choose a definition.');
    });
-   await showScenarios(data,branch);
+   await showScenarios(data,branch,resume);
   } catch(failure) { if(query === state.query) message(failure.message); }
  }
  function addDefinitions(paths) {
@@ -3564,7 +3583,7 @@ function projectBrowser() {
    button.onclick = () => {acceptScenarioResult=false;chooseDefinition(path)}; definitions.append(button);
   }
  }
- async function showScenarios(data,branch) {
+ async function showScenarios(data,branch,resume) {
   state.branch=branch;state.pin={repository:data.selected.repository,revision:data.selected.revision};
   addDefinitions(data.scenarios);
   if(!data.scenarios.length && data.nextCursor!=null){message('Choose More definitions to continue.');return}
@@ -3573,7 +3592,8 @@ function projectBrowser() {
    const files=projectFilesUrl(state.pin);if(files)review.append(link('Browse pinned project files ↗',files));
    related({source:state.pin},review);return;
   }
-  await chooseDefinition(data.scenarios[0]);
+  if(resume&&!data.scenarios.includes(resume.scenario)){message('Choose a definition.');return}
+  await chooseDefinition(resume?resume.scenario:data.scenarios[0]);
  }
  function sourceScene(selection) {
   const panel = node('section',undefined,'project-scene');
@@ -3616,7 +3636,9 @@ function projectBrowser() {
   review.querySelector('.project-related')?.remove();related(data,review);
  }
  function renderDefinition(data) {
-  const first = Object.values(data.selections)[0], project = state.repositories.find(item => item.repository === data.source.repository && (!state.deployment || item.deployment===state.deployment));
+  const first = Object.values(data.selections)[0];
+  if(!state.deployment&&first?.projectName)pinnedProject(data.source,first.projectName);
+  const project = state.repositories.find(item => item.repository === data.source.repository && (!state.deployment || item.deployment===state.deployment));
   state.inspection=data;review.replaceChildren();
   const header = node('div',undefined,'hero'), title = node('div');
   title.append(node('div',project?.name || 'Selected project','eyebrow'),node('h1',first.missionName));
@@ -3648,7 +3670,7 @@ function projectBrowser() {
   if(state.scenario!==path)clearProjectPrefill();
   clearProjectInspection();
   ++state.query;
-  state.scenario=path;state.inspection=null;
+  state.scenario=path;state.inspection=null;reviewingSource=false;
   for(const button of definitions.children) button.setAttribute('aria-pressed',String(button.dataset.scenario === path));
   return {...state.pin,scenario:path};
  }
@@ -3701,6 +3723,7 @@ function projectBrowser() {
  }
  async function inspect(path) {
   const source=chooseSource(path);if(!source)return;
+  reviewingSource=true;
   if(sameSource(requestedSource,source))pushedScenario=null;
   const query=state.query,url=pinnedScenarioUrl(nexusOrigin,source);
   message('Verifying the selected robot, environment and native mission source…');pinnedNexusAction(review,url);
@@ -3717,16 +3740,16 @@ function projectBrowser() {
   }
  }
  function accept(source,data,inspectLink){
+  recheckOnShow=false;
   stopPaging(moreProjects);stopPaging(moreDefinitions);
   if(!sameSource({...state.pin,scenario:state.scenario},source))clearProjectPrefill();
   clearProjectInspection();
   ++state.query;state.deployment=null;state.repository=source.repository;state.branch=null;state.pin={repository:source.repository,revision:source.revision};state.scenario=source.scenario;state.focusedRun=selected?.report;state.inspection=null;
-  const first=data?Object.values(data.selections)[0]:null;
-  state.repositories=[{repository:source.repository,name:first?.projectName||'Selected project'}];
-  options(projectSelect,[{value:source.repository,label:state.repositories[0].name}],source.repository);
+  pinnedProject(source);
   options(branchSelect,[{value:'@'+source.revision,label:'Revision '+source.revision.slice(0,12)}]);branchSelect.value='@'+source.revision;branchSelect.disabled=true;
   definitions.replaceChildren();const choice=node('button',human(source.scenario),'run-item');choice.dataset.scenario=source.scenario;choice.setAttribute('aria-pressed','true');choice.onclick=()=>{acceptScenarioResult=false;return chooseDefinition(source.scenario)};definitions.append(choice);
   mode(true);
+  reviewingSource=!!data;
   if(data)renderDefinition(data);
   else if(nexusOrigin||inspectLink)return chooseDefinition(source.scenario,inspectLink);
   else {message('Waiting for the selected pinned definition’s inspection result…');const retry=node('button','Inspect this pinned definition');retry.onclick=()=>inspect(source.scenario);review.append(retry)}
@@ -3738,9 +3761,9 @@ function projectBrowser() {
  }
  projectSelect.onchange = () => {acceptScenarioResult=false;openProject(projectSelect.value)};
 
- $('view-projects').onclick = () => {leaveControls();acceptScenarioResult=false;requestedProjects=true;mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(!state.repositories.length)repositories();};
+ $('view-projects').onclick = () => {leaveControls();acceptScenarioResult=false;requestedProjects=true;mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(recheckOnShow)recheck();else if(!state.repositories.length)repositories();};
  $('view-runs').onclick = () => {leaveControls();closeScenarioEntry();requestedProjects=false;acceptScenarioResult=false;requestedSource=null;pushedScenario=null;++state.query;mode(false);if(initialized&&!selected&&!currentTask&&!startingTask)void automaticList(true);};
- return {state,mode,repositories,openProject,inspect,accept,failed,refreshRelated};
+ return {state,mode,repositories,openProject,inspect,accept,failed,refreshRelated,recheck};
 }
 /* project-browser:end */
 
@@ -3819,10 +3842,12 @@ bindInputAction($('nexus-url'),$('nexus-start'),()=>{
 });
 $('cancel').onclick=()=>cancelAndRetain(currentTask);updateNexusLaunch();
 let workspaceFocused=document.hasFocus?.()===true,workspaceDeparted=document.hidden===true,workspaceBlur=null,workspacePress=null;
-function returnToRuns(generation=openGeneration){
+function returnToWorkspace(generation=openGeneration,projectQuery=projects?.state.query){
  if(!workspaceDeparted||document.hidden||workspacePress)return;
  workspaceDeparted=false;
- if(!initialized||closed||fullReview||requestedProjects||currentTask||startingTask||scenarioEntry)return;
+ if(!initialized||closed||fullReview||currentTask||startingTask||scenarioEntry)return;
+ if(projects&&generation===openGeneration&&projectQuery===projects.state.query)void projects.recheck();
+ if(projects?.state.active||requestedProjects)return;
  // A link or other pointer activation may already have started a freshly
  // authorized selection. Never reopen its earlier report over that read.
  if(generation===openGeneration&&!pendingReport&&selected){
@@ -3845,12 +3870,12 @@ addEventListener('blur',()=>{
 addEventListener('focus',()=>{
  if(workspaceBlur&&!workspacePress)workspaceDeparted=true;
  workspaceFocused=true;workspaceBlur=null;
- if(!workspacePress)returnToRuns();
+ if(!workspacePress)returnToWorkspace();
 });
 addEventListener('pointerdown',event=>{
  if(!event.isTrusted||event.isPrimary===false||!Number.isInteger(event.pointerId)||document.hidden)return;
  workspaceBlur=null;
- workspacePress={id:event.pointerId,generation:openGeneration,paint:workspacePress?.paint};
+ workspacePress={id:event.pointerId,generation:openGeneration,projectQuery:projects?.state.query,paint:workspacePress?.paint};
 },true);
 function finishWorkspacePress(event){
  const press=workspacePress;if(!event.isTrusted||!press||event.pointerId!==press.id)return;
@@ -3859,7 +3884,7 @@ function finishWorkspacePress(event){
  requestAnimationFrame(()=>{
   if(workspacePress!==press)return;
   workspacePress=null;
-  if(workspaceFocused)returnToRuns(press.generation);
+  if(workspaceFocused)returnToWorkspace(press.generation,press.projectQuery);
   press.paint?.();
  });
 }
@@ -3868,7 +3893,7 @@ addEventListener('pointercancel',finishWorkspacePress,true);
 document.addEventListener?.('visibilitychange',()=>{
  workspaceBlur=null;workspacePress=null;
  if(document.hidden){workspaceDeparted=true;workspaceFocused=false;}
- else{workspaceFocused=document.hasFocus?.()===true;returnToRuns();}
+ else{workspaceFocused=document.hasFocus?.()===true;returnToWorkspace();}
 });
 if($('run-filter'))$('run-filter').oninput=filterLoadedRuns;
 if($('browse-toggle'))$('browse-toggle').onclick=()=>{
