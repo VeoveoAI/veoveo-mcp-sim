@@ -250,7 +250,7 @@ pub(crate) fn source_message(phase: &str) -> String {
 use veoveo_hub_sdk::hosting::{ClientContext, ToolError};
 use veoveo_mcp_artifact::{
     client::ArtifactClient,
-    contract::{ArtifactId, ArtifactState, ReadArtifact},
+    contract::{ArtifactId, ArtifactRecord, ArtifactState, ReadArtifact},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -445,15 +445,15 @@ pub(crate) async fn inspect_report_trial(
         selected(&report.document, &projection, None),
         async {
             if let Some(id) = controller {
-                artifact_link(artifacts, id, None).await.ok()
+                artifact_link(artifacts, id).await.ok()
             } else {
                 None
             }
         },
         async {
             if let (Some(id), Some(map)) = (video, map) {
-                if artifact_link(artifacts, map, None).await.is_ok() {
-                    artifact_link(artifacts, id, None).await.ok()
+                if artifact_link(artifacts, map).await.is_ok() {
+                    artifact_link(artifacts, id).await.ok()
                 } else {
                     None
                 }
@@ -463,7 +463,7 @@ pub(crate) async fn inspect_report_trial(
         },
         async {
             if let Some(id) = checkpoint {
-                artifact_link(artifacts, id, None).await.ok()
+                artifact_link(artifacts, id).await.ok()
             } else {
                 None
             }
@@ -1119,33 +1119,47 @@ async fn presentation_media(
     artifacts: &ArtifactClient,
     presentation: &Presentation,
     revision: &crate::api::Revision,
+    robot: &InputFile,
+    gallery: Option<(ArtifactRecord, ArtifactRecord)>,
 ) -> RobotPreview {
     let mut output = RobotPreview {
         name: Some(presentation.display_name.clone()),
         revision: Some(revision.clone()),
         ..Default::default()
     };
-    if let Some(preview) = presentation.preview.clone() {
+    if let Some(preview) = &presentation.preview {
         let wanted_thumbnail = preview.thumbnail.is_some();
         let wanted_model = preview.model.is_some();
-        let (thumbnail, model) = tokio::join!(
-            async {
-                if let Some(image) = preview.thumbnail {
-                    thumbnail(artifacts, image).await.ok()
-                } else {
-                    None
-                }
-            },
-            async {
-                if let Some(model) = preview.model {
-                    artifact_link(artifacts, model.artifact_id, Some(&model.name))
+        let (model_record, image_record) = match gallery {
+            Some((model, image)) => (Some(model), Some(image)),
+            None => tokio::join!(
+                async {
+                    let model = preview.model.as_ref()?;
+                    preview_record(artifacts, model, robot, PreviewKind::Model)
                         .await
                         .ok()
-                } else {
-                    None
-                }
-            },
-        );
+                },
+                async {
+                    let image = preview.thumbnail.as_ref()?;
+                    preview_record(artifacts, image, robot, PreviewKind::Thumbnail)
+                        .await
+                        .ok()
+                },
+            ),
+        };
+        let model = model_record
+            .as_ref()
+            .and_then(|record| view_link(record).ok());
+        let thumbnail = match image_record {
+            Some(image)
+                if model_record
+                    .as_ref()
+                    .is_none_or(|model| shared_preview_provenance(model, &image).is_ok()) =>
+            {
+                thumbnail(artifacts, image.artifact_id).await.ok()
+            }
+            _ => None,
+        };
         if wanted_thumbnail && thumbnail.is_none() {
             output
                 .issues
@@ -1468,19 +1482,20 @@ async fn presentation(
             ..robot.source.clone()
         };
         let bytes = reader.presentation_file(&source, &path).await?;
-        let presentation = match verified_presentation(&bytes, robot, files) {
-            Ok(presentation) => presentation,
+        let (presentation, gallery) = match verified_presentation(&bytes, robot, files) {
+            Ok(presentation) => (presentation, None),
             Err(_) => {
                 let current: Presentation = serde_json::from_slice(&bytes)?;
                 let cover = historical_cover(&current, pinned_manifest.as_ref(), robot, files)?;
-                verify_historical_cover(reader, artifacts, &source, robot, &current, &cover)
-                    .await?;
-                current
+                let records =
+                    verify_historical_cover(reader, artifacts, &source, robot, &current, &cover)
+                        .await?;
+                (current, Some(records))
             }
         };
         let candidate = confirmed_preview(
             &binding,
-            presentation_media(artifacts, &presentation, &source.revision),
+            presentation_media(artifacts, &presentation, &source.revision, robot, gallery),
             reader.presentation_head(robot, &path),
         )
         .await?;
@@ -1489,7 +1504,9 @@ async fn presentation(
     .await?;
     match ready {
         Some(candidate) => Ok(candidate),
-        None => Ok(presentation_media(artifacts, &selected, &robot.source.revision).await),
+        None => {
+            Ok(presentation_media(artifacts, &selected, &robot.source.revision, robot, None).await)
+        }
     }
 }
 
@@ -1796,7 +1813,7 @@ fn historical_cover(
 }
 
 fn source_bound_preview(
-    record: &veoveo_mcp_artifact::contract::ArtifactRecord,
+    record: &ArtifactRecord,
     preview: &Preview,
     robot: &InputFile,
     limit: u64,
@@ -1873,7 +1890,7 @@ fn source_bound_preview(
 }
 
 fn original_model_preview(
-    record: &veoveo_mcp_artifact::contract::ArtifactRecord,
+    record: &ArtifactRecord,
     preview: &Preview,
     robot: &InputFile,
 ) -> Result<()> {
@@ -1885,18 +1902,67 @@ fn original_model_preview(
         "model preview is not a supported model"
     );
     source_bound_preview(record, preview, robot, 256 * 1024 * 1024)?;
+    Ok(())
+}
+
+enum PreviewKind {
+    Model,
+    Thumbnail,
+}
+
+async fn check_preview(
+    record: &ArtifactRecord,
+    preview: &Preview,
+    robot: &InputFile,
+    kind: PreviewKind,
+    body: Option<impl tokio::io::AsyncRead + Unpin>,
+) -> Result<()> {
+    match kind {
+        PreviewKind::Model => original_model_preview(record, preview, robot)?,
+        PreviewKind::Thumbnail => {
+            original_thumbnail_proof(record, preview, robot)?;
+        }
+    }
     if let Some(expected) = &preview.sha256 {
+        let size = record.size.context("preview size missing")?.bytes();
+        let body = body.context("preview digest requires the original bytes")?;
         ensure!(
-            record
-                .metadata
-                .as_object()
-                .get("sha256")
-                .and_then(Value::as_str)
-                == Some(expected.as_str()),
-            "model SHA proof is absent or differs"
+            crate::admission::digest_reader(body, size).await? == *expected,
+            "preview bytes differ from the manifest"
         );
     }
     Ok(())
+}
+
+async fn preview_record(
+    artifacts: &ArtifactClient,
+    preview: &Preview,
+    robot: &InputFile,
+    kind: PreviewKind,
+) -> Result<ArtifactRecord> {
+    let artifact = preview.artifact_id;
+    // Artifact metadata is authored by its publisher. Only the object bytes
+    // can establish a digest asserted by the model manifest.
+    let (record, body) = if preview.sha256.is_some() {
+        let download = artifacts.download(artifact).await?;
+        ensure!(
+            download.length.is_none_or(|length| download
+                .artifact
+                .size
+                .is_some_and(|size| length == size.bytes())),
+            "preview response size differs"
+        );
+        (download.artifact, Some(download.body.into_reader()))
+    } else {
+        let entry = artifacts
+            .calls()
+            .read(ReadArtifact { artifact })
+            .timeout(Duration::from_secs(5))
+            .await?;
+        (entry.artifact, None)
+    };
+    check_preview(&record, preview, robot, kind, body).await?;
+    Ok(record)
 }
 
 struct PortraitProof {
@@ -1905,7 +1971,7 @@ struct PortraitProof {
 }
 
 fn original_thumbnail_proof(
-    record: &veoveo_mcp_artifact::contract::ArtifactRecord,
+    record: &ArtifactRecord,
     preview: &Preview,
     robot: &InputFile,
 ) -> Result<PortraitProof> {
@@ -1932,10 +1998,7 @@ fn portrait_bytes_check(bytes: &[u8], proof: &PortraitProof) -> Result<()> {
     Ok(())
 }
 
-fn shared_preview_provenance(
-    model: &veoveo_mcp_artifact::contract::ArtifactRecord,
-    image: &veoveo_mcp_artifact::contract::ArtifactRecord,
-) -> Result<()> {
+fn shared_preview_provenance(model: &ArtifactRecord, image: &ArtifactRecord) -> Result<()> {
     let model = model.metadata.as_object();
     let image = image.metadata.as_object();
     if model.contains_key("sourceReport") || image.contains_key("sourceReport") {
@@ -1949,7 +2012,7 @@ fn shared_preview_provenance(
 }
 
 fn gallery_artifact(
-    record: &veoveo_mcp_artifact::contract::ArtifactRecord,
+    record: &ArtifactRecord,
     preview: &Preview,
     cover: &GalleryCover,
 ) -> Result<()> {
@@ -1979,7 +2042,7 @@ async fn verify_historical_cover(
     robot: &InputFile,
     presentation: &Presentation,
     cover: &GalleryCover,
-) -> Result<()> {
+) -> Result<(ArtifactRecord, ArtifactRecord)> {
     use tokio::io::AsyncReadExt as _;
     let previews = presentation
         .preview
@@ -1990,14 +2053,7 @@ async fn verify_historical_cover(
         .as_ref()
         .context("original model preview missing")?;
     // Validate original model identity before requesting any image Artifact.
-    let model_record = artifacts
-        .calls()
-        .read(ReadArtifact {
-            artifact: model.artifact_id,
-        })
-        .timeout(Duration::from_secs(5))
-        .await?;
-    original_model_preview(&model_record.artifact, model, robot)?;
+    let model_record = preview_record(artifacts, model, robot, PreviewKind::Model).await?;
     let image = previews
         .thumbnail
         .as_ref()
@@ -2011,7 +2067,7 @@ async fn verify_historical_cover(
     let source_image = reader.presentation_cover(source, &path, &cover.sha256, cover.bytes);
     let artifact_image = async {
         let download = artifacts.download(image.artifact_id).await?;
-        shared_preview_provenance(&model_record.artifact, &download.artifact)?;
+        shared_preview_provenance(&model_record, &download.artifact)?;
         let mut portrait_binding = image.clone();
         if cover.same_thumbnail {
             portrait_binding.git_blob = None;
@@ -2035,17 +2091,13 @@ async fn verify_historical_cover(
         if cover.same_thumbnail {
             gallery_bytes(&bytes, cover)?;
         }
-        Ok(())
+        Ok::<_, anyhow::Error>(download.artifact)
     };
-    tokio::try_join!(source_image, artifact_image)?;
-    Ok(())
+    let (_, image) = tokio::try_join!(source_image, artifact_image)?;
+    Ok((model_record, image))
 }
 
-async fn artifact_link(
-    artifacts: &ArtifactClient,
-    id: ArtifactId,
-    expected_name: Option<&str>,
-) -> Result<AssetViewLink> {
+async fn artifact_link(artifacts: &ArtifactClient, id: ArtifactId) -> Result<AssetViewLink> {
     let entry = artifacts
         .calls()
         .read(ReadArtifact { artifact: id })
@@ -2055,26 +2107,29 @@ async fn artifact_link(
         entry.artifact.state == ArtifactState::Available,
         "preview is not available"
     );
-    let name = entry.artifact.name.as_str();
     ensure!(
-        expected_name.is_none_or(|expected| expected == name),
-        "preview name differs from the source binding"
+        entry.artifact.artifact_id == id,
+        "artifact identity differs"
     );
+    view_link(&entry.artifact)
+}
+
+fn view_link(record: &ArtifactRecord) -> Result<AssetViewLink> {
+    let name = record.name.as_str();
     Ok(AssetViewLink {
-        artifact: id,
+        artifact: record.artifact_id,
         name: name.to_owned(),
-        view_uri: view_uri("artifact", &id.to_string(), None, name)?,
+        view_uri: view_uri("artifact", &record.artifact_id.to_string(), None, name)?,
     })
 }
 
-async fn thumbnail(artifacts: &ArtifactClient, preview: Preview) -> Result<String> {
+async fn thumbnail(artifacts: &ArtifactClient, id: ArtifactId) -> Result<String> {
     use veoveo_mcp_thumb::contract::{ArtifactRef, FileSource, ThumbnailRequest, ThumbnailSize};
-    artifact_link(artifacts, preview.artifact_id, Some(&preview.name)).await?;
     let picture = artifacts
         .calls()
         .call(ThumbnailRequest {
             source: FileSource::Artifact {
-                artifact: ArtifactRef::parse(preview.artifact_id.to_string())?,
+                artifact: ArtifactRef::parse(id.to_string())?,
             },
             size: ThumbnailSize::Small,
         })
@@ -2649,10 +2704,7 @@ mod tests {
         (robot, files, original, current)
     }
 
-    fn model_record(
-        preview: &Preview,
-        robot: &InputFile,
-    ) -> veoveo_mcp_artifact::contract::ArtifactRecord {
+    fn model_record(preview: &Preview, robot: &InputFile) -> ArtifactRecord {
         serde_json::from_value(json!({
             "artifactId":preview.artifact_id,"name":preview.name,"mediaType":"model/vnd.usdz+zip",
             "size":1024,"owner":"source-author@example.com","labels":[],"releaseState":"private",
@@ -2871,6 +2923,63 @@ mod tests {
                 }
             }
             assert!(historical_cover(&changed, Some(&original), &robot, &files).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn model_and_thumbnail_bind_the_actual_object_when_a_digest_is_declared() {
+        let (robot, _, _, current) = cover_fixture();
+        let mut model = current.preview.unwrap().model.unwrap();
+        let mut value = serde_json::to_value(model_record(&model, &robot)).unwrap();
+        value["size"] = json!(5);
+        let record = serde_json::from_value(value.clone()).unwrap();
+        check_preview(&record, &model, &robot, PreviewKind::Model, None::<&[u8]>)
+            .await
+            .unwrap();
+
+        model.sha256 = Some(crate::admission::digest(b"bytes"));
+        check_preview(
+            &record,
+            &model,
+            &robot,
+            PreviewKind::Model,
+            Some(&b"bytes"[..]),
+        )
+        .await
+        .unwrap();
+        value["metadata"]["sha256"] = json!(model.sha256);
+        for (media, thumbnail) in [("model/gltf-binary", false), ("image/png", true)] {
+            value["mediaType"] = json!(media);
+            let record = serde_json::from_value(value.clone()).unwrap();
+            for (body, accepted) in [
+                (Some(&b"bytes"[..]), true),
+                (Some(&b"other"[..]), false),
+                (Some(&b"byte"[..]), false),
+                (Some(&b"bytes!"[..]), false),
+                (None, false),
+            ] {
+                let kind = if thumbnail {
+                    PreviewKind::Thumbnail
+                } else {
+                    PreviewKind::Model
+                };
+                assert_eq!(
+                    check_preview(&record, &model, &robot, kind, body)
+                        .await
+                        .is_ok(),
+                    accepted
+                );
+            }
+            let wrong = if thumbnail {
+                PreviewKind::Model
+            } else {
+                PreviewKind::Thumbnail
+            };
+            assert!(
+                check_preview(&record, &model, &robot, wrong, Some(&b"bytes"[..]))
+                    .await
+                    .is_err()
+            );
         }
     }
 

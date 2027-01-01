@@ -3164,9 +3164,17 @@ pub(crate) async fn verify_file(
         path.canonicalize()?.starts_with(root.canonicalize()?),
         "post-run input resolved outside its root"
     );
-    let mut file = tokio::fs::File::open(path).await?.take(bound + 1);
+    digest_reader(tokio::fs::File::open(path).await?, size).await
+}
+
+/// The caller validates the declared size against the bound for this input.
+pub(crate) async fn digest_reader(
+    reader: impl tokio::io::AsyncRead + Unpin,
+    size: u64,
+) -> Result<Digest> {
+    let mut file = reader.take(size.saturating_add(1));
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 64 * 1024];
     let mut read = 0u64;
     loop {
         let count = file.read(&mut buffer).await?;
@@ -3174,13 +3182,10 @@ pub(crate) async fn verify_file(
             break;
         }
         read += count as u64;
-        ensure!(
-            read <= size && read <= bound,
-            "post-run input exceeded its declared size"
-        );
+        ensure!(read <= size, "input exceeded its declared size");
         hasher.update(&buffer[..count]);
     }
-    ensure!(read == size, "post-run input was truncated");
+    ensure!(read == size, "input was truncated");
     Ok(hex::encode(hasher.finalize())
         .try_into()
         .expect("SHA-256 emits canonical hex"))

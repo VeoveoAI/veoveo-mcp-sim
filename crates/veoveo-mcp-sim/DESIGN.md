@@ -1360,6 +1360,20 @@ Lore tags and branch tips have no activation effect.
 
 The model card distinguishes the static thumbnail from an authorized 3D
 link. A missing thumbnail never suppresses or contradicts a readable model.
+For a pinned manifest and for a serving replacement, check each preview
+against its currently readable Artifact ID, name, state, size, media type
+and any declared source binding. An optional digest in a manifest binds
+the actual bytes. Verify the bounded download before exposing that link
+or requesting a thumbnail. Artifact upload metadata alone cannot attest
+to those bytes. Keep the ordinary ID-only model read metadata-only.
+The same checks apply when an extra gallery image accompanies a historical
+model. Its separate source proof still covers the pinned geometry.
+
+Check a readable model with an absent, matching and incorrect digest,
+including incorrect bytes that agree in length with the claimed object.
+Refuse conflicting source metadata, the wrong media type, truncation and
+excess bytes. Suppress an unverified preview independently of its sibling.
+Keep the authorized source, selection, recorded inputs and timeline intact.
 Show the presentation revision beside the preview when Sim reports a
 different revision from the pinned robot. Check both with the same native
 model and no thumbnail, then remove the link and verify that the source
