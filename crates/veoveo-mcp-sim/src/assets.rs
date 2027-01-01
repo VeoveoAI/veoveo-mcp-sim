@@ -2,8 +2,8 @@
 use crate::{
     admission::{InputFile, Reader, SourceIdentity, safe_relative},
     api::{
-        AssetViewLink, GoverningMission, InspectAssetsRequest, InspectRunRequest,
-        NativeTrainingEnvironment, RunAssets, SourceLibrary, VerifiedAsset, VerifiedRunSelection,
+        AssetViewLink, GoverningMission, NativeTrainingEnvironment, RunAssets, SourceLibrary,
+        VerifiedAsset, VerifiedRunSelection,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -336,22 +336,71 @@ struct Preview {
 }
 
 pub async fn inspect(
-    request: InspectAssetsRequest,
+    report: crate::api::RunInspection,
+    trial: Option<&str>,
     context: RequestContext<RoleServer>,
     reader: Reader,
 ) -> Result<RunAssets, ToolError> {
     let artifacts = ArtifactClient::new(context.client()?, reqwest::Client::new());
-    let report = crate::runs::inspect(
-        InspectRunRequest {
-            report: request.report,
-        },
-        context,
-    )
-    .await?;
-    if request.trial.is_none() {
+    if trial.is_none() {
         inspect_report(report, reader, &artifacts).await
     } else {
-        inspect_report_trial(report, reader, &artifacts, request.trial.as_deref()).await
+        inspect_report_trial(report, reader, &artifacts, trial).await
+    }
+}
+
+// A retained Task can now select a different terminal report. Its receipts
+// belong only to the execution that was proved, even for a historical read.
+fn nexus_definition(
+    report: &crate::api::RunInspection,
+    run: veoveo_types::TaskId,
+    member: &crate::api::evidence::MemberReceipt,
+    recording: ArtifactId,
+    scenario: &crate::api::evidence::InputSource,
+) -> Option<VerifiedAsset> {
+    if report.report != member.artifact
+        || report.sha256 != member.sha256
+        || report.pose_recording != Some(recording)
+        || report.document["taskId"] != run.to_string()
+        || report.document["inputDigests"]["scenario"] != scenario.sha256.as_str()
+    {
+        return None;
+    }
+    let native = &scenario.source.as_ref()?.contributor;
+    source_reference(native, &native.path, &scenario.sha256).ok()
+}
+
+pub(crate) fn nexus_assets(
+    report: &crate::api::RunInspection,
+    evidence: Option<&crate::api::evidence::RunEvidence>,
+    origin: Option<&str>,
+) -> RunAssets {
+    let definition = evidence.and_then(|proof| {
+        nexus_definition(
+            report,
+            proof.run,
+            &proof.report,
+            proof.recording.artifact,
+            &proof.inputs.scenario,
+        )
+    });
+    RunAssets {
+        report: report.report,
+        unavailable: definition.is_none().then(|| {
+            "The original scenario could not be verified against this execution's evidence.".into()
+        }),
+        definition,
+        review_uri: report
+            .pose_recording
+            .and_then(|_| crate::playback::canonical_nexus_uri(origin, report.report)),
+        selection: None,
+        trial: None,
+        controller: None,
+        video: None,
+        checkpoint: None,
+        participants: BTreeMap::new(),
+        related_runs: BTreeMap::new(),
+        library: None,
     }
 }
 
@@ -1318,24 +1367,26 @@ async fn governing_mission(
 }
 
 fn reference(input: &InputFile) -> Result<VerifiedAsset> {
-    safe_relative(&input.source_path)?;
+    source_reference(&input.source, &input.source_path, &input.sha256)
+}
+
+fn source_reference(
+    source: &SourceIdentity,
+    path: &str,
+    sha256: &crate::api::Digest,
+) -> Result<VerifiedAsset> {
+    safe_relative(path)?;
     Ok(VerifiedAsset {
-        name: human_name(
-            input
-                .source_path
-                .rsplit('/')
-                .next()
-                .context("source has no filename")?,
-        ),
-        repository: input.source.repository.clone(),
-        revision: input.source.revision.clone(),
-        path: input.source_path.clone(),
-        sha256: input.sha256.clone(),
+        name: human_name(path.rsplit('/').next().context("source has no filename")?),
+        repository: source.repository.clone(),
+        revision: source.revision.clone(),
+        path: path.to_owned(),
+        sha256: sha256.clone(),
         view_uri: view_uri(
             "lore",
-            input.source.repository.as_str(),
-            Some(&format!("@{}", input.source.revision.as_str())),
-            &input.source_path,
+            source.repository.as_str(),
+            Some(&format!("@{}", source.revision.as_str())),
+            path,
         )?,
     })
 }
@@ -2117,6 +2168,61 @@ mod tests {
     use serde_json::json;
     fn input(model: &str, file: &str, digest: &str) -> InputFile {
         serde_json::from_value(json!({"logicalPath":format!("library/robots/vendor/{model}/{file}"),"source":{"repository":"ab".repeat(16),"revision":"cd".repeat(32),"path":"/"},"sourcePath":format!("robots/vendor/{model}/{file}"),"address":"recorded-address","sha256":digest.repeat(32),"size":1})).unwrap()
+    }
+
+    #[test]
+    fn nexus_definition_requires_the_proved_report_and_its_exact_native_source() {
+        let run = veoveo_types::TaskId::parse("019a5b30-0000-7000-8000-000000000001").unwrap();
+        let id = ArtifactId::parse("019a5b30-0000-7000-8000-000000000002").unwrap();
+        let recording = ArtifactId::parse("019a5b30-0000-7000-8000-000000000003").unwrap();
+        let sha = "ab".repeat(32);
+        let member = crate::api::evidence::MemberReceipt {
+            artifact: id,
+            sha256: sha.clone().try_into().unwrap(),
+            bytes: 12,
+        };
+        let mut scenario: crate::api::evidence::InputSource = serde_json::from_value(json!({
+            "sha256":"cd".repeat(32),
+            "source":{
+                "logical":{"repository":"aa".repeat(16),"revision":"ab".repeat(32),"path":"mounted/run.rhai"},
+                "contributor":{"repository":"bb".repeat(16),"revision":"ef".repeat(32),"path":"src/run.rhai"},
+                "digest":format!("sha384:{}","de".repeat(48)),"bytes":123
+            }
+        })).unwrap();
+        let mut report: crate::api::RunInspection = serde_json::from_value(json!({
+            "report":id, "name":"run", "createdAt":"2026-01-01T00:00:00Z",
+            "sha256":sha,"poseRecording":recording,
+            "document":{"taskId":run,"backend":"nexus","inputDigests":{"scenario":scenario.sha256}}
+        }))
+        .unwrap();
+        let checked = |r: &crate::api::RunInspection,
+                       source: &crate::api::evidence::InputSource| {
+            nexus_definition(r, run, &member, recording, source)
+        };
+        let definition = checked(&report, &scenario).unwrap();
+        assert_eq!(definition.repository.as_str(), "bb".repeat(16));
+        assert_eq!(definition.revision.as_str(), "ef".repeat(32));
+        assert_eq!(definition.path, "src/run.rhai");
+        assert_eq!(definition.sha256, scenario.sha256);
+        assert!(nexus_assets(&report, None, None).definition.is_none());
+        assert!(crate::history::trial_index(&report.document, Some("trial-0000")).is_err());
+        let mut changed = report.clone();
+        changed.report = recording;
+        assert!(checked(&changed, &scenario).is_none());
+        changed = report.clone();
+        changed.sha256 = scenario.sha256.clone();
+        assert!(checked(&changed, &scenario).is_none());
+        changed = report.clone();
+        changed.document["inputDigests"]["scenario"] = sha.into();
+        assert!(checked(&changed, &scenario).is_none());
+        scenario.source = None;
+        assert!(checked(&report, &scenario).is_none());
+        report.pose_recording = None;
+        assert!(
+            nexus_assets(&report, None, Some("https://sim.example"))
+                .review_uri
+                .is_none()
+        );
     }
 
     #[test]

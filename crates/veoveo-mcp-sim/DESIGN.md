@@ -895,6 +895,22 @@ mapping. It distinguishes the Task where an event originated from each history
 that includes it. The model owns the two counting expressions. Sim supplies the
 verified events that those expressions count.
 
+For a Nexus report, `inspect_assets` uses the same caller-authorized
+execution evidence as the run evidence resource. The report stores input
+digests. The evidence supplies the original scenario's native contributor.
+Match the Task, terminal report ID and digest, recording and scenario
+digest before returning the exact source link as the definition. A missing
+receipt, changed retry selection or refused read leaves the link unavailable.
+Use the recording's canonical Nexus review when readable. A Nexus run has
+no single selected robot and scene pair. Its individual model and world
+inputs stay in the evidence resource.
+
+Check a retained execution whose source is mounted at a different path,
+a different terminal report for the same Task, changed digests and denied
+evidence. Keep the report readable when optional source verification fails.
+Reject a paired trial on a Nexus report. Neither the branch tip nor a
+current project declaration can supply a missing execution receipt.
+
 For a Nexus report, `inspect_timeline` accepts `includeEventOrigins` to resolve
 the accepted observation events through the selected point, including their
 qualified event types and the source of the event binding. This is an explicit

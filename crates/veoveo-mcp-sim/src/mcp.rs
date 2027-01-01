@@ -146,12 +146,21 @@ static ROUTES: LazyLock<Routes<SimMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<InspectAssetsRequest, _, _>(
-            "Establish this report's selected robot and scene through exact caller-authorized source/digest checks, and independently authorize their source-owned previews. A report alone grants none of its source or preview members.",
+            "Inspect authorized source links and previews for a report. Nexus returns the recorded scenario definition when the execution evidence matches. Read the run evidence resource for its individual models and world. A report alone grants no source access.",
             RoutePolicy::permission(SimPermission::RunsRead).expect("simulation permission"),
             |domain, request, context| async move {
-                let reader = domain.reader(&context)?;
                 let report = request.report;
-                let mut result = crate::assets::inspect(request, context, reader).await?;
+                let inspected = crate::runs::inspect(InspectRunRequest { report }, context.clone()).await?;
+                if inspected.document["backend"] == "nexus" {
+                    crate::history::trial_index(&inspected.document, request.trial.as_deref())?;
+                    let evidence = async {
+                        let run = veoveo_types::TaskId::parse(inspected.document["taskId"].as_str()?).ok()?;
+                        domain.live.as_ref()?.read_evidence(run, &domain.hub, domain.http.clone(), &context).await.ok()
+                    }.await;
+                    return Ok(crate::assets::nexus_assets(&inspected, evidence.as_ref(), domain.app_origin.as_deref()));
+                }
+                let reader = domain.reader(&context)?;
+                let mut result = crate::assets::inspect(inspected, request.trial.as_deref(), context, reader).await?;
                 let query=result.trial.as_ref().map_or_else(String::new,|trial|format!("?trial={trial}"));
                 result.review_uri=domain.app_origin.map(|origin| format!("{origin}/review/{report}{query}"));
                 Ok::<_,veoveo_hub_sdk::hosting::ToolError>(result)
