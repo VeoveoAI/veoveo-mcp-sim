@@ -1,20 +1,23 @@
 # Ground delivery example
 
-Build the independently authored vehicle with a Rust toolchain that has the
-`wasm32-unknown-unknown` target.
+This directory ships the compiled rover and native package used by both
+scripts. When the vehicle source or model changes, rebuild the guest here
+with the repository's Rust toolchain and the `wasm32-unknown-unknown` target.
 
 ```sh
 rustc --edition 2024 --crate-type cdylib --target wasm32-unknown-unknown \
   -C opt-level=2 -C panic=abort -C strip=debuginfo ground_rover.rs -o ground_rover.wasm
 ```
 
-Build the required native opening with the pinned Axionomy CLI.
+When the economy changes, rebuild the native opening with the Axionomy CLI
+at the revision in the workspace Cargo manifest.
 
 ```sh
 axionomy package build warehouse-economy warehouse.zip
 ```
 
-Publish `delivery.rhai`, `warehouse-world.rhai`, `warehouse-world.jsonld`,
+Update the guest and shared physical definitions in the [station example](../nexus-station-inspection/README.md)
+in the same change. Publish `delivery.rhai`, `delivery-with-moves.rhai`, `warehouse-world.rhai`, `warehouse-world.jsonld`,
 `physical-world.jsonld`, `warehouse.zip` and `ground_rover.wasm` together in
 an immutable caller-readable Lore revision. Use its exact scenario URL.
 `sim__inspect_vehicle` takes the module's `modelUrl`.

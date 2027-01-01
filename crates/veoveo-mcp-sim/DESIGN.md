@@ -1295,6 +1295,14 @@ same deployment, revision and roots after verification.
 A missing or conflicting source leaves the pinned presentation unchanged. Explicit inspection and execution pin authorized sources independently.
 Lore tags and branch tips have no activation effect.
 
+The bundled example scripts use relative references. Commit their guest
+modules, native packages and imported definitions alongside the scripts in
+the same published revision. The publisher rebuilds them from the example
+sources with the pinned tools before publication. A build in the serving
+sandbox cannot add files to a caller's immutable Lore revision. Check the
+shipped bytes using the vehicle and package readers and inspect each pinned
+scenario through MCP. Never search another repository for a missing input.
+
 ### Browse a simulation before it runs
 
 Selecting a published script or a direct child of a declared directory

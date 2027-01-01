@@ -28,6 +28,47 @@ pub(super) fn package(name: &str) -> Vec<u8> {
     drop(store);
     axionomy_engine::zipped(&std::fs::read(path).unwrap()).unwrap()
 }
+
+#[test]
+fn published_examples_include_their_own_guest_and_native_inputs() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let shared = examples.join("nexus-delivery");
+    let descriptor: crate::api::vehicle::ModelDescriptor =
+        serde_json::from_slice(&std::fs::read(shared.join("model.json")).unwrap()).unwrap();
+    let manifests = |bytes: &[u8]| {
+        axionomy_engine::Engine::new(axionomy_engine::package(bytes).unwrap())
+            .unwrap()
+            .manifests()
+            .unwrap()
+    };
+    for (directory, name) in [
+        ("nexus-delivery", "warehouse"),
+        ("nexus-station-inspection", "station"),
+    ] {
+        let root = examples.join(directory);
+        for file in ["ground_rover.wasm", "physical-world.jsonld"] {
+            assert!(
+                std::fs::read(root.join(file)).unwrap()
+                    == std::fs::read(shared.join(file)).unwrap(),
+                "{directory}/{file} differs from the shared input"
+            );
+        }
+        let guest = std::fs::read(root.join("ground_rover.wasm")).unwrap();
+        let model = crate::physics_kernel::model::compile(&guest).unwrap();
+        assert_eq!(
+            serde_json::to_value(model.info.descriptor).unwrap(),
+            serde_json::to_value(&descriptor).unwrap()
+        );
+        let shipped = std::fs::read(root.join(format!("{name}.zip"))).unwrap();
+        let actual = manifests(&shipped);
+        assert_eq!(actual.len(), 1);
+        assert_eq!(
+            actual,
+            manifests(&package(&format!("{directory}/{name}-economy")))
+        );
+    }
+}
+
 pub(super) fn publisher(app: Router, warehouse: Option<Vec<u8>>) -> Router {
     let mut app = app
         .route(

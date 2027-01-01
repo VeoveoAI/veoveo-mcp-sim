@@ -2,9 +2,13 @@
 
 The same physical rover and Sim executable used by the warehouse example can qualify a station inspection. The scoped definition imports the shared vehicle class and declares a distinct event class. The native package consumes a pending inspection and produces an inspected token. The world narrows the settled-arrival measurement predicate and permits direct route changes.
 
-Build the shared `ground_rover.wasm` using the [warehouse instructions](../nexus-delivery/README.md). Stage it and [`physical-world.jsonld`](../nexus-delivery/physical-world.jsonld) beside `inspection.rhai` and `station-world.jsonld`. Build the native package with the pinned Axionomy CLI.
+The script reads its inputs from this directory at its own immutable revision.
+After updating the [shared rover or physical definitions](../nexus-delivery/README.md),
+refresh the local copies. Rebuild the native package with the pinned Axionomy CLI
+when the station economy changes.
 
 ```sh
+cp ../nexus-delivery/ground_rover.wasm ../nexus-delivery/physical-world.jsonld .
 axionomy package build station-economy station.zip
 ```
 

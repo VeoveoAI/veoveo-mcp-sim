@@ -1,0 +1,15 @@
+[
+  {
+    "@id": "https://veoveo.ai/vocab/PhysicalWorld",
+    "@type": ["http://www.w3.org/2002/07/owl#Ontology"],
+    "http://purl.org/dc/terms/requires": [
+      {"@id": "https://veoveo.ai/vocab/capability/SettledArrival"},
+      {"@id": "https://veoveo.ai/vocab/capability/RerouteVehicle"}
+    ]
+  },
+  {
+    "@id": "https://veoveo.ai/vocab/Vehicle",
+    "@type": ["http://www.w3.org/2002/07/owl#Class"],
+    "http://www.w3.org/2004/02/skos/core#notation": [{"@value": "Vehicle"}]
+  }
+]
