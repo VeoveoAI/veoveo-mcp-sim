@@ -1524,7 +1524,7 @@ function request(method,params,timeoutMs=45000){if(fullReview)return fullRequest
 addEventListener('message',event=>{
  if(event.source!==parent)return;const m=event.data;if(!m||m.jsonrpc!=='2.0')return;
  if(m.method){
-  if(m.method==='ui/resource-teardown'){closed=true;clearTimeout(pollTimer);clearTimeout(retentionTimer);for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('The view has closed'))}pending.clear();post({id:m.id,result:{}})}
+  if(m.method==='ui/resource-teardown'){closed=true;clearTimeout(pollTimer);clearTimeout(retentionTimer);projects?.stopInspectionCheck();for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('The view has closed'))}pending.clear();post({id:m.id,result:{}})}
   else if(m.method==='ping'&&m.id!==undefined)post({id:m.id,result:{}});
   else if(m.method==='ui/notifications/tool-result'&&!scenarioEntry)selectToolResult(m.params);
   else if(m.method==='ui/notifications/host-context-changed')applyTheme(m.params);
@@ -3462,8 +3462,12 @@ function projectBrowser() {
    JSON.stringify(project.roots)===JSON.stringify(selected?.roots)&&
    ['repository','provider','deployment','activeBranch','revision'].every(key=>selected?.[key]===project[key]);
  }
- let resetPendingInspection=null;
+ let resetPendingInspection=null,inspectionTimer=null;
+ function stopInspectionCheck(){
+  clearTimeout(inspectionTimer);inspectionTimer=null;
+ }
  function clearProjectInspection(){
+  stopInspectionCheck();
   resetPendingInspection?.();
   resetPendingInspection=null;
   clearScriptRuns();
@@ -3663,6 +3667,17 @@ function projectBrowser() {
   const retry = node('button','Refresh this pinned definition'); retry.onclick = () => inspect(data.source.scenario);
   review.append(retry); related(data,review);
   review.append(detail('Exact selected source',{...data.source,control:data.control,branch:state.branch}));
+  scheduleInspectionCheck();
+ }
+ function scheduleInspectionCheck(){
+  stopInspectionCheck();
+  if(closed||!state.active||state.deployment||!sameSource(requestedSource,state.inspection?.source))return;
+  const query=state.query;
+  inspectionTimer=setTimeout(()=>{
+   if(closed||!state.active||state.query!==query||document.hidden)return;
+   if(controlsActive||workspacePress){scheduleInspectionCheck();return}
+   void inspect(state.scenario,true);
+  },60000);
  }
  function chooseSource(path){
   modelRunsState=null;requestedModelRuns=null;
@@ -3721,21 +3736,30 @@ function projectBrowser() {
   review.append(action,details);
   if(inspectLink)return inspectVehicles(false);
  }
- async function inspect(path) {
-  const source=chooseSource(path);if(!source)return;
+ async function inspect(path,background=false) {
+  const source=background?{...state.pin,scenario:path}:chooseSource(path);if(!source)return;
   reviewingSource=true;
-  if(sameSource(requestedSource,source))pushedScenario=null;
+  const pinned=!state.deployment&&sameSource(requestedSource,source);
+  if(pinned){acceptScenarioResult=false;pushedScenario=null}
   const query=state.query,url=pinnedScenarioUrl(nexusOrigin,source);
-  message('Verifying the selected robot, environment and native mission source…');pinnedNexusAction(review,url);
+  if(!background){
+   message('Verifying the selected robot, environment and native mission source…');pinnedNexusAction(review,url);
+  }
   try {
    const response = await tool('inspect_scenario',source);
-   if(query !== state.query) return;
-   const data=response?.resultUri&&response?.metadata?response.metadata:response;
+   if(closed||query!==state.query)return;
+   const data=pinned?resultScenario({structuredContent:response})
+    :response?.resultUri&&response?.metadata?response.metadata:response;
    if(!sameSource(data?.source,source))throw Error('The inspection did not return the selected source revision.');
-   if(sameSource(requestedSource,source))pushedScenario=data;
+   if(pinned)pushedScenario=data;
+   if(background&&JSON.stringify(data)===JSON.stringify(state.inspection)){
+    scheduleInspectionCheck();return;
+   }
    renderDefinition(data);
   } catch(failure) {
-   if(query !== state.query) return;
+   if(closed||query!==state.query)return;
+   state.inspection=null;
+   if(pinned){pushedScenario=null;pinnedProject(source)}
    message(failure.message);pinnedNexusAction(review,url); const retry = node('button','Retry pinned definition'); retry.onclick = () => inspect(path); review.append(retry);
   }
  }
@@ -3763,7 +3787,7 @@ function projectBrowser() {
 
  $('view-projects').onclick = () => {leaveControls();acceptScenarioResult=false;requestedProjects=true;mode(true);if(state.focusedRun!==selected?.report){state.repository=null;state.branch=null;state.focusedRun=selected?.report;repositories()}else if(recheckOnShow)recheck();else if(!state.repositories.length)repositories();};
  $('view-runs').onclick = () => {leaveControls();closeScenarioEntry();requestedProjects=false;acceptScenarioResult=false;requestedSource=null;pushedScenario=null;++state.query;mode(false);if(initialized&&!selected&&!currentTask&&!startingTask)void automaticList(true);};
- return {state,mode,repositories,openProject,inspect,accept,failed,refreshRelated,recheck};
+ return {state,mode,repositories,openProject,inspect,accept,failed,refreshRelated,recheck,stopInspectionCheck};
 }
 /* project-browser:end */
 

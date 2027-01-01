@@ -339,6 +339,18 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
       if(holdNativeAssets)return new Promise(resolve=>heldNativeAssetReads.push(()=>resolve(response)));
       return response;
     },queueMicrotask,setTimeout:liveFamily?.manualPoll?((callback,ms)=>{if(ms>=500&&ms<=10000)scheduledTaskPolls.push(callback);return 1;}):taskTiming?((callback,ms)=>{if(ms>=1000&&ms<=10000)queueMicrotask(callback);return 1;}):setTimeout,clearTimeout,setInterval:()=>1,clearInterval(){},performance:{now:()=>0},requestAnimationFrame:callback=>{if(deferWorkspaceFrames)workspaceFrames.push(callback);else callback();},ResizeObserver:class{observe(){}},addEventListener:(name,callback)=>{if(name==='message')messageHandler=callback;else workspaceEvents.set(name,callback);},location:{href:paired&&family==='game'?`https://sim.example/review/fixture-report?trial=${trial}&compare=${sameBatch?'fixture-report':'second-fixture'}&compareTrial=trial-0001&comparePoint=old-point`:'https://sim.example/review/fixture-report'+(locationPoint?'?point='+encodeURIComponent(locationPoint):''),assign(url){navigations.push(url)},reload(){reloads.push(true)}},window:{open(...args){openedWindows.push(args)},history:{replaceState(){}},SimNativeHistory:{showMoves(_element,offers,apply,options){moveOffers.push({offers,apply,options})},close(element){nativeSelections.delete(element)},show:(element,data,_next,onSelect)=>{selectedHistories.push(data);nativeSelections.set(element,{step:data.focusStep??0,data,onSelect});historySelectionCallbacks.push(onSelect)},choose(element,step){nativeChoices.push({element,step});const selection=nativeSelections.get(element);if(selection){selection.step=step;if(selection.data.measuredTimeline)selection.onSelect?.({step,point:selection.data.ancestors[step]});}}}} });
+  const inspectionTimers=new Set(),schedule=context.setTimeout;
+  context.setTimeout=(callback,ms)=> {
+    if(ms!==60000)return schedule(callback,ms);
+    inspectionTimers.add(callback);
+    return callback;
+  };
+  context.clearTimeout=timer=>{if(!inspectionTimers.delete(timer))clearTimeout(timer)};
+  function minute(){
+    const callbacks=[...inspectionTimers];inspectionTimers.clear();
+    for(const callback of callbacks)callback();
+    return callbacks.length;
+  }
   vm.runInContext(script,context);
   // Most rendering cases request Recent runs explicitly; bare-entry cases
   // exercise the production Recent runs default without that host input.
@@ -346,7 +358,7 @@ function fixture(family, { ownOrigin = true, appLocation = false, holdLocationRe
    messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{view:'runs'}}}});
   }
   if(explicitReport)messageHandler({source:parent,data:{jsonrpc:'2.0',method:'ui/notifications/tool-input',params:{arguments:{report:report.report,...(canonicalReview?{}:{view:'runs'})}}}});
-  return {ids,body,calls,moveOffers,selectDeployment:branch=>{activeBranch=branch;ids.get('refresh').onclick();},emitWindow:(name,event={})=>{if(name==='focus')workspaceFocus=true;if(name==='blur')workspaceFocus=false;return workspaceEvents.get(name)?.(event);},flushWorkspaceFrames:()=>workspaceFrames.splice(0).forEach(callback=>callback()),setHidden:hidden=>{document.hidden=hidden;documentEvents.get('visibilitychange')?.({});},releaseLocationReplace:()=>heldLocationReplaces.shift()?.(),pollTask:()=>scheduledTaskPolls.shift()?.(),releaseLaunch:()=>heldLaunches.shift()?.(),releaseTaskReads:()=>heldTaskReads.splice(0).forEach(reply=>reply()),nativeChoices,assetFetches,releaseNativeAssets:()=>heldNativeAssetReads.splice(0).forEach(reply=>reply()),currentNativeStep:element=>nativeSelections.get(element)?.step,currentNativeSteps:()=>[...nativeSelections.values()].map(selection=>selection.step),releaseTimelineReads:()=>heldTimelineReads.splice(0).forEach(reply=>reply()),releaseOriginReads:()=>heldOriginReads.splice(0).forEach(reply=>reply()),denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),releaseListingRead:index=>heldListingReads.splice(index,1).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseScenarioRead:()=>heldScenarioReads.shift()?.(),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
+  return {ids,body,calls,moveOffers,minute,selectDeployment:branch=>{activeBranch=branch;ids.get('refresh').onclick();},emitWindow:(name,event={})=>{if(name==='focus')workspaceFocus=true;if(name==='blur')workspaceFocus=false;return workspaceEvents.get(name)?.(event);},flushWorkspaceFrames:()=>workspaceFrames.splice(0).forEach(callback=>callback()),setHidden:hidden=>{document.hidden=hidden;documentEvents.get('visibilitychange')?.({});},releaseLocationReplace:()=>heldLocationReplaces.shift()?.(),pollTask:()=>scheduledTaskPolls.shift()?.(),releaseLaunch:()=>heldLaunches.shift()?.(),releaseTaskReads:()=>heldTaskReads.splice(0).forEach(reply=>reply()),nativeChoices,assetFetches,releaseNativeAssets:()=>heldNativeAssetReads.splice(0).forEach(reply=>reply()),currentNativeStep:element=>nativeSelections.get(element)?.step,currentNativeSteps:()=>[...nativeSelections.values()].map(selection=>selection.step),releaseTimelineReads:()=>heldTimelineReads.splice(0).forEach(reply=>reply()),releaseOriginReads:()=>heldOriginReads.splice(0).forEach(reply=>reply()),denyProjectDiscovery:()=>{deniedDiscovery=true;},releaseProjectLists:()=>heldProjectLists.splice(0).forEach(reply=>reply()),releaseListingReads:()=>heldListingReads.splice(0).forEach(reply=>reply()),releaseListingRead:index=>heldListingReads.splice(index,1).forEach(reply=>reply()),chooseNative:(index,event)=>historySelectionCallbacks[index]?.(event),readRequests,releaseModelReads:()=>heldModelReads.splice(0).forEach(reply=>reply()),projectCalls,initialTitles,selectedHistories,reloads,openedReports,nativeCalls,navigations,openedWindows,report,assetData:assets,historyData:history,sendNotification:(method,params)=>messageHandler({source:parent,data:{jsonrpc:'2.0',method,params}}),releaseRunReads:()=>heldRunReads.splice(0).forEach(reply=>reply()),releaseRunRead:(index=0)=>heldRunReads.splice(index,1).forEach(reply=>reply()),releaseScenarioReads:()=>heldScenarioReads.splice(0).forEach(reply=>reply()),releaseScenarioRead:()=>heldScenarioReads.shift()?.(),releaseAssetRead:(index=0)=>heldAssetReads.splice(index,1).forEach(reply=>reply()),releaseDerivedReads:()=>heldDerivedReads.splice(0).forEach(reply=>reply())};
 }
 async function settle(){for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}
 for(const family of ['motion','training']) test(`actual opaque App renders ${family} before optional assets and finishes admission`,async()=>{
@@ -1811,6 +1823,67 @@ test('Projects return rechecks a nonfirst choice and never substitutes another r
  app.denyProjectDiscovery();await back();
  assert.match(panel.textContent,/discovery is unavailable/);
  assert.doesNotMatch(app.ids.get('project-repository').textContent,/Team source/);
+});
+
+test('visible pinned inspection keeps unchanged content and drops a withdrawn preview without another discovery',async()=>{
+ const old=inspectedDefinition(),robot=old.selections.robot;
+ robot.model={name:'unit.glb',viewUri:'/preview/unit.glb'};
+ robot.presentationRevision='ef'.repeat(32);
+ const current=structuredClone(old);
+ const app=fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',scenarioData:current,
+  beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(old)}}]});
+ const panel=app.ids.get('project-inspection');
+ await settle();
+ const original=panel.querySelector('.robot-context');
+ assert.match(original.textContent,/Orbit 3D model/);
+ assert.equal(app.minute(),1);await settle();
+ assert.equal(panel.querySelector('.robot-context'),original);
+ current.selections.robot.model=null;
+ current.selections.robot.presentationRevision=null;
+ assert.equal(app.minute(),1);await settle();
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(old)});await settle();
+ assert.match(panel.textContent,/Pinned URDF/);
+ assert.doesNotMatch(panel.textContent,/Orbit 3D model|Preview revision/);
+ assert.equal(app.ids.get('project-branch').value,'@'+old.source.revision);
+ assert.deepEqual(JSON.parse(JSON.stringify(app.projectCalls)),Array(2).fill({name:'inspect_scenario',args:old.source}));
+ app.sendNotification('ui/resource-teardown',{});
+ app.minute();await settle();assert.equal(app.projectCalls.length,2);
+});
+
+test('visible pinned inspection clears refused and mismatched details and retries the same source',async()=>{
+ for(const deniedDefinition of [true,false]){
+  const old=inspectedDefinition(),scenarioData=inspectedDefinition({revision:'ab'.repeat(32),name:'Unrelated definition'});
+  const app=fixture('training',{ownOrigin:false,deniedDefinition,scenarioData,
+   beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(old)}}]});
+  const panel=app.ids.get('project-inspection');
+  await settle();app.minute();await settle();
+  assert.doesNotMatch(panel.textContent,/Selected candidate|Unrelated definition|Pinned URDF/);
+  assert.doesNotMatch(app.ids.get('project-repository').textContent,/Authorized source/);
+  Object.assign(scenarioData,old);
+  await actionNamed(panel,'Retry pinned definition').onclick();await settle();
+  assert.equal(app.projectCalls.length,2);
+  assert.equal(app.projectCalls[1].args.revision,old.source.revision);
+  if(!deniedDefinition)assert.match(panel.textContent,/Selected candidate/);
+ }
+});
+
+test('visible pinned inspection never overlaps, follows a later selection or starts from hidden views',async()=>{
+ const old=inspectedDefinition(),next=inspectedDefinition({revision:'ab'.repeat(32),name:'New selection'});
+ const start=()=>fixture('motion',{ownOrigin:false,nexusOrigin:'https://hub.example',scenarioData:old,holdScenarioRead:true,
+  beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:scenarioResult(old)}}]});
+ const app=start();await settle();
+ app.minute();app.minute();await settle();
+ assert.equal(app.projectCalls.length,1);
+ app.sendNotification('ui/notifications/tool-input',{arguments:next.source});
+ app.sendNotification('ui/notifications/tool-result',{result:scenarioResult(next)});
+ app.releaseScenarioReads();await settle();
+ const panel=app.ids.get('project-inspection');
+ assert.match(panel.textContent,/New selection/);
+ assert.doesNotMatch(panel.textContent,/Selected candidate/);
+ for(const leave of [a=>a.setHidden(true),a=>a.ids.get('view-runs').onclick(),a=>a.ids.get('view-controls').onclick()]){
+  const other=start();await settle();leave(other);other.minute();await settle();
+  assert.equal(other.projectCalls.length,0);
+ }
 });
 
 test('Projects return rechecks only the pinned inspection and rejects an earlier host result',async()=>{

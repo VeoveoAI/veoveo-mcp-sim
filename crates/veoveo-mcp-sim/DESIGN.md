@@ -1265,9 +1265,21 @@ including delayed replies and host notifications. On refusal keep a
 retry and remove the previous details. Returning must never repeat
 vehicle setup, change execution controls or launch work.
 
+While a separately opened pinned inspection stays visible, repeat its
+exact `inspect_scenario` read one minute after the previous answer. Only
+Sim can confirm that a replacement preview is still published and readable.
+Leave unchanged details in place. Replace a withdrawn preview with the
+newly authorized source details, including an unchanged execution pin.
+On refusal, malformed evidence or a different source, remove the old
+details and offer a retry. Use one read at a time for this check. Stop
+when the reader leaves the inspection. Ignore delayed replies after
+navigation, including a reply from the original host invocation. Do not
+start a check in a hidden tab or from Simulation controls.
+
 Exercise a nonfirst choice across return, a changed root, a refused
 bookmark and a delayed reply overtaken by another selection. Verify that
-an ordinary in-frame click causes no extra discovery.
+an ordinary in-frame click causes no extra discovery. Check a visible
+inspection through an unchanged reply, withdrawal, refusal and recovery.
 
 Keep the raw scenario URL form secondary to a selected run's native
 controls. Bring it forward for an explicit pinned-source or URL operation.
