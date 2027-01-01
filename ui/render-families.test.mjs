@@ -930,12 +930,34 @@ function nativeHistoryFor(index=2,point=null){
   package:{name:'tag'},timelines:{segments:[]},document:{source:{key:'tag'},frames:[{exchange:{rate:{key:'tag/rate/choose/red/advance'}}},{exchange:{rate:{key:'tag/rate/choose/blue/hold'}}},{exchange:{rate:{key:'tag/rate/observe/red/tag/tagged'}}},{exchange:{rate:{key:'tag/rate/observe/blue/hold/held'}}}]}};
 }
 
+test('an earlier Timeline result selects its point but cannot supply a refused snapshot',async()=>{
+ const data=nativeHistoryFor(2);
+ const app=fixture('game',{ownOrigin:false,nativeHeads:true,historyFailures:1,
+  beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:{structuredContent:data}}}]});
+ await settle();
+ const panel=app.ids.get('inspection');
+ assert.equal(panel.querySelector('.trial-picker').querySelector('select').value,'trial-0002');
+ assert.equal(app.selectedHistories.length,0);
+ assert.match(panel.textContent,/Timeline did not load/);
+ assert.doesNotMatch(panel.textContent,/temporary provider-specific failure/);
+ const reads=()=>app.readRequests.filter(r=>r.name==='inspect_timeline').map(r=>[r.args.report,r.args.trial,r.args.point]);
+ const expected=[data.report,'trial-0002',data.point];
+ assert.deepEqual(reads(),[expected]);
+ panel.querySelectorAll('button').find(b=>b.textContent==='Retry Timeline').onclick();
+ await settle();
+ assert.deepEqual(reads(),[expected,expected]);
+ assert.equal(app.selectedHistories.at(-1).focusStep,4);
+ assert.equal(app.calls.filter(name=>name==='inspect_run').length,1);
+ assert.equal(app.calls.includes('run'),false);
+});
+
 test('result-only history before init resolves its literal recorded trial head and exact returned point',async()=>{
  const data=nativeHistoryFor(2);
  const app=fixture('game',{ownOrigin:false,nativeHeads:true,beforeInitialize:[{method:'ui/notifications/tool-result',params:{result:{structuredContent:data}}}]});await settle();
  assert.equal(app.ids.get('error').textContent,'');assert.equal(app.ids.get('inspection').querySelector('.trial-picker').querySelector('select').value,'trial-0002');
  assert.equal(app.selectedHistories.at(-1).point,data.point);assert.equal(app.selectedHistories.at(-1).focusStep,4);
- assert.equal(app.calls.filter(name=>name==='inspect_timeline').length,0);
+ assert.deepEqual(app.readRequests.filter(r=>r.name==='inspect_timeline').map(r=>[r.args.report,r.args.trial,r.args.point]),
+  [[data.report,'trial-0002',data.point]]);
  assert.equal(app.readRequests.find(call=>call.name==='inspect_assets').args.trial,'trial-0002');
  const play=app.ids.get('inspection').querySelectorAll('button').find(button=>button.textContent==='Review recording');assert.ok(play);await play.onclick();await settle();
  const uri=new URL(app.nativeCalls.find(call=>call.method==='ui/open-link').params.url);assert.equal(uri.searchParams.get('trial'),'trial-0002');assert.equal(uri.searchParams.get('point'),data.point);

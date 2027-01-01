@@ -133,7 +133,11 @@ test('malformed history and explicit input point mismatch cannot degrade into a 
  assert.equal(context.runResultSelection({structuredContent:{...data,point:'not-a-native-point'}}),null);
  assert.equal(context.runResultSelection({structuredContent:data},{report:'authorized-report',trial:'trial-0002',point:'run-'+('b'.repeat(32))+':4'}),null);
  assert.equal(context.runResultSelection({isError:true,structuredContent:data}),null);
- assert.equal(context.runResultSelection({structuredContent:data}).point,point);
+ const selected=context.runResultSelection({structuredContent:data});
+ assert.equal(selected.point,point);
+ assert.equal(selected.history.recordedPoint,point);
+ assert.equal('document' in selected.history,false);
+ assert.equal('timelines' in selected.history,false);
 });
 
 
@@ -158,17 +162,17 @@ function enclosingFixture({ unrelated = false, denied = false, wrongSnapshot = f
 
 test('App reads the known complete head and preserves the exact intermediate ancestor as focus', async () => {
   const app = enclosingFixture();
-  const data = await app.context.interactiveTimeline(app.value, { trial: null }, app.point, null);
+  const data = await app.context.interactiveTimeline(app.value, { trial: null }, app.point);
   assert.equal(data, app.complete); assert.deepEqual(app.reads, [{ report: app.value.report }]);
   assert.equal(data.ancestors.indexOf(app.point), 2); assert.equal(data.document.frames.length, 3);
-  const reused = await app.context.interactiveTimeline(app.value, { trial: null, data }, app.point, null);
+  const reused = await app.context.interactiveTimeline(app.value, { trial: null, data }, app.point);
   assert.equal(reused, data); assert.deepEqual(app.reads, [{ report: app.value.report }]);
 });
 
 test('unrelated, denied or mismatched enclosing heads preserve exact-point inspection without false ancestry', async () => {
   for (const options of [{ unrelated: true }, { denied: true }, { wrongSnapshot: true }]) {
     const app = enclosingFixture(options);
-    assert.equal(await app.context.interactiveTimeline(app.value, { trial: null }, app.point, null), app.exact);
+    assert.equal(await app.context.interactiveTimeline(app.value, { trial: null }, app.point), app.exact);
     assert.deepEqual(app.reads, [{ report: app.value.report }, { report: app.value.report, point: app.point }]);
     assert.equal(app.exact.document.frames.length, 2);
   }
@@ -177,7 +181,7 @@ test('unrelated, denied or mismatched enclosing heads preserve exact-point inspe
 test('App preserves the explicit trial on both the enclosing and exact Timeline reads', async () => {
   const app = enclosingFixture({ denied: true });
   const trial = 'trial-0002';
-  assert.equal(await app.context.interactiveTimeline(app.value, { trial }, app.point, null), app.exact);
+  assert.equal(await app.context.interactiveTimeline(app.value, { trial }, app.point), app.exact);
   assert.deepEqual(app.reads, [{ report: app.value.report, trial }, { report: app.value.report, point: app.point, trial }]);
 });
 

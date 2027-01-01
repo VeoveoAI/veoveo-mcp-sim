@@ -1609,7 +1609,9 @@ function runResultSelection(result,input=null){
  const value=content?.resultUri&&content?.metadata?content.metadata:content;
  if(!value||typeof value!=='object')return null;
  const looksHistory=('point'in value)&&('recordedPoint'in value)&&('ancestors'in value);
- const history=typeof value.report==='string'&&nativePointId(value.point)&&nativePointId(value.recordedPoint)&&Array.isArray(value.ancestors)&&value.document&&value.timelines?value:null;
+ // Bind the requested point to its recorded head, without retaining snapshot contents.
+ const history=typeof value.report==='string'&&nativePointId(value.point)&&nativePointId(value.recordedPoint)&&Array.isArray(value.ancestors)&&value.document&&value.timelines?
+  {report:value.report,snapshot:value.snapshot,snapshotSha256:value.snapshotSha256,point:value.point,recordedPoint:value.recordedPoint}:null;
  if(looksHistory&&!history)return null;
  const asset=('selection'in value)&&('video'in value)&&('trial'in value)&&('unavailable'in value)?value:null;
  const identified=typeof value.report==='string'?value.report:null;
@@ -2330,7 +2332,7 @@ function updateAuthoredEventReview(value, history) {
  const box = $('inspection').querySelector('.authored-event-review');
  if (!box || selected !== value || activeHistory !== history || history.trial !== selectedTrial) return;
  box.replaceChildren();
- if (fullReview?.semanticOnly || fullReview?.pointUnavailable) return;
+ if (!history.data || fullReview?.semanticOnly || fullReview?.pointUnavailable) return;
  const control = authoredEventControl(missionFor(value), history.data, event => {
   if (selected === value && activeHistory === history && history.trial === selectedTrial)
    window.SimNativeHistory.choose(history.element, event.step);
@@ -2869,18 +2871,17 @@ function timelineArguments(report,point,trial){
  if(trial!=null)args.trial=trial;
  return args;
 }
-async function interactiveTimeline(value,history,point,cached){
+async function interactiveTimeline(value,history,point){
  const read=selected=>tool('inspect_timeline',timelineArguments(value.report,selected,history.trial));
- if(!point||fullReview||point===nativePointId(missionFor(value)?.point))return cached??read(point);
+ if(!point||fullReview||point===nativePointId(missionFor(value)?.point))return read(point);
  const contains=data=>{
   if(!data||data.point!==data.recordedPoint||data.ancestors?.at(-1)!==data.recordedPoint
    ||data.ancestors.length!==data.document?.frames?.length+1||!data.ancestors.includes(point))return false;
   try{reportSelection(value,{history:data,input:{trial:history.trial},point},history.trial);return true}catch{return false}
  };
  if(contains(history.data))return history.data;
- if(contains(cached))return cached;
  try{const enclosing=await read();if(contains(enclosing))return enclosing}catch{}
- return cached??read(point);
+ return read(point);
 }
 /* interactive-timeline:end */
 async function loadHistory(value,history,point=null){
@@ -2913,8 +2914,7 @@ async function loadHistory(value,history,point=null){
    void readEventOrigins(value,history,data,query);
    return;
   }
-  const cached=nativeEntry?.report===value.report&&nativeEntry.trial===history.trial&&nativeEntry.history?.point===point?nativeEntry.history:null;
-  const data=await interactiveTimeline(value,history,point,cached);
+  const data=await interactiveTimeline(value,history,point);
   if(activeHistory!==history||history.query!==query)return;
   let pointChanged=false;
   if(!fullReview&&point){
@@ -2929,7 +2929,13 @@ async function loadHistory(value,history,point=null){
   const focus=point?data.ancestors?.indexOf(point):-1;
   window.SimNativeHistory.show(history.element,focus>=0?{...data,focusStep:focus}:data,next=>loadHistory(value,history,next),event=>nativeSelection(history,event));history.status.hidden=true;updateAuthoredEventReview(value,history);
   if(pointChanged)render();
- }catch(e){if(activeHistory!==history||history.query!==query)return;if(value.document?.backend==='nexus'){history.data=null;history.nexusSelectedPoint=null;history.nexusPending=false;window.SimNativeHistory.close(history.element);updateNexusTimeline(value,history)}history.status.hidden=false;history.message.textContent='The native Timeline did not load for this request.';history.retry.hidden=false}
+ }catch(e){
+  if(activeHistory!==history||history.query!==query)return;
+  history.data=null;window.SimNativeHistory.close(history.element);
+  if(value.document?.backend==='nexus'){history.nexusSelectedPoint=null;history.nexusPending=false;updateNexusTimeline(value,history)}
+  else updateAuthoredEventReview(value,history);
+  history.status.hidden=false;history.message.textContent='The native Timeline did not load for this request.';history.retry.hidden=false;
+ }
 }
 
 function updateNexusTick(history){

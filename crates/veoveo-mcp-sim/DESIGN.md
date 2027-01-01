@@ -1265,6 +1265,16 @@ including delayed replies and host notifications. On refusal keep a
 retry and remove the previous details. Returning must never repeat
 vehicle setup, change execution controls or launch work.
 
+Use a host Timeline result to identify the report, snapshot digest,
+recorded head and selected point. Check the identity against the report
+and trial. On each embedded opening, read `inspect_timeline` with the
+current caller before rendering frames. Matching a receipt does not
+confirm current access to the snapshot. Within that open Timeline,
+a verified enclosing history can focus another point in its ancestry.
+A refused read clears the Timeline and leaves the independent report
+available. Retry the same report, trial and point. Check a refused
+snapshot and recovery after an earlier successful host result.
+
 A host result for `inspect_assets` can select a retained report and trial.
 The embedded App first reopens the report and reads `inspect_assets`
 under the current caller before displaying any source presentation.
